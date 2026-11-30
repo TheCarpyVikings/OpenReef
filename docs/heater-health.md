@@ -52,6 +52,11 @@ Critical temperature excursions take precedence over learning/health status.
 - Missing/stale readings are unknown, never zero. Readings need valid W/kW and
   Celsius/Fahrenheit units and a report within 20 minutes. Flat values can remain
   valid when the entity continues reporting (`last_reported`).
+- When a reading drops out, the card and the notification name the sensor and
+  say what is wrong (not mapped, not found, offline, no value, silent, unreadable,
+  wrong unit or out of range) and what to do. The card also lists all three
+  readings with a tick or cross. Mapping faults link to the right Settings
+  section; device faults (offline or silent) point at the device instead.
 
 The heater-only and controller-telemetry paths treat input at or below 5 W as
 standby. Very small heaters, overlapping fan/standby readings and controllers with
