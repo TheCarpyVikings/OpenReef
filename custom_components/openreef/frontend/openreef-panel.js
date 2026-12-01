@@ -30177,11 +30177,15 @@ const rigSteps = [
         const loads = (item.loads || []).filter((load) => !load.role && !load.ambiguous);
         const disabled = cache.responding ? "disabled" : "";
         const reset = this._heaterReset?.id === id ? this._heaterReset : null;
+        // A sensor dropout is explained by the reading check below, not repeated as a generic issue.
+        const check = item.readingCheck;
+        const sensorIssue = item.issue?.code === "readings";
         return `<article class="panel stat-accent heater-health-card ${level}">
-          <div class="card-head"><h4>${e(item.label)}</h4><span class="pill ${level}">${e(labels[item.status] || "Unknown")}</span></div>
-          <p><strong>${e({ heating: "Heating", cooling: "Cooling", idle: "Standby", uncertain: "Unassigned power pattern", unknown: "Waiting for readings" }[item.current] || "Unknown")}</strong>${item.watts != null ? ` · ${e(item.watts.toFixed(1))} W` : ""}${item.source === "inferred" ? " · inferred" : ""}</p>
-          <p>${e(item.reason)}</p>
-          ${item.issue ? `<div class="notice ${level}" role="status"><strong>${e(item.issue.title)}</strong><p>${e(item.issue.message)}</p></div>` : ""}
+          <div class="card-head"><h4>${e(item.label)}</h4><span class="pill ${level}">${e(sensorIssue ? "Check sensor" : labels[item.status] || "Unknown")}</span></div>
+          ${check ? `<p><strong>Learning paused</strong></p>` : `<p><strong>${e({ heating: "Heating", cooling: "Cooling", idle: "Standby", uncertain: "Unassigned power pattern", unknown: "Waiting for readings" }[item.current] || "Unknown")}</strong>${item.watts != null ? ` · ${e(item.watts.toFixed(1))} W` : ""}${item.source === "inferred" ? " · inferred" : ""}</p>
+          <p>${e(item.reason)}</p>`}
+          ${item.issue && !sensorIssue ? `<div class="notice ${level}" role="status"><strong>${e(item.issue.title)}</strong><p>${e(item.issue.message)}</p></div>` : ""}
+          ${check ? this._heaterReadingCheck(check, item, level) : ""}
           <div class="energy-metrics">
             <div><span>Active power vs reference</span><strong>${item.powerPercent == null ? "—" : `${e(item.powerPercent)}%`}</strong></div>
             <div><span>Heating time / observed time</span><strong>${item.heatingLoadPercent == null ? "—" : `${e(item.heatingLoadPercent)}%`}</strong></div>
@@ -30200,6 +30204,33 @@ const rigSteps = [
           ${reset ? `<div class="notice"><p>${reset.action === "replaced" ? "Start learning the replacement heater? Heating patterns will be relearned; identified cooling patterns remain." : "Start a new temperature-response reference for the changed settings? Identified power patterns remain."} The previous reference is retained.</p><div class="button-row"><button ${disabled} data-action="heater-reset-confirm">Start new learning period</button><button class="secondary" data-action="heater-reset-cancel">Cancel</button></div></div>` : ""}
         </article>`;
       }).join("")}</div>`;
+  }
+
+  // Heater health pauses when any of its three readings drops out. Say which
+  // sensor, what is wrong with it and what to do, in the backend's own words
+  // (heater_monitor._explain), then show all three readings at a glance.
+  _heaterReadingCheck(check, item, level) {
+    const e = (value) => this._escape(String(value ?? ""));
+    const readings = check.readings || [];
+    const bad = readings.filter((reading) => !reading.ok);
+    const keys = new Set(bad.map((reading) => reading.key));
+    const need = { watts: "the power reading to see when the heater runs",
+      waterC: "the tank temperature to follow each heating cycle",
+      roomC: "the room temperature to tell a cold room from a weak heater" };
+    const why = !bad.length ? "" : [
+      keys.size === 1 ? `Heater health needs ${need[bad[0].key] || "this reading"}, so learning waits for it.` : "Heater health needs all three readings at once, so learning waits for them.",
+      keys.has("waterC") ? "" : "Tank temperature alerts keep working.",
+      "Nothing learned so far is lost, and this clears by itself once a fresh reading arrives.",
+    ].filter(Boolean).join(" ");
+    const sections = [...new Set(bad.length ? bad.map((reading) => reading.section).filter(Boolean) : ["equipment"])];
+    const sectionLabel = { sensors: "Open Sensors settings", equipment: "Open Equipment settings" };
+    return `<div class="notice ${level} heater-reading-check" role="status">
+        <strong>${e(check.title)}</strong>
+        ${bad.length ? bad.map((reading) => `<p>${bad.length > 1 ? `<strong>${e(reading.label)}:</strong> ` : ""}${e(reading.detail)}</p><p><strong>What to do:</strong> ${e(reading.fix)}</p>`).join("") : `<p>${e(item.reason)}</p>`}
+        ${why ? `<p class="hint">${e(why)}</p>` : ""}
+        ${sections.length ? `<div class="button-row">${sections.map((section) => `<button class="secondary compact-button" data-action="tab" data-id="settings" data-section="${e(section)}" data-scroll="or-section-${e(section)}">${e(sectionLabel[section] || "Open Settings")}</button>`).join("")}</div>` : ""}
+      </div>
+      ${readings.length ? `<ul class="heater-readings" aria-label="Readings heater health needs">${readings.map((reading) => `<li class="${reading.ok ? "ok" : "bad"}"><span class="mark" aria-hidden="true">${reading.ok ? "✓" : "✗"}</span><span>${e(reading.label)}</span><small>${e(reading.ok ? reading.value || "OK" : reading.short)}</small></li>`).join("")}</ul>` : ""}`;
   }
 
   _heaterMonitorSettings(id, item) {
@@ -37048,6 +37079,12 @@ ${parts.buttons}
         .heater-health-card .notice p { margin-top: 6px; }
         .heater-health-card .energy-metrics { margin: 0; }
         .heater-health-card .mapping-card { display: grid; gap: 10px; }
+        .heater-health-card .heater-reading-check .button-row { margin-top: 10px; }
+        .heater-health-card .heater-readings { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+        .heater-health-card .heater-readings li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+        .heater-health-card .heater-readings small { color: #94a3b8; }
+        .heater-health-card .heater-readings .mark { width: 1em; font-weight: 700; color: #4ade80; }
+        .heater-health-card .heater-readings li.bad .mark, .heater-health-card .heater-readings li.bad small { color: #fbbf24; }
         .heater-health-card details > :not(summary), .heater-health-settings > :not(summary) { margin-top: 12px; }
         .heater-health-card summary, .heater-health-settings summary { cursor: pointer; color: #cbd5e1; line-height: 1.5; }
         .coral-row { display: flex; align-items: center; gap: 12px; padding: 10px 14px; margin-top: 10px; border: 1px solid var(--openreef-border, rgba(127, 184, 216, .2)); border-radius: 12px; }

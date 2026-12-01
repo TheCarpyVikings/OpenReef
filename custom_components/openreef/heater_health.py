@@ -184,12 +184,18 @@ def observe(state: dict, sample: dict, mode: str) -> dict:
         state["current"] = "unknown"
         state["pauseReason"] = error or "Maintenance or water change — learning resumes automatically"
         if error:
+            # Which reading failed and why, so the card can name the sensor and the fix.
+            state["readingCheck"] = {"title": sample.get("errorTitle") or "Heater monitoring needs attention",
+                                     "readings": deepcopy(sample.get("readings") or [])}
             state.setdefault("missingSince", now)
             if now - state["missingSince"] >= 900 and not state["issue"]:
-                state["issue"] = _issue("readings", "Heater monitoring needs attention", error)
+                state["issue"] = _issue("readings", state["readingCheck"]["title"], error)
+        else:
+            state.pop("readingCheck", None)
         return summary(state, now)
     state.pop("missingSince", None)
     state.pop("pauseReason", None)
+    state.pop("readingCheck", None)
     if previous and now <= previous["at"]:
         return summary(state, now)
     dt = now - previous["at"] if previous else 0
@@ -310,7 +316,8 @@ def observe(state: dict, sample: dict, mode: str) -> dict:
                 "Open Energy → Heater health to identify the heater, cooling equipment or controller standby. Unassigned readings are excluded from the heater baseline.")
     if state["issue"] is None:
         state["issue"] = issue
-    state["last"] = sample
+    # The reading-by-reading explanation is for display only; keep stored samples lean.
+    state["last"] = {k: v for k, v in sample.items() if k not in ("readings", "errorTitle")}
     return summary(state, now)
 
 
@@ -329,6 +336,7 @@ def summary(state: dict, now: float) -> dict:
     seconds = sum(x["seconds"] for x in hours)
     return {"status": status, "current": state.get("current", "unknown") if known else "unknown",
             "source": state.get("source", "unknown"), "issue": deepcopy(issue),
+            "readingCheck": deepcopy(state.get("readingCheck")) if paused else None,
             "reason": paused or ("Waiting for fresh readings" if old else
                 "The heater has not completed a cycle recently. Its reference is retained." if learned and not recent else
                 "Monitoring against your reference" if learned else "Learning during normal use. No action needed."),

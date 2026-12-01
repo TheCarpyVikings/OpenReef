@@ -271,7 +271,9 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["waterC"], 25)
         self.assertEqual(result["watts"], 202)
         self.assertIsNone(result["error"])
-        self.assertIn("power monitor", m.sample(hass, config, item, now.timestamp() + 1800)["error"])
+        silent = m.sample(hass, config, item, now.timestamp() + 1800)
+        self.assertEqual(silent["errorTitle"], "Readings missing: power monitor, tank temperature, room temperature")
+        self.assertIn("Power monitor: sensor.power last reported 30 minutes ago.", silent["error"])
         hass.states.set("sensor.power", FakeState("NaN", {"unit_of_measurement": "W"}, now))
         self.assertIsNone(m.sample(hass, config, item, now.timestamp())["watts"])
 
@@ -322,6 +324,82 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
         await monitor.tick(now + 17 * 60)
         self.assertEqual(len(notes), 2)
         self.assertEqual(monitor.states["inkbird"]["issue"]["severity"], "critical")
+
+    async def test_offline_sensor_is_named_with_what_is_wrong_and_what_to_do(self):
+        hass, entry, monitor, notes = fixture()
+        now = datetime.now(timezone.utc)
+        hass.states.set("sensor.room", FakeState("unavailable", {"friendly_name": "Reef Node Room Temperature"}, now))
+        for minute in range(17):
+            await monitor.tick(now.timestamp() + minute * 60)
+        title, message = notes[0][2], notes[0][3]
+        self.assertEqual(title, "Inkbird: Room temperature sensor offline")
+        self.assertIn("Reef Node Room Temperature (sensor.room) has been unavailable in Home Assistant for 15 minutes.", message)
+        self.assertIn("restarting it often brings it back", message)
+        self.assertNotIn("Check fresh readings", message)
+        card = monitor.snapshot()["inkbird"]
+        self.assertEqual(card["issue"]["code"], "readings")
+        self.assertEqual(card["readingCheck"]["title"], "Room temperature sensor offline")
+        rows = {row["key"]: row for row in card["readingCheck"]["readings"]}
+        self.assertEqual([rows["watts"]["ok"], rows["waterC"]["ok"], rows["roomC"]["ok"]], [True, True, False])
+        self.assertEqual(rows["waterC"]["value"], "25 °C")
+        self.assertEqual(rows["roomC"]["short"], "offline for 16 minutes")
+        self.assertEqual(rows["roomC"]["section"], "")  # A device fault, not a mapping fix.
+        hass.states.set("sensor.room", FakeState("20", {"unit_of_measurement": "°C"}, datetime.now(timezone.utc)))
+        await monitor.tick(now.timestamp() + 17 * 60)
+        card = monitor.snapshot()["inkbird"]
+        self.assertIsNone(card["readingCheck"])
+        self.assertIsNone(card["issue"])
+
+    async def test_each_unusable_reading_gets_its_own_reason(self):
+        hass, entry, monitor, _ = fixture()
+        cfg = entry.options[integration.CONF_SETTINGS]
+        item = cfg["equipment"]["inkbird"]
+        now = datetime.now(timezone.utc)
+        def check(entity, state, attrs=None):
+            hass.states.set(entity, FakeState(state, {"unit_of_measurement": "°C", **(attrs or {})}, now))
+            result = m.sample(hass, cfg, item, now.timestamp())
+            hass.states.set(entity, FakeState("202" if entity == "sensor.power" else "25",
+                            {"unit_of_measurement": "W" if entity == "sensor.power" else "°C"}, now))
+            return result["errorTitle"], next(row for row in result["readings"] if not row["ok"])
+        title, row = check("sensor.tank", "25", {"unit_of_measurement": "K"})
+        self.assertEqual(title, "Tank temperature sensor uses an unsupported unit")
+        self.assertIn("reports in “K”, but heater health needs °C or °F", row["detail"])
+        self.assertEqual(row["section"], "sensors")
+        title, row = check("sensor.tank", "85")
+        self.assertEqual(title, "Tank temperature sensor reading out of range")
+        self.assertIn("reads 85 °C", row["detail"])
+        title, row = check("sensor.room", "unknown")
+        self.assertEqual(title, "Room temperature sensor has no value")
+        title, row = check("sensor.power", "lots", {"unit_of_measurement": "W"})
+        self.assertEqual(title, "Power monitor reading isn't a number")
+        self.assertEqual(row["section"], "equipment")
+        hass.states._states.pop("sensor.room")
+        result = m.sample(hass, cfg, item, now.timestamp())
+        self.assertEqual(result["errorTitle"], "Room temperature sensor not found")
+        self.assertIn("renamed or removed", result["error"])
+        cfg["sensors"]["room_temp"]["enabled"] = False
+        result = m.sample(hass, cfg, item, now.timestamp())
+        self.assertEqual(result["errorTitle"], "Room temperature sensor not mapped")
+        self.assertIn("Map one in Settings → Sensors & tests → Sensors.", result["error"])
+        self.assertTrue(result["error"].endswith("Heater learning is paused until it reports again."))
+
+    async def test_shared_power_monitor_keeps_its_own_explanation(self):
+        hass, entry, monitor, _ = fixture()
+        cfg = entry.options[integration.CONF_SETTINGS]
+        cfg["equipment"]["second"] = deepcopy(cfg["equipment"]["inkbird"])
+        result = m.sample(hass, cfg, cfg["equipment"]["inkbird"], datetime.now(timezone.utc).timestamp())
+        self.assertEqual(result["errorTitle"], "Power monitor shared with another device")
+        self.assertTrue(all(row["ok"] for row in result["readings"]))
+
+    async def test_restart_never_shows_a_stale_reading_check(self):
+        hass, entry, monitor, _ = fixture()
+        hass.states.set("sensor.room", FakeState("unavailable"))
+        await monitor.tick()
+        self.assertTrue(monitor.states["inkbird"]["readingCheck"])
+        await monitor.stop()
+        restored = m.Monitor(hass, entry, monitor.store, monitor.config_getter, monitor.notify)
+        await restored.load()
+        self.assertNotIn("readingCheck", restored.states["inkbird"])
 
     async def test_repeated_temperature_excursions_do_not_spam_notifications(self):
         hass, entry, monitor, notes = fixture()

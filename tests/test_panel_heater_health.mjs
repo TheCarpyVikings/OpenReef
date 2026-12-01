@@ -41,6 +41,57 @@ test("reported percentage and urgent alert render together without hiding urgenc
   assert(html.includes("Check the tank now"));
 });
 
+const offlineRoom = {
+  title: "Room temperature sensor offline",
+  readings: [
+    { key: "watts", label: "Power monitor", entity: "sensor.power", ok: true, value: "0 W" },
+    { key: "waterC", label: "Tank temperature", entity: "sensor.tank", ok: true, value: "25.1 °C" },
+    { key: "roomC", label: "Room temperature", entity: "sensor.room", ok: false, value: "", problem: "unavailable",
+      short: "offline for 42 minutes", section: "",
+      detail: "Reef Node Room Temperature (sensor.room) has been unavailable in Home Assistant for 42 minutes.",
+      fix: "That usually means its device is offline or restarting." },
+  ],
+};
+
+test("a sensor dropout names the sensor, the fault and the fix once, with every reading listed", async () => {
+  const panel = await prep({ status: "check", current: "unknown", watts: null, readingCheck: offlineRoom,
+    reason: "Reef Node Room Temperature (sensor.room) has been unavailable in Home Assistant for 42 minutes. That usually means its device is offline or restarting. Heater learning is paused until it reports again.",
+    issue: { code: "readings", title: "Room temperature sensor offline", message: "Reef Node Room Temperature (sensor.room) has been unavailable in Home Assistant for 42 minutes.", severity: "warning" } });
+  const html = panel._heaterHealthCards();
+  assert(html.includes("Check sensor") && !html.includes("Input needed"));
+  assert(html.includes("Learning paused") && !html.includes("Waiting for readings"));
+  assert(html.includes("Room temperature sensor offline"));
+  assertEqual(html.split("has been unavailable in Home Assistant").length, 2);
+  assert(html.includes("<strong>What to do:</strong> That usually means its device is offline or restarting."));
+  assert(html.includes("Heater health needs the room temperature to tell a cold room from a weak heater, so learning waits for it."));
+  assert(html.includes("Tank temperature alerts keep working."));
+  assert(html.includes('<li class="ok"><span class="mark" aria-hidden="true">✓</span><span>Tank temperature</span><small>25.1 °C</small></li>'));
+  assert(html.includes('<li class="bad"><span class="mark" aria-hidden="true">✗</span><span>Room temperature</span><small>offline for 42 minutes</small></li>'));
+  assert(!html.includes('data-section="sensors"'), "a device fault is not a settings fix");
+  assert(!html.includes("Check fresh readings"));
+});
+
+test("a mapping fault links to its settings section and the early pause stays calm", async () => {
+  const unmapped = { title: "Room temperature sensor not mapped", readings: offlineRoom.readings.map((reading) => reading.key !== "roomC" ? reading :
+    { ...reading, entity: "", short: "not mapped", section: "sensors", detail: "No room temperature sensor is mapped.", fix: "Map one in Settings → Sensors & tests → Sensors." }) };
+  const panel = await prep({ status: "paused", current: "unknown", watts: null, readingCheck: unmapped, issue: null, reason: "No room temperature sensor is mapped." });
+  const html = panel._heaterHealthCards();
+  assert(html.includes(">Paused<"));
+  assert(html.includes('data-action="tab" data-id="settings" data-section="sensors" data-scroll="or-section-sensors"'));
+  assert(html.includes("Open Sensors settings"));
+  assertEqual(html.split("No room temperature sensor is mapped.").length, 2);
+});
+
+test("an urgent tank alert still shows beside a sensor dropout, and reading text is escaped", async () => {
+  const hostile = { title: "<b>x</b>", readings: [{ key: "roomC", label: "Room temperature", ok: false, short: "<i>", section: "",
+    detail: '<img src=x onerror="alert(1)">', fix: "<script>" }] };
+  const panel = await prep({ status: "critical", readingCheck: hostile,
+    issue: { code: "temperature", title: "Temperature outside the configured range", message: "Check the tank now", severity: "critical" } });
+  const html = panel._heaterHealthCards();
+  assert(html.includes("Urgent check") && html.includes("Check the tank now"));
+  assert(!html.includes("<img src=x") && !html.includes("<script>") && !html.includes("<b>x</b>"));
+});
+
 test("ambiguous loads have one-tap identification and are escaped", async () => {
   const panel = await prep({ label: '<img src=x onerror="alert(1)">', loads: [{ id: 'p1"onclick="bad', watts: 12, role: null }] });
   const html = panel._heaterHealthCards();

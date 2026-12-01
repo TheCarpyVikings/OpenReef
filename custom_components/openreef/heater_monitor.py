@@ -42,35 +42,139 @@ def _stamp(value):
     return None
 
 
+def _reported(state):
+    return next((_stamp(getattr(state, field, None)) for field in
+                 ("last_reported", "last_updated", "last_changed")
+                 if _stamp(getattr(state, field, None)) is not None), None)
+
+
 def _state(hass, entity, now):
     state = hass.states.get(entity) if entity else None
     if state is None or state.state in ("unavailable", "unknown", "none", ""):
         return None
-    at = next((_stamp(getattr(state, field, None)) for field in
-               ("last_reported", "last_updated", "last_changed")
-               if _stamp(getattr(state, field, None)) is not None), None)
+    at = _reported(state)
     if at is None or now - at > STALE_SECONDS or at - now > 60:
         return None
     return state
 
 
-def _number(hass, entity, now, kind):
-    state = _state(hass, entity, now)
-    value = engine.number(state.state) if state else None
+# The three readings heater health needs at once, in card order:
+# (sample key, kind, checklist label, noun for sentences, Settings section, where to map it).
+READINGS = (
+    ("watts", "power", "Power monitor", "power monitor", "equipment",
+     "Settings → Safety & system → Equipment (this device's Power sensor)"),
+    ("waterC", "temperature", "Tank temperature", "tank temperature sensor", "sensors",
+     "Settings → Sensors & tests → Sensors"),
+    ("roomC", "temperature", "Room temperature", "room temperature sensor", "sensors",
+     "Settings → Sensors & tests → Sensors"),
+)
+UNITS = {"temperature": "°C or °F", "power": "W or kW"}
+LIMITS = {"temperature": "−20 to 60 °C", "power": "0 to 20,000 W"}
+
+
+def _read(hass, entity, now, kind):
+    """(value, shown, problem). problem is None when the reading is usable;
+    otherwise it records why not, so the card can say what to fix."""
+    if not entity:
+        return None, "", {"problem": "unmapped"}
+    state = hass.states.get(entity)
+    if state is None:
+        return None, "", {"problem": "missing"}
+    name = str(state.attributes.get("friendly_name") or "")
+    if state.state in ("unavailable", "unknown", "none", ""):
+        return None, "", {"problem": "unknown" if state.state == "unknown" else "unavailable",
+                          "name": name, "since": _stamp(getattr(state, "last_changed", None))}
+    at = _reported(state)
+    if at is None or now - at > STALE_SECONDS:
+        return None, "", {"problem": "silent", "name": name, "since": at}
+    if at - now > 60:
+        return None, "", {"problem": "clock", "name": name}
+    value = engine.number(state.state)
     if value is None:
-        return None
-    unit = str(state.attributes.get("unit_of_measurement", "")).strip().lower()
+        return None, "", {"problem": "not_numeric", "name": name, "raw": str(state.state)[:40]}
+    unit_text = str(state.attributes.get("unit_of_measurement") or "").strip()
+    unit = unit_text.lower()
+    shown = f"{round(value, 1):g} {unit_text}".strip()
     if kind == "temperature":
         if unit in ("°f", "f"):
             value = (value - 32) * 5 / 9
         elif unit not in ("°c", "c"):
-            return None
-        return value if -20 <= value <= 60 else None
-    if unit == "kw":
-        value *= 1000
-    elif unit != "w":
-        return None
-    return value if 0 <= value <= 20000 else None
+            return None, "", {"problem": "unit", "name": name, "unit": unit_text}
+        usable = -20 <= value <= 60
+    else:
+        if unit == "kw":
+            value *= 1000
+        elif unit != "w":
+            return None, "", {"problem": "unit", "name": name, "unit": unit_text}
+        usable = 0 <= value <= 20000
+    if not usable:
+        return None, "", {"problem": "range", "name": name, "shown": shown}
+    return value, shown, None
+
+
+def _number(hass, entity, now, kind):
+    return _read(hass, entity, now, kind)[0]
+
+
+def _span(seconds):
+    minutes = max(1, int(seconds // 60))
+    if minutes < 120:
+        return f"{minutes} minute" + ("" if minutes == 1 else "s")
+    hours = minutes // 60
+    return f"{hours} hours" if hours < 48 else f"{hours // 24} days"
+
+
+def _explain(noun, entity, kind, where, info, now):
+    """One unusable reading in plain words: what is wrong and what to do."""
+    name = info.get("name")
+    who = f"{name} ({entity})" if name and name != entity else entity
+    since = info.get("since")
+    span = _span(now - since) if since is not None and now >= since else ""
+    lasting = f" for {span}" if span else ""
+    problem = info["problem"]
+    mapping = problem in ("unmapped", "missing", "not_numeric", "unit")
+    if problem == "unmapped":
+        short, headline = "not mapped", "not mapped"
+        detail, fix = f"No {noun} is mapped.", f"Map one in {where}."
+    elif problem == "missing":
+        short, headline = "not found", "not found"
+        detail = f"{entity} isn't in Home Assistant any more. It may have been renamed or removed."
+        fix = f"Choose it again in {where}."
+    elif problem == "unavailable":
+        short, headline = "offline" + lasting, "offline"
+        detail = f"{who} has been unavailable in Home Assistant{lasting}."
+        fix = ("That usually means its device is offline or restarting. Check the device has power "
+               "and is connected to Home Assistant; restarting it often brings it back.")
+    elif problem == "unknown":
+        short, headline = "no value", "has no value"
+        detail = f"{who} has had no value{lasting}."
+        fix = "Check its device is running and connected to Home Assistant."
+    elif problem == "silent":
+        short, headline = f"no report for {span}" if span else "no recent report", "stopped reporting"
+        detail = (f"{who} last reported {span} ago." if span else f"{who} hasn't reported recently.") + \
+            " Heater health needs a fresh reading at least every 20 minutes."
+        fix = ("Check its device is still running. If the sensor only reports when its value changes, "
+               "give it a regular update interval.")
+    elif problem == "clock":
+        short, headline = "clock ahead", "clock is ahead"
+        detail = f"{who} reports a time ahead of Home Assistant's clock."
+        fix = "Check the clock on the device that provides it."
+    elif problem == "not_numeric":
+        short, headline = "not a number", "reading isn't a number"
+        detail = f"{who} reads “{info.get('raw', '')}”, which isn't a number."
+        fix = f"Check the device, or map a sensor that reports a number in {where}."
+    elif problem == "unit":
+        unit = info.get("unit")
+        short, headline = f"unit “{unit}”" if unit else "no unit", "uses an unsupported unit"
+        detail = (f"{who} reports in “{unit}”" if unit else f"{who} reports no unit") + \
+            f", but heater health needs {UNITS[kind]}."
+        fix = f"Map a sensor that reports in {UNITS[kind]} in {where}."
+    else:
+        short, headline = f"reads {info.get('shown', '')}", "reading out of range"
+        detail = f"{who} reads {info.get('shown', '')}, outside the believable range of {LIMITS[kind]}."
+        fix = "Check the sensor and where it sits: a reading like this usually means a fault."
+    return {"problem": problem, "short": short, "detail": detail, "fix": fix, "mapping": mapping,
+            "title": f"{noun[0].upper()}{noun[1:]} {headline}"}
 
 
 def bindings(config, item):
@@ -81,12 +185,29 @@ def bindings(config, item):
 
 def sample(hass, config, item, now):
     mode, power, water, room, climate = bindings(config, item)
-    values = {"watts": _number(hass, power, now, "power"),
-              "waterC": _number(hass, water, now, "temperature"),
-              "roomC": _number(hass, room, now, "temperature")}
-    missing = [label for key, label in (("watts", "power monitor"), ("waterC", "tank temperature"),
-                                       ("roomC", "room temperature")) if values[key] is None]
+    values, readings, problems = {}, [], []
+    for (key, kind, label, noun, section, where), entity in zip(READINGS, (power, water, room)):
+        value, shown, info = _read(hass, entity, now, kind)
+        values[key] = value
+        row = {"key": key, "label": label, "entity": entity, "ok": info is None, "value": shown}
+        if info:
+            row.update(_explain(noun, entity, kind, where, info, now))
+            row["section"] = section if row.pop("mapping") else ""
+            problems.append(row)
+        readings.append(row)
     duplicate = power and sum(x.get("power_entity_id") == power for x in configured(config).values()) > 1
+    if duplicate:
+        title = "Power monitor shared with another device"
+        error = "This power monitor is assigned to more than one monitored device. Monitor the shared controller once."
+    elif problems:
+        one = len(problems) == 1
+        title = problems[0]["title"] if one else \
+            "Readings missing: " + ", ".join(p["label"].lower() for p in problems)
+        error = " ".join(("" if one else p["label"] + ": ") + p["detail"] + " " + p["fix"] for p in problems) + \
+            (" Heater learning is paused until it reports again." if one else
+             " Heater learning is paused until they report again.")
+    else:
+        title = error = None
     ctl = _state(hass, climate, now) if climate else None
     action = ctl.attributes.get("hvac_action") if ctl else None
     action = action if action in ("heating", "cooling", "idle", "off") else None
@@ -100,8 +221,7 @@ def sample(hass, config, item, now):
               awc.get("status", "idle") not in ("idle", "complete", "fault") or
               (hold is not None and hold > now))
     return {"at": now, **values, "action": action, "minC": bounds[0], "maxC": bounds[1],
-            "paused": paused, "error": ("This power monitor is assigned to more than one monitored device. Monitor the shared controller once."
-                if duplicate else "Check fresh readings and units for: " + ", ".join(missing) if missing else None)}
+            "paused": paused, "error": error, "errorTitle": title, "readings": readings}
 
 
 def _restore(raw, now):
@@ -136,6 +256,7 @@ def _restore(raw, now):
         result["hours"] = result["hours"][-24:]
         # Never bridge the unobserved time during a restart.
         result.update(last=None, segment=None, current="unknown", issue=None)
+        result.pop("readingCheck", None)  # Re-read on the first tick, never shown stale.
         result.pop("noHeatSince", None)
         result.pop("overrunSince", None)
         return result
