@@ -84,7 +84,7 @@ entity ids. Auto-bind also accepts bare prefix-less ids, so any `friendly_name` 
 Files: `<function>node-<board>-…` → `docs/manual/dosingnode-s3zero-design.md` +
 `dosingnode-s3zero-reference.yaml`. Node hostname `openreef-dosing`; `friendly_name:
 OpenReef Dosing` → entity prefix `openreef_dosing_` (suffix contract unaffected).
-Reserved future names: `sensornode` (`openreef-sense`), and whatever hosts tank-side
+Reserved future names: `sensornode` (`openreef-sensors`), and whatever hosts tank-side
 plumbing later. The reefnode keeps its name as the single-node alternative.
 
 ---

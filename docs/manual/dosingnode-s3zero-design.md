@@ -94,8 +94,9 @@ Auto-bind refuses ambiguous suffixes when multiple nodes match a role; choose
 those entities explicitly in the per-role overrides. Existing bindings are kept
 for ambiguous roles. The kalk pH guard
 subscribes to the fixed HA-side id `sensor.openreef_kalk_ph_mirror`, published
-by the integration — node-agnostic by design; the probe will live on a future
-sensor node and nothing here changes when it does.
+by the integration — node-agnostic by design; the probe lives on the
+[sensors node](sensornode-s3zero-design.md) and nothing here changes when it
+does.
 
 ## 4. Safety model on this node — thinner than the reefnode's, stated plainly
 
@@ -110,8 +111,10 @@ sensor node and nothing here changes when it does.
 3. The reservoir ledger is an estimate, not an automatic physical empty cutoff
    (floats stubbed, §3). HA checks food expiry and renews the firmware enable
    lease only after verifying settings. Expired phyto also stops the standing drip.
-4. Flood-hazard sensing (leak, display-high) arrives with a future sensor node
-   and acts through HA's AWC guards once bound.
+4. Flood-hazard sensing (leak, display-high) is not on this node. The
+   [sensors node](sensornode-s3zero-design.md) carries the tank readings; leak
+   and display-high sensing is still to come and will act through HA's AWC
+   guards once bound.
 
 **Residual risk:** a shorted MOSFET or shorted TMC2209 on this node runs until
 12 V is pulled — no GPIO and no software latch can stop it. Mitigations: the
