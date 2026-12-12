@@ -37,7 +37,9 @@ GPIO33–37 are not broken out at all.
 | TMC2209 INDEX | **6** | in | |
 | TMC2209 UART TX | **43** | out | 500 kBd — the Zero's "TX" silk = UART0 default |
 | TMC2209 UART RX | **44** | in | the Zero's "RX" silk |
-| spares | 3 (avoid), 7–13 | — | GP21 (or GP48 on some clones): onboard WS2812 |
+| I²C SDA — *optional* | **7** | in/out | UPS 3S battery monitor only; unused unless the package in §6 is on |
+| I²C SCL — *optional* | **8** | out | same bus, same package |
+| spares | 3 (avoid), 7–13 (7 and 8 only with the §6 package off) | — | GP21 (or GP48 on some clones): onboard WS2812 |
 
 Power: one fused 12 V motor rail; 12 V→5 V buck feeds the Zero; the Zero's 3V3
 pin feeds TMC2209 VIO. TMC2209 at UART address 0x00, R_SENSE 0.11 Ω.
@@ -94,8 +96,9 @@ Auto-bind refuses ambiguous suffixes when multiple nodes match a role; choose
 those entities explicitly in the per-role overrides. Existing bindings are kept
 for ambiguous roles. The kalk pH guard
 subscribes to the fixed HA-side id `sensor.openreef_kalk_ph_mirror`, published
-by the integration — node-agnostic by design; the probe will live on a future
-sensor node and nothing here changes when it does.
+by the integration — node-agnostic by design; the probe lives on the
+[sensors node](sensornode-s3zero-design.md) and nothing here changes when it
+does.
 
 ## 4. Safety model on this node — thinner than the reefnode's, stated plainly
 
@@ -110,8 +113,10 @@ sensor node and nothing here changes when it does.
 3. The reservoir ledger is an estimate, not an automatic physical empty cutoff
    (floats stubbed, §3). HA checks food expiry and renews the firmware enable
    lease only after verifying settings. Expired phyto also stops the standing drip.
-4. Flood-hazard sensing (leak, display-high) arrives with a future sensor node
-   and acts through HA's AWC guards once bound.
+4. Flood-hazard sensing (leak, display-high) is not on this node. The
+   [sensors node](sensornode-s3zero-design.md) carries the tank readings; leak
+   and display-high sensing is still to come and will act through HA's AWC
+   guards once bound.
 
 **Residual risk:** a shorted MOSFET or shorted TMC2209 on this node runs until
 12 V is pulled — no GPIO and no software latch can stop it. Mitigations: the
@@ -307,3 +312,88 @@ or real reservoir float. A persisted software lock cannot stop failed power
 electronics. No claim of hardware acceptance follows from a successful build.
 See [the safety audit](../AWC_NPS_SAFETY_AUDIT.md) for the fault cases and the
 remaining commissioning gates before unattended use.
+
+<a id="6-optional-battery-backup-level"></a>
+
+## 6. Optional: battery-backup level from a Waveshare UPS Module 3S
+
+If you power the node's cup wall from a Waveshare UPS Module 3S, the node can
+read the UPS's own power monitor (an INA219 at I²C address **0x41**) and report
+the battery level and whether the wall supply has failed. **It is off by
+default.** Without it the reference config is unchanged and GPIO7/GPIO8 stay
+spare.
+
+What you get in Home Assistant, once the package is on:
+
+| Entity | Meaning |
+|---|---|
+| Battery Pack Voltage / Current / Power | Read every 2 s; sent every 30 s (current also at once on a 50 mA step) |
+| Battery Level | Straight line from 9.0 V (0 %) to 12.6 V (100 %) on the averaged pack voltage, clamped. A rough guide: on mains the pack floats at 12.6 V and reads 100 %, so it means most while "On Battery" is on |
+| On Battery | On when the pack is discharging by more than 50 mA: on after 6 s, off after 20 s, so a brief dip or the charger's switch-over does not flicker it |
+
+This is a power-supply monitor, not a tank sensor, so it does not break the
+pumps-only rule. Nothing in the pump, stepper, guard or lock logic reads these
+entities, and a missing or unpowered INA219 just leaves them unavailable. Using
+"On Battery" in the panel or the guardian is a separate, later change. "On
+Battery" only reaches Home Assistant during a power cut if this node, the
+Wi-Fi and Home Assistant's host are also on backup power; the 12 V pumps are
+not.
+
+### Wiring, with power off
+
+Use a 4-core lead of two twisted pairs (SDA with a GND, SCL with a GND), 0.5 m
+or shorter. 100 kHz is the speed the package uses and suits that length.
+
+| UPS 3S 2×4 header (2.54 mm) | Zero |
+|---|---|
+| pin 8 EXT_SDA | **GPIO7** |
+| pin 7 EXT_SCL | **GPIO8** |
+| pin 3 or 4 GND | the node's ground |
+| pins 1–2 (5V), 5–6 (3V3) | **leave empty** |
+
+**No 3V3 or 5V wire.** Each board keeps its own 3.3 V rail; joining two
+regulators makes them fight. The ESP32 only pulls the lines low, and the UPS's
+own 4.7 kΩ pull-ups to its 3.3 V pull them high, so the Zero's internal
+pull-ups are only a backstop.
+
+### Two checks before plugging in
+
+1. **The UPS's I²C level pad (J1) must be on 3V3.** J1 is a three-way solder
+   pad that picks 3V3 or 5V for the header's I²C lines; 3V3 is the shipped
+   default. With the UPS on and the lead unplugged, header **pin 8 must read
+   about 3.3 V to GND**. If it reads 5 V, move J1 to 3V3 first: the ESP32-S3's
+   pins are not 5 V tolerant.
+2. **Mark pin 1 on the 2×4 plug**, matching the UPS board's pin 1. A plug turned
+   round puts the GND wires on 3V3 and SDA/SCL on 5V.
+
+### Turn the package on
+
+1. Copy `dosingnode-ups3s-package.yaml` into the same folder as
+   `dosingnode-s3zero-reference.yaml` (next to the `esphome_components` folder).
+2. In the reference config, uncomment the two lines under the "OPTIONAL — battery-backup" comment:
+
+   ```yaml
+   packages:
+     ups3s: !include dosingnode-ups3s-package.yaml
+   ```
+
+3. Compile and flash as in §5. Check the log on first boot: the I²C scan should
+   find **0x41**. If it finds nothing, recheck the lead, pin 1 and that the UPS's
+   switch is on (its 3.3 V rail, and so the INA219, is off when the switch is off).
+
+To turn it off again, comment the two lines out.
+
+### Bench check: the current's sign
+
+The INA219 reads **negative** while the pack is discharging. Check this once,
+before trusting "On Battery": with the UPS charging normally, "Battery Pack
+Current" reads zero or slightly positive. Unplug the UPS's charger and watch it
+go **below zero** (and "On Battery" turn on about 6 s later); plug the charger
+back in and "On Battery" turns off after about 20 s. If the current never goes
+negative, or goes negative with the charger plugged in, do not trust "On
+Battery": recheck the wiring and pin 1 first.
+
+**Checked build:** validated and compiled with ESPHome 2026.10.0, package off and
+on, for a 4 MB ESP32-S3. Package off: RAM 32.4 %, flash 49.6 %. Package on: RAM
+32.9 %, flash 50.8 %. No physical board was flashed; the bench check above is
+what proves the readings on yours.

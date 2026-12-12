@@ -1,0 +1,452 @@
+# =============================================================================
+# OpenReef — SENSORS NODE: tank telemetry on an ESP32-S3 Zero
+# =============================================================================
+# The "other node, later" of MULTINODE_PIVOT_BRIEF.md: the dosing node (Node 1)
+# is pumps only and carries no sensors, so every tank reading lives here.
+# THIS file is the build authority for the sensors node; the pin table and the
+# wiring story are in sensornode-s3zero-design.md. Keep the two in step.
+#
+# WHAT IT READS
+#   - Atlas Scientific EZO circuits on a Whitebox Labs Tentacle T1 MkII
+#       pH   (I2C 0x63)  LIVE
+#       ORP  (I2C 0x62)  off — set `orp_enabled: true` below
+#       EC   (I2C 0x64)  off — set `ec_enabled: true`  below (reported as salinity)
+#   - Waterproof DS18B20 tank probe (1-Wire), also used to temperature-
+#     compensate the EZO pH (and EC) circuits
+#   - Sensirion SCD30 (CO2, temperature, humidity) for the room by the tank
+#
+# THIS NODE IS READ-ONLY. It has no pumps, relays, heaters or outputs of any
+# kind, so a fault here cannot move water or power. What it CAN do is feed a
+# wrong number to something that acts on it (the dosing node's kalk pH guard,
+# heater health). Hence the rule this file is built around:
+#
+#   A reading is either fresh or it is "unknown". Never stale, never zero.
+#
+# How that is enforced (each ESPHome component fails differently, so each is
+# handled explicitly — see "Failure behaviour" in the design doc):
+#   - `ezo` and `scd30` only publish on a good read and never mark themselves
+#     failed, so an unplugged or dead sensor would otherwise keep showing its
+#     last value forever. Every reading therefore ends in a `timeout` filter
+#     that publishes NaN when no good value has arrived in time.
+#   - Impossible values (pH outside 0–14, the DS18B20's 85.0 °C power-on-reset
+#     reading, CO2 under 250 ppm, ...) are DROPPED, not published, so a run of
+#     them also ends in the same timeout.
+#   - NaN reaches Home Assistant as state `unknown`. OpenReef treats `unknown`
+#     and `unavailable` identically; `unavailable` itself only appears when the
+#     whole node is offline.
+#
+# -----------------------------------------------------------------------------
+# ONE-LINE SWITCHES (substitutions below)
+#   orp_enabled: true     enables the ORP circuit (port 3)
+#   ec_enabled:  true     enables the conductivity circuit (port 4)
+#   bench_tools: true     exposes the bench-only EZO command box. Calibration,
+#                         probe type and output setup are done through it. Turn
+#                         it back off afterwards: a wrong Cal command changes
+#                         the pH that the kalk guard trusts.
+# While a switch is false its entities are `internal` (never sent to Home
+# Assistant) and the circuit is never polled, so an empty port causes no I2C
+# errors and no phantom entities.
+#
+# -----------------------------------------------------------------------------
+# PIN BUDGET — ESP32-S3 Zero (header pins GP1–GP13 + GP43/44; GP3 is
+# strapping, skipped; GP14–18 exist only as bottom pads; 33–37 not broken out):
+#
+#   GPIO1   I2C SDA      Tentacle T1 SDA + SCD30 SDA
+#   GPIO2   I2C SCL      Tentacle T1 SCL + SCD30 SCL
+#   GPIO4   1-Wire       DS18B20 data, 4.7 k pull-up to 3V3
+#   GPIO21  onboard WS2812 (some clones: GPIO48) — see status_led_pin below
+#   spares: GP5–GP13 (GP3 avoid — strapping), GP43/44 (UART0, unused here)
+#
+# First flash: native USB, no bridge chip — hold BOOT while connecting USB-C.
+# USB-CDC logs only appear after USB enumerates; early boot is invisible.
+# Unlike the dosing node, the logger is on USB-CDC not because UART0 is taken
+# (it is free here) but because the Zero has no USB-UART bridge: the USB port
+# is the only place a log can be read.
+#
+# ENTITY NAMES (prefix = friendly_name → `openreef_sensors_`). Chosen so the
+# OpenReef sensor search ranks each one first for its role; the Python test
+# tests/test_sensornode_entities.py holds them to that. Rename the node
+# freely, but keep the words (Tank / Room / pH / ORP / Salinity / Temperature /
+# CO2 / Humidity) — they are what the matcher scores on.
+#   sensor.openreef_sensors_tank_temperature   -> OpenReef "temp"
+#   sensor.openreef_sensors_tank_ph            -> "ph" (and the kalk guard's pH entity)
+#   sensor.openreef_sensors_tank_orp           -> "orp"
+#   sensor.openreef_sensors_tank_salinity      -> "salinity"
+#   sensor.openreef_sensors_room_co2           -> "co2"
+#   sensor.openreef_sensors_room_temperature   -> "room_temp"
+#   sensor.openreef_sensors_room_humidity      -> "humidity"
+# =============================================================================
+
+substitutions:
+  node_name: openreef-sensors
+  # PART OF THE ENTITY IDS: every id below starts with the snake_case of this.
+  # Multi-node convention: "OpenReef <Function>" per node, so ids never collide.
+  friendly_name: OpenReef Sensors
+
+  # --- one-line switches --------------------------------------------------
+  orp_enabled: false
+  ec_enabled: false
+  bench_tools: false
+
+  # --- pins ---------------------------------------------------------------
+  sda_pin: GPIO1
+  scl_pin: GPIO2
+  one_wire_pin: GPIO4
+  # Onboard WS2812. Genuine Waveshare Zero = GPIO21; some clones = GPIO48.
+  # Verify at first flash (enable the commented light block below); if it stays
+  # dark, change THIS line only.
+  status_led_pin: GPIO21
+
+  # --- I2C addresses (Atlas factory defaults) -----------------------------
+  # pH 99 (0x63), ORP 98 (0x62), EC 100 (0x64); SCD30 is fixed at 0x61.
+  # Each circuit keeps its own address wherever it is plugged in; the Tentacle
+  # port only decides which probe socket it uses and isolates it.
+  ph_address: 0x63
+  orp_address: 0x62
+  ec_address: 0x64
+
+  # --- timing -------------------------------------------------------------
+  # A good reading must arrive within these windows or the entity goes unknown.
+  # Each is six or more missed polls, so one dropped read never blips a graph.
+  temp_interval: 10s
+  temp_timeout: 90s
+  ezo_interval: 15s
+  ezo_timeout: 2min
+  scd30_interval: 30s
+  scd30_timeout: 3min
+
+  # --- SCD30 --------------------------------------------------------------
+  # The board warms itself (and anything printed around it): its temperature
+  # reads high and, because humidity is derived from it, its RH reads low.
+  # Leave 0 until you have compared against a trusted thermometer after at
+  # least an hour of running, then enter the difference (a positive number,
+  # degrees C). The chip applies it to humidity as well. See the design doc.
+  scd30_temp_offset: 0.0°C
+
+esphome:
+  name: ${node_name}
+  friendly_name: ${friendly_name}
+  # Validated and compiled with ESPHome 2026.10.0, Arduino / ESP-IDF 5.5.6.
+  min_version: 2026.10.0
+  on_boot:
+    priority: -100
+    then:
+      - logger.log: "Sensors node boot complete. Read-only: no outputs on this node."
+
+esp32:
+  board: esp32-s3-devkitc-1   # works for the S3 Zero; no Zero-specific def needed
+  flash_size: 4MB             # S3FH4R2 = 4 MB. Verify clones via esptool flash_id.
+  framework:
+    type: arduino
+
+# API and OTA share a unique per-device key. See docs/manual/firmware-encryption.md.
+api:
+  encryption:
+    key: !secret openreef_sensors_encryption_key
+
+ota:
+  - platform: esphome
+    encryption:
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+logger:
+  # The Zero's USB port is its only console (no bridge chip). The arduino
+  # framework calls it USB_CDC; esp-idf would call it USB_SERIAL_JTAG.
+  hardware_uart: USB_CDC
+
+# Optional status LED (onboard WS2812). Left commented so first compile has no
+# unverified component; enable once flashing works, then check the pin.
+# light:
+#   - platform: esp32_rmt_led_strip
+#     id: status_led
+#     name: "Status LED"
+#     pin: ${status_led_pin}
+#     num_leds: 1
+#     rgb_order: GRB
+#     chipset: ws2812
+
+# --- Buses ---------------------------------------------------------------------
+i2c:
+  sda: ${sda_pin}
+  scl: ${scl_pin}
+  # 100 kHz is the one speed that suits everything on the bus:
+  #   EZO circuits  100–400 kHz  (Atlas datasheets; below 100 is out of spec)
+  #   SCD30         100 kHz max, and Sensirion recommends 50 kHz or less
+  # ESPHome's default on the ESP32 is 50 kHz, which the EZO datasheets exclude,
+  # so this is set explicitly. If the SCD30 ever misbehaves, 50 kHz is the
+  # fallback it was specified for; the EZOs have been seen to cope but Atlas
+  # does not guarantee it.
+  frequency: 100kHz
+  # The SCD30 holds SCL low (clock stretching) for up to 30 ms per frame and,
+  # rarely, ~150 ms during its internal calibration. The S3 peripheral can wait
+  # at most 13 ms; ESPHome clamps any larger value to that. State it explicitly
+  # so the limit is visible: a read that hits the long stretch fails once, the
+  # sensor's own retry delays absorb it, and the next 30 s read succeeds. A
+  # failed read only ever means "no new value" — see the timeout filters.
+  timeout: 13ms
+  # Logs every address found at boot. Expect 0x61 (SCD30) and 0x63 (pH), plus
+  # 0x62 / 0x64 once those circuits are fitted.
+  scan: true
+
+one_wire:
+  - platform: gpio
+    pin: ${one_wire_pin}
+    id: tank_one_wire
+
+# --- Sensors -------------------------------------------------------------------
+sensor:
+  # ---- Tank temperature (DS18B20) ---------------------------------------------
+  - platform: dallas_temp
+    one_wire_id: tank_one_wire
+    id: tank_temperature
+    name: "Tank Temperature"
+    update_interval: ${temp_interval}
+    resolution: 12
+    accuracy_decimals: 2
+    # With one probe on the bus no address is needed. If a second DS18B20 is
+    # ever added, read the address from the boot log and set `address:` here.
+    filters:
+      # Bad reads are dropped (not published) so one glitch never shows as a
+      # drop-out; a sustained run of them lets the timeout below fire.
+      #   85.0  the DS18B20 power-on-reset value, which passes the CRC check and
+      #         is what you get from a marginal supply or pull-up
+      #   NaN   CRC failure / no device
+      #   range only rejects the physically impossible, never a real over- or
+      #         under-temperature: a runaway heater at 50 °C must still show
+      - lambda: |-
+          if (!std::isfinite(x) || x == 85.0f || x < -10.0f || x > 60.0f) return {};
+          return x;
+      - timeout: ${temp_timeout}
+
+  # ---- Tank pH (Atlas EZO-pH, port 2) ------------------------------------------
+  - platform: ezo
+    id: ezo_ph
+    # Replies to bench commands (only ever sent while bench_tools is true).
+    on_custom:
+      - lambda: |-
+          id(bench_response).publish_state("ph: " + x);
+    name: "Tank pH"
+    address: ${ph_address}
+    update_interval: ${ezo_interval}
+    accuracy_decimals: 2
+    device_class: ph
+    state_class: measurement
+    filters:
+      - lambda: |-
+          if (!(x > 0.0f && x < 14.0f)) return {};
+          return x;
+      # Five-sample median: kills single-sample spikes from pump switching
+      # without hiding a real trend (about a minute of lag at 15 s polls).
+      - median:
+          window_size: 5
+          send_every: 1
+          send_first_at: 1
+      - timeout: ${ezo_timeout}
+
+  # ---- Tank ORP (Atlas EZO-ORP, port 3) — off until orp_enabled: true -----------
+  # The ORP circuit has no temperature compensation (Atlas lists none).
+  - platform: ezo
+    id: ezo_orp
+    # Replies to bench commands (only ever sent while bench_tools is true).
+    on_custom:
+      - lambda: |-
+          id(bench_response).publish_state("orp: " + x);
+    name: "Tank ORP"
+    address: ${orp_address}
+    internal: ${not orp_enabled}
+    update_interval: ${'15s' if orp_enabled else 'never'}
+    unit_of_measurement: mV
+    accuracy_decimals: 0
+    state_class: measurement
+    filters:
+      - lambda: |-
+          if (!(x > -1019.9f && x < 1019.9f)) return {};
+          return x;
+      - median:
+          window_size: 5
+          send_every: 1
+          send_first_at: 1
+      - timeout: ${ezo_timeout}
+
+  # ---- Tank salinity (Atlas EZO-EC, port 4) — off until ec_enabled: true --------
+  # The ESPHome `ezo` platform publishes the FIRST value of the circuit's reply.
+  # The EZO-EC replies with conductivity (µS/cm) only unless more outputs are
+  # enabled, and the order is always EC, TDS, S, SG. For salinity to be the
+  # first value, the circuit must be set ONCE to output salinity only:
+  #     O,S,1     (then)     O,EC,0   O,TDS,0   O,SG,0
+  # Do it with the bench tools (design doc §6). Until then the reading is in
+  # µS/cm, which the filter below recognises as "not salinity" (> 45) and drops,
+  # so you get `unknown` rather than 53000 ppt. The circuit also needs the probe
+  # type once (K,10 for a K 10 marine probe). Both settings survive power loss.
+  - platform: ezo
+    id: ezo_ec
+    # Replies to bench commands (only ever sent while bench_tools is true).
+    on_custom:
+      - lambda: |-
+          id(bench_response).publish_state("ec: " + x);
+    name: "Tank Salinity"
+    address: ${ec_address}
+    internal: ${not ec_enabled}
+    update_interval: ${'15s' if ec_enabled else 'never'}
+    unit_of_measurement: ppt     # Atlas reports practical salinity (PSU), numerically ≈ ppt
+    accuracy_decimals: 1
+    state_class: measurement
+    icon: "mdi:shaker-outline"
+    filters:
+      - lambda: |-
+          if (!(x > 0.0f && x <= 45.0f)) return {};
+          return x;
+      - median:
+          window_size: 5
+          send_every: 1
+          send_first_at: 1
+      - timeout: ${ezo_timeout}
+
+  # ---- Room air (Sensirion SCD30) -----------------------------------------------
+  - platform: scd30
+    id: scd30_hub
+    address: 0x61
+    update_interval: ${scd30_interval}
+    # Automatic self-calibration assumes the sensor sees fresh air (~400 ppm)
+    # for roughly an hour a day. A closed fish room rarely does, so ASC would
+    # drift the baseline LOW and under-read from then on. Off by default; do a
+    # one-off forced calibration outdoors instead (design doc §6).
+    automatic_self_calibration: false
+    temperature_offset: ${scd30_temp_offset}
+    # Pressure / altitude compensation: deliberately left out. Without it the
+    # SCD30 assumes ~1013 mbar. The CO2 reading scales with pressure, roughly
+    # 1 % of reading per 10 mbar, so a build near sea level is fine as is and
+    # a build several hundred metres up reads noticeably off. If that is you,
+    # add ONE of these lines (pressure wins if both are set):
+    #   altitude_compensation: 150m
+    #   ambient_pressure_compensation: 1000mBar
+    co2:
+      id: room_co2
+      name: "Room CO2"
+      filters:
+        - lambda: |-
+            if (!(x >= 250.0f && x <= 10000.0f)) return {};
+            return x;
+        - timeout: ${scd30_timeout}
+    temperature:
+      id: room_temperature
+      name: "Room Temperature"
+      filters:
+        - lambda: |-
+            if (!(x > -40.0f && x < 70.0f)) return {};
+            return x;
+        - timeout: ${scd30_timeout}
+    humidity:
+      id: room_humidity
+      name: "Room Humidity"
+      filters:
+        - lambda: |-
+            if (!(x >= 0.0f && x <= 100.0f)) return {};
+            return x;
+        - timeout: ${scd30_timeout}
+
+  # ---- Diagnostics ----------------------------------------------------------------
+  - platform: wifi_signal
+    name: "WiFi Signal"
+    update_interval: 60s
+    entity_category: diagnostic
+
+  - platform: uptime
+    name: "Uptime"
+    entity_category: diagnostic
+
+binary_sensor:
+  - platform: status
+    name: "Status"
+
+# --- Temperature compensation ----------------------------------------------------
+# The EZO pH (and EC) circuits correct their reading for the water temperature
+# they are TOLD about; they have no thermometer of their own. Atlas: default
+# 25 °C, and the value is NOT retained when power is cut. So the DS18B20 value is
+# pushed every 30 s, which also restores it within 30 s of any brown-out.
+#   - Only a good, in-range reading is pushed. If the DS18B20 has gone unknown the
+#     push stops and the circuits keep the last value they were given (until their
+#     next power loss, when they fall back to 25 °C). For pH the error from a
+#     few degrees of stale compensation is small; the temperature entity itself
+#     is what tells you the probe has failed.
+#   - ORP has no compensation, so nothing is sent to it.
+interval:
+  - interval: 30s
+    then:
+      - lambda: |-
+          const float t = id(tank_temperature).state;
+          if (std::isfinite(t) && t > 5.0f && t < 45.0f) {
+            id(ezo_ph).set_t(t);
+            if (${'true' if ec_enabled else 'false'}) id(ezo_ec).set_t(t);
+          }
+
+# --- Bench tools (off by default) ------------------------------------------------
+# Type "<circuit> <EZO command>" into "Bench EZO Command", e.g.
+#     ph Cal,mid,7.00          ph Slope,?         ph T,?
+#     ec K,10                  ec O,S,1           ec O,EC,0
+# and read the circuit's reply in "Bench EZO Response" (also in the log).
+# Refused on purpose: anything that would change an address, baud rate, protocol
+# lock, sleep state or factory-reset a circuit. Calibration commands are NOT
+# refused — they are the point — so leave the probe in its calibration solution,
+# never in the tank, and switch bench_tools back to false when you are done.
+# The fresh-air button below is the SCD30's equivalent: press it ONLY with the
+# node outdoors in open air, powered and measuring for several minutes first.
+button:
+  - platform: template
+    name: "Bench SCD30 Fresh-Air Calibrate"
+    internal: ${not bench_tools}
+    entity_category: config
+    on_press:
+      - scd30.force_recalibration_with_reference:
+          id: scd30_hub
+          value: 425   # ppm outdoors; edit to the current outdoor figure before flashing
+
+text:
+  - platform: template
+    id: bench_command
+    name: "Bench EZO Command"
+    internal: ${not bench_tools}
+    mode: text
+    optimistic: true
+    min_length: 0
+    max_length: 48
+    initial_value: ""
+    set_action:
+      - lambda: |-
+          std::string s = x;
+          const size_t sp = s.find(' ');
+          if (sp == std::string::npos || sp + 1 >= s.size()) {
+            id(bench_response).publish_state("usage: <ph|orp|ec> <EZO command>");
+            return;
+          }
+          std::string who = s.substr(0, sp);
+          std::string cmd = s.substr(sp + 1);
+          std::string up = cmd;
+          for (auto &c : up) c = toupper((unsigned char) c);
+          for (const char *bad : {"I2C", "BAUD", "PLOCK", "SLEEP", "FACTORY", "SERIAL"}) {
+            if (up.rfind(bad, 0) == 0) {
+              id(bench_response).publish_state("refused: " + cmd);
+              return;
+            }
+          }
+          if (who == "ph") {
+            id(ezo_ph).send_custom(cmd);
+          } else if (who == "orp" && ${'true' if orp_enabled else 'false'}) {
+            id(ezo_orp).send_custom(cmd);
+          } else if (who == "ec" && ${'true' if ec_enabled else 'false'}) {
+            id(ezo_ec).send_custom(cmd);
+          } else {
+            id(bench_response).publish_state("unknown or disabled circuit: " + who);
+            return;
+          }
+          id(bench_response).publish_state("sent " + who + ": " + cmd);
+
+text_sensor:
+  - platform: template
+    id: bench_response
+    name: "Bench EZO Response"
+    internal: ${not bench_tools}
+    entity_category: diagnostic
