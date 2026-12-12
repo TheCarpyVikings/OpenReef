@@ -238,6 +238,107 @@ def test_dosingnode_dependency_and_boot_configuration_are_reproducible():
     assert "tmc2209.configure" in boot and "tmc2209.currents" in boot
 
 
+# --- Dosing node: the OPTIONAL UPS 3S battery package ----------------------------
+# Off by default. With its `packages:` line commented out the reference config must
+# carry none of the battery block; with the line on it must pull in exactly the
+# package file that sits beside it, on pins nothing else uses.
+
+_UPS_PACKAGE = os.path.join(_ROOT, "docs", "manual", "dosingnode-ups3s-package.yaml")
+_DOSINGNODE_DOC = os.path.join(_ROOT, "docs", "manual", "dosingnode-s3zero-design.md")
+_UPS_ENTITY_NAMES = ("Battery Pack Voltage", "Battery Pack Current", "Battery Pack Power",
+                     "Battery Level", "On Battery")
+_ZERO_STRAPPING = {0, 3, 45, 46}
+
+
+def _yaml_loader():
+    import yaml
+
+    class _Loader(yaml.SafeLoader):
+        pass
+
+    for tag in ("!lambda", "!secret", "!include"):
+        _Loader.add_constructor(tag, lambda loader, node: loader.construct_scalar(node))
+    return yaml, _Loader
+
+
+def _load_yaml_text(text: str) -> dict:
+    yaml, loader = _yaml_loader()
+    return yaml.load(text, Loader=loader)
+
+
+def _gpios(text: str) -> set[int]:
+    return {int(n) for n in re.findall(r"\bGPIO(\d+)\b", text)}
+
+
+def _uncomment_package_line(src: str) -> str:
+    on = re.sub(r"^# (packages:)$", r"\1", src, flags=re.M)
+    return re.sub(r"^#   (ups3s: !include .*)$", r"  \1", on, flags=re.M)
+
+
+def test_dosingnode_battery_package_is_off_by_default():
+    src = open(_DOSINGNODE_YAML, encoding="utf-8").read()
+    cfg = _load_yaml_text(src)
+    assert "packages" not in cfg, "the UPS package must stay commented out in the shipped reference"
+    assert "i2c" not in cfg, "no I2C bus on the dosing node unless the UPS package is on"
+    for item in cfg.get("sensor", []):
+        assert item.get("platform") != "ina219", "ina219 belongs to the optional package"
+    names = {i.get("name") for k in ("sensor", "binary_sensor") for i in cfg.get(k, [])}
+    for name in _UPS_ENTITY_NAMES:
+        assert name not in names, f"'{name}' is a battery entity and must not ship in the reference"
+    live = "\n".join(l for l in src.splitlines() if not l.lstrip().startswith("#"))
+    assert not ({7, 8} & _gpios(live)), "GPIO7/GPIO8 are spare unless the UPS package is on"
+
+
+def test_dosingnode_reference_carries_the_commented_package_line_that_turns_it_on():
+    src = open(_DOSINGNODE_YAML, encoding="utf-8").read()
+    assert re.search(r"^# packages:\n#   ups3s: !include dosingnode-ups3s-package\.yaml$", src, re.M), (
+        "the reference needs the commented-out two-line `packages:` switch for the UPS package"
+    )
+    cfg = _load_yaml_text(_uncomment_package_line(src))
+    assert cfg.get("packages") == {"ups3s": "dosingnode-ups3s-package.yaml"}
+    assert os.path.exists(os.path.join(os.path.dirname(_DOSINGNODE_YAML), cfg["packages"]["ups3s"]))
+
+
+def test_dosingnode_battery_package_adds_only_the_documented_entities():
+    cfg = _load_yaml_text(open(_UPS_PACKAGE, encoding="utf-8").read())
+    assert set(cfg) == {"i2c", "sensor", "binary_sensor"}, "the package must not touch pumps, scripts or switches"
+    ina = next(i for i in cfg["sensor"] if i["platform"] == "ina219")
+    names = {ina[k]["name"] for k in ("bus_voltage", "current", "power")}
+    names |= {i["name"] for i in cfg["sensor"] + cfg["binary_sensor"] if "name" in i}
+    assert names == set(_UPS_ENTITY_NAMES)
+    assert ina["address"] == 0x41 and cfg["i2c"][0]["frequency"] == "100kHz"
+    level = next(i for i in cfg["sensor"] if i["platform"] == "copy")
+    assert level["device_class"] == "battery" and level["unit_of_measurement"] == "%"
+    assert level["filters"][0]["calibrate_linear"] == ["9.0 -> 0.0", "12.6 -> 100.0"]
+    assert level["filters"][1]["clamp"] == {"min_value": 0, "max_value": 100}
+    on_battery = cfg["binary_sensor"][0]
+    assert "-0.05f" in on_battery["lambda"] and "get_raw_state()" in on_battery["lambda"]
+    assert on_battery["filters"] == [{"delayed_on": "6s"}, {"delayed_off": "20s"}]
+
+
+def test_dosingnode_battery_package_pins_are_free_and_safe():
+    pkg = open(_UPS_PACKAGE, encoding="utf-8").read()
+    cfg = _load_yaml_text(pkg)
+    pins = {int(re.sub(r"\D", "", str(cfg["i2c"][0][k]))) for k in ("sda", "scl")}
+    assert pins == {7, 8}
+    ref = open(_DOSINGNODE_YAML, encoding="utf-8").read()
+    live = "\n".join(l for l in ref.splitlines() if not l.lstrip().startswith("#"))
+    assert not (pins & _gpios(live)), "the package's pins collide with a pin the reference uses"
+    assert not (pins & _ZERO_STRAPPING), "never put the bus on a strapping pin"
+    assert all(1 <= pin <= 13 for pin in pins), "the Zero only breaks out GP1-GP13 for spares"
+    # Nothing in the pump logic may read the UPS: a dead INA219 must not change a pump decision.
+    pump_logic = ref.split("\nsensor:\n", 1)[0]
+    assert "ups_" not in pump_logic
+
+
+def test_dosingnode_design_doc_documents_the_battery_package():
+    doc = open(_DOSINGNODE_DOC, encoding="utf-8").read()
+    for needle in ("dosingnode-ups3s-package.yaml", "| I²C SDA — *optional* | **7** |",
+                   "| I²C SCL — *optional* | **8** |", "0x41", "J1", "pin 8", "pin 7",
+                   "about 3.3 V", "pin 1", "No 3V3 or 5V wire", "below zero", "uncomment"):
+        assert needle in doc, f"dosingnode-s3zero-design.md §6 should mention {needle!r}"
+
+
 def _main() -> int:
     tests = sorted(
         (name, obj) for name, obj in globals().items()

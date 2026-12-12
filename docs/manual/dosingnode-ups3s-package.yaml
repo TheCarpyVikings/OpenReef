@@ -1,0 +1,108 @@
+# =============================================================================
+# OpenReef dosing node (ESP32-S3 Zero) — OPTIONAL battery-backup monitor:
+# battery level and "On Battery" from a Waveshare UPS Module 3S (its INA219
+# power monitor, I²C address 0x41).
+#
+# OFF BY DEFAULT. The reference config compiles exactly as before without it.
+# To turn it on, copy this file beside dosingnode-s3zero-reference.yaml and
+# uncomment the `packages:` line there. Full wiring, the two checks before
+# plugging in, and the bench check: dosingnode-s3zero-design.md §6.
+#
+# This package only READS the UPS. No pump, stepper, guard or lock in the
+# reference config reads any of its entities, so a missing, unpowered or
+# failed INA219 cannot change what the pumps do.
+# Validated and compiled with ESPHome 2026.10.0.
+#
+# WIRING (4-core lead, power off):
+#   UPS 3S 2x4 header (2.54 mm)        ESP32-S3 Zero
+#     pin 8  EXT_SDA  ---------------  GPIO7
+#     pin 7  EXT_SCL  ---------------  GPIO8
+#     pin 3/4 GND     ---------------  the node's ground
+#   Do NOT wire the header's 3V3 or 5V pins to the ESP32: each board keeps its
+#   own 3.3 V rail. Header pins 1-2 are 5V, 5-6 are 3V3: mark pin 1 on the plug.
+#
+# BEFORE CONNECTING: the UPS's I²C level pad (J1, a 3-way solder jumper) must
+# be on 3V3, the shipped default. With the UPS on and the lead unplugged, its
+# pin 8 must read about 3.3 V to GND. If it reads 5 V, move J1 to 3V3 first:
+# the ESP32's pins are not 5 V tolerant.
+#
+# The UPS has 4.7 k pull-ups on both sides of its level shifter, so the
+# ESP32's internal pull-ups (on by default) are only a backstop.
+# 100 kHz suits a lead up to about 0.5 m: the 4.7 k pull-ups give a rise time
+# well inside standard mode's 1000 ns.
+#
+# Current sign: the INA219 reads negative when the pack is discharging (the
+# wall supply has failed). Check it once on the bench: unplug the UPS's
+# charger and watch "Battery Pack Current" go below zero.
+# =============================================================================
+
+i2c:
+  - id: ups_i2c
+    sda: GPIO7
+    scl: GPIO8
+    frequency: 100kHz
+    scan: true
+
+sensor:
+  - platform: ina219
+    i2c_id: ups_i2c
+    address: 0x41
+    shunt_resistance: 0.1 ohm   # R2 on the UPS 3S schematic
+    max_voltage: 16V            # the 3S pack never exceeds 12.6 V
+    max_current: 3.2A           # the INA219's full range with a 0.1 ohm shunt
+    update_interval: 2s         # fast reads, so "On Battery" reacts within seconds
+    bus_voltage:
+      name: "Battery Pack Voltage"
+      id: ups_pack_voltage
+      accuracy_decimals: 2
+      filters:
+        - throttle_average: 30s # one averaged value to HA every 30 s
+    current:
+      name: "Battery Pack Current"
+      id: ups_pack_current
+      accuracy_decimals: 3
+      filters:
+        - or:                   # every 30 s, or at once on a 50 mA step
+            - throttle: 30s
+            - delta: 0.05
+    power:
+      name: "Battery Pack Power"
+      id: ups_pack_power
+      accuracy_decimals: 2
+      filters:
+        - throttle_average: 30s
+
+  # Rough state of charge from the averaged pack voltage: 9.0 V empty to
+  # 12.6 V full under load, straight line, clamped. On mains the pack floats
+  # at 12.6 V, so this reads 100 %; it means most while "On Battery" is on.
+  - platform: copy
+    source_id: ups_pack_voltage
+    name: "Battery Level"
+    id: ups_battery_level
+    unit_of_measurement: "%"
+    device_class: battery
+    state_class: measurement
+    accuracy_decimals: 0
+    filters:
+      - calibrate_linear:
+          - 9.0 -> 0.0
+          - 12.6 -> 100.0
+      - clamp:
+          min_value: 0
+          max_value: 100
+
+binary_sensor:
+  # ON when the pack is discharging by more than 50 mA, i.e. the UPS's wall
+  # supply has failed. Reads the unfiltered current every 2 s; the delays keep
+  # a brief dip or the charger's switch-over from flickering it.
+  - platform: template
+    name: "On Battery"
+    id: ups_on_battery
+    icon: "mdi:battery-alert-variant-outline"
+    lambda: |-
+      const float i = id(ups_pack_current).get_raw_state();
+      if (std::isnan(i)) return {};
+      return i < -0.05f;
+    filters:
+      - delayed_on: 6s
+      - delayed_off: 20s
