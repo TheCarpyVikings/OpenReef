@@ -32,6 +32,7 @@ from custom_components.openreef.const import MVP_SENSORS  # noqa: E402
 
 SENSOR_YAML = ROOT / "docs/manual/sensornode-s3zero-reference.yaml"
 DOSING_YAML = ROOT / "docs/manual/dosingnode-s3zero-reference.yaml"
+DOSING_UPS_PACKAGE = ROOT / "docs/manual/dosingnode-ups3s-package.yaml"
 
 
 class Loader(yaml.SafeLoader):
@@ -40,6 +41,7 @@ class Loader(yaml.SafeLoader):
 
 Loader.add_constructor("!lambda", lambda loader, node: loader.construct_scalar(node))
 Loader.add_constructor("!secret", lambda loader, node: loader.construct_scalar(node))
+Loader.add_constructor("!include", lambda loader, node: loader.construct_scalar(node))
 
 
 def load(path):
@@ -57,13 +59,19 @@ DEFAULTS = {
     "scd30.temperature": {"device_class": "temperature", "unit": "°C"},
     "scd30.humidity": {"device_class": "humidity", "unit": "%"},
     "ezo": {},
+    "ina219.bus_voltage": {"device_class": "voltage", "unit": "V"},
+    "ina219.current": {"device_class": "current", "unit": "A"},
+    "ina219.power": {"device_class": "power", "unit": "W"},
 }
 
 
-def entities(path):
+def entities(path, package=None):
     """(entity_id, original_name, device_class, unit, state_class) for every sensor-domain entity,
-    including ones that are `internal` while their switch is off (they appear when it is on)."""
+    including ones that are `internal` while their switch is off (they appear when it is on).
+    `package` is an optional ESPHome package file whose `sensor:` list is merged in, as ESPHome does."""
     cfg = load(path)
+    if package is not None:
+        cfg = {**cfg, "sensor": cfg.get("sensor", []) + load(package).get("sensor", [])}
     prefix = snake(cfg["substitutions"]["friendly_name"])
     rows = []
 
@@ -80,7 +88,11 @@ def entities(path):
 
     for item in cfg.get("sensor", []):
         platform = item["platform"]
-        if platform == "scd30":
+        if platform == "ina219":
+            for part in ("bus_voltage", "current", "power"):
+                if part in item:
+                    add(item[part].get("name"), f"ina219.{part}", item[part])
+        elif platform == "scd30":
             for part in ("co2", "temperature", "humidity"):
                 if part in item:
                     add(item[part].get("name"), f"scd30.{part}", item[part])
@@ -129,6 +141,17 @@ class EntityMatchingTests(unittest.TestCase):
                 self.assertGreater(ranked[0][0], 35, "below the matcher's cut-off it is not offered at all")
                 if len(ranked) > 1:
                     self.assertGreater(ranked[0][0], ranked[1][0], f"{role} ties with {ranked[1]}")
+
+    def test_the_optional_ups_battery_package_does_not_outrank_a_role(self):
+        # With the package on, the dosing node also exposes pack voltage/current/power and a
+        # battery %. None of them may take a sensor role's top spot, or tie with it.
+        rivals = entities(SENSOR_YAML) + entities(DOSING_YAML, DOSING_UPS_PACKAGE)
+        self.assertIn("sensor.openreef_dosing_battery_level", {row[0] for row in rivals})
+        for role, expected in ROLES.items():
+            with self.subTest(role=role):
+                ranked = sorted(((score(row, role), row[0]) for row in rivals), reverse=True)
+                self.assertEqual(ranked[0][1], expected, f"{role}: {ranked[:3]}")
+                self.assertGreater(ranked[0][0], ranked[1][0], f"{role} ties with {ranked[1]}")
 
     def test_the_kalk_guard_ph_entity_is_the_documented_id(self):
         # The kalk channel's pH guard takes a typed entity id, so the doc names this exact one.

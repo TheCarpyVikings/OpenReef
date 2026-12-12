@@ -30,6 +30,8 @@
 #   GPIO44  TMC2209 UART RX            (in)            — UART0's default pin
 #   spares: GP3 (avoid — strapping), GP7–GP13; GP21 (or GP48 on some clones):
 #           onboard WS2812 — see status_led_pin below.
+#   OPTIONAL (off by default): GPIO7 I2C SDA and GPIO8 I2C SCL, only when the
+#           UPS 3S battery package below is turned on.
 #
 # HARD CONSTRAINT: UART0's pins belong to the TMC2209, so the logger MUST run
 # on native USB (`hardware_uart: USB_CDC` under arduino; USB_SERIAL_JTAG under
@@ -80,6 +82,14 @@ substitutions:
   drain_max_runtime: "180s"
   fill_max_runtime: "180s"
   livefood_max_runtime: "60s"
+
+# OPTIONAL — battery-backup level and "On Battery" from a Waveshare UPS Module 3S
+# (INA219 on I2C, GPIO7/GPIO8). OFF BY DEFAULT: with the lines below commented
+# out this file compiles exactly as before. To turn it on, copy
+# dosingnode-ups3s-package.yaml beside this file and uncomment both lines.
+# Wiring, checks and the bench test: dosingnode-s3zero-design.md §6.
+# packages:
+#   ups3s: !include dosingnode-ups3s-package.yaml
 
 esphome:
   name: ${node_name}
