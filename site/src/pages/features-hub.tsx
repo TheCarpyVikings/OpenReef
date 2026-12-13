@@ -45,6 +45,14 @@ function Hub() {
             </span>
           </a>
 
+          <a className="hub-demo-callout" href="/planner/">
+            <strong>Building your own?</strong>
+            <span>
+              The build planner turns a few questions about your tank into a buy list, a print list and a
+              tick list. →
+            </span>
+          </a>
+
           <div className="features-grid hub-grid">
             {DIVES.map((f) => (
               <a key={f.title} className="feature hub-card" href={f.href}>
