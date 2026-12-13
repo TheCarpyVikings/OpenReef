@@ -8,6 +8,8 @@ const root = fileURLToPath(new URL(".", import.meta.url));
 // is its own static HTML entry so it indexes (and loads) on its own.
 export default defineConfig({
   plugins: [react()],
+  // The build planner imports ../catalogue/catalogue.json, outside this root.
+  server: { fs: { allow: [root, `${root}../catalogue`] } },
   build: {
     rollupOptions: {
       input: {
@@ -30,6 +32,7 @@ export default defineConfig({
         "brine-hatchery": `${root}features/brine-hatchery/index.html`,
         "features-hub": `${root}features/index.html`,
         demo: `${root}demo/index.html`,
+        planner: `${root}planner/index.html`,
       },
     },
   },

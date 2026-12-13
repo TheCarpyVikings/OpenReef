@@ -1,0 +1,547 @@
+/* /planner/ — the DIY build planner. Builds on deepdive.css; phone first. */
+
+.pl article {
+  max-width: 52rem;
+}
+
+.dd.pl h2 {
+  margin-top: 0;
+}
+
+.pl-hint {
+  color: var(--ink-dim);
+  font-size: 0.92rem;
+  margin: 0.2rem 0 0.7rem;
+}
+
+/* --- questions ----------------------------------------------------------- */
+
+.pl-questions {
+  display: grid;
+  gap: 0.9rem;
+  margin: 1.6rem 0 2rem;
+}
+
+.pl-q {
+  background: var(--card);
+  border: 1px solid var(--card-border);
+  border-radius: 14px;
+  padding: 1rem 1.1rem 0.8rem;
+}
+
+.dd .pl-q h2 {
+  font-size: 1.12rem;
+  margin: 0 0 0.35rem;
+  display: flex;
+  gap: 0.6rem;
+  align-items: baseline;
+}
+
+.pl-num {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 1.6rem;
+  height: 1.6rem;
+  border-radius: 50%;
+  background: rgba(53, 224, 194, 0.14);
+  color: var(--teal);
+  font-size: 0.85rem;
+  font-weight: 700;
+}
+
+.pl-counter {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--card-border);
+  border-radius: 12px;
+  overflow: hidden;
+  margin: 0.3rem 0 0.2rem;
+}
+
+.pl-counter button {
+  width: 3rem;
+  height: 2.8rem;
+  background: rgba(5, 13, 24, 0.5);
+  color: var(--ink);
+  border: none;
+  font-size: 1.4rem;
+  cursor: pointer;
+}
+
+.pl-counter button:disabled {
+  color: #3d5468;
+  cursor: default;
+}
+
+.pl-counter output {
+  min-width: 3rem;
+  text-align: center;
+  font-size: 1.25rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.pl-seg {
+  margin: 0.3rem 0 0.2rem;
+}
+
+.pl-seg button {
+  min-width: 4.5rem;
+  min-height: 2.6rem;
+}
+
+.pl-checks {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.55rem;
+  margin: 0.5rem 0 0.2rem;
+}
+
+.pl-check {
+  display: flex;
+  gap: 0.6rem;
+  align-items: flex-start;
+  padding: 0.7rem 0.8rem;
+  border: 1px solid var(--card-border);
+  border-radius: 12px;
+  cursor: pointer;
+  background: rgba(5, 13, 24, 0.45);
+}
+
+.pl-check.on {
+  border-color: rgba(53, 224, 194, 0.6);
+  background: rgba(53, 224, 194, 0.08);
+}
+
+.pl-check input,
+.pl-own input,
+.pl-ticks input {
+  accent-color: var(--teal);
+  width: 1.15rem;
+  height: 1.15rem;
+  margin: 0.15rem 0 0;
+  flex: none;
+}
+
+.pl-check span {
+  display: grid;
+  gap: 0.15rem;
+}
+
+.pl-check small {
+  color: var(--ink-dim);
+  font-size: 0.85rem;
+  line-height: 1.4;
+}
+
+.pl-help {
+  margin-top: 0.6rem;
+  font-size: 0.92rem;
+}
+
+.pl-help summary {
+  cursor: pointer;
+  color: var(--teal);
+  padding: 0.25rem 0;
+}
+
+.pl-help p {
+  color: var(--ink-dim);
+  margin: 0.3rem 0 0.3rem;
+}
+
+.pl-note {
+  border-left: 3px solid var(--teal);
+  padding: 0.3rem 0 0.3rem 0.8rem;
+  margin: 0.7rem 0 0.2rem;
+  font-size: 0.95rem;
+}
+
+.pl-empty {
+  text-align: center;
+  color: var(--ink-dim);
+  border: 1px dashed var(--card-border);
+  border-radius: 14px;
+  padding: 1.4rem;
+}
+
+/* --- build + totals ------------------------------------------------------ */
+
+.pl-card {
+  background: var(--card);
+  border: 1px solid var(--card-border);
+  border-radius: 14px;
+  padding: 1rem 1.1rem;
+}
+
+.dd .pl-card h2 {
+  font-size: 1.3rem;
+  margin-bottom: 0.6rem;
+}
+
+.pl-build {
+  list-style: none;
+  padding: 0 !important;
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.pl-mod {
+  border: 1px solid var(--card-border);
+  border-radius: 999px;
+  padding: 0.3rem 0.75rem;
+  font-size: 0.9rem;
+  line-height: 1.4 !important;
+  background: rgba(5, 13, 24, 0.45);
+}
+
+.pl-mod-pick {
+  border-color: rgba(53, 224, 194, 0.55);
+}
+
+.pl-mod-n {
+  color: var(--teal);
+  font-weight: 700;
+}
+
+.pl-why {
+  color: var(--ink-dim);
+}
+
+.pl-totals {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+  gap: 0.7rem;
+  margin: 0.9rem 0;
+}
+
+.pl-total {
+  border: 1px solid rgba(53, 224, 194, 0.35);
+  background: rgba(53, 224, 194, 0.06);
+  border-radius: 14px;
+  padding: 0.8rem 1rem;
+  display: grid;
+}
+
+.pl-total span {
+  color: var(--ink-dim);
+  font-size: 0.88rem;
+}
+
+.pl-total strong {
+  font-size: 1.7rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.pl-total small {
+  color: var(--amber);
+  font-size: 0.82rem;
+}
+
+.pl-total-notes {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--ink-dim);
+  font-size: 0.88rem;
+}
+
+.pl-jump {
+  position: sticky;
+  top: 3.4rem;
+  z-index: 5;
+  display: flex;
+  gap: 0.5rem;
+  padding: 0.5rem 0;
+  background: linear-gradient(180deg, rgba(5, 13, 24, 0.95), rgba(5, 13, 24, 0.8));
+  backdrop-filter: blur(8px);
+}
+
+.pl-jump a {
+  flex: 1;
+  text-align: center;
+  padding: 0.5rem 0.4rem;
+  border: 1px solid var(--card-border);
+  border-radius: 999px;
+  color: var(--ink);
+  text-decoration: none;
+  font-size: 0.9rem;
+  background: rgba(5, 13, 24, 0.6);
+}
+
+.pl-section {
+  scroll-margin-top: 7rem;
+  margin-top: 1.8rem;
+}
+
+.dd .pl-section > h2 {
+  font-size: 1.45rem;
+  margin-bottom: 0.2rem;
+}
+
+/* --- buy list ------------------------------------------------------------ */
+
+.pl-group h3 {
+  font-size: 0.85rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--teal);
+  margin: 1.3rem 0 0.5rem;
+}
+
+.pl-line {
+  background: var(--card);
+  border: 1px solid var(--card-border);
+  border-radius: 12px;
+  padding: 0.8rem 0.95rem;
+  margin-bottom: 0.55rem;
+}
+
+.pl-line.owned {
+  opacity: 0.55;
+}
+
+.pl-line-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.2rem 0.8rem;
+  align-items: baseline;
+}
+
+.pl-line h4 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.pl-need {
+  font-size: 0.88rem;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.pl-spec,
+.pl-used {
+  color: var(--ink-dim);
+  font-size: 0.86rem;
+  margin: 0.25rem 0 0;
+  line-height: 1.45 !important;
+}
+
+.pl-used {
+  font-style: italic;
+}
+
+.pl-listing {
+  margin-top: 0.5rem;
+  font-size: 0.9rem;
+}
+
+.pl-price {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2rem 0.6rem;
+  align-items: baseline;
+}
+
+.pl-price strong {
+  font-size: 1.05rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.pl-vat {
+  color: var(--amber);
+  font-size: 0.82rem;
+}
+
+.pl-checked {
+  color: var(--ink-dim);
+  font-size: 0.8rem;
+}
+
+.pl-entry-note {
+  font-size: 0.85rem;
+  margin-top: 0.15rem;
+}
+
+.pl-unpriced {
+  color: var(--amber);
+  font-size: 0.9rem;
+  margin: 0.5rem 0 0;
+}
+
+.pl-alt {
+  margin-top: 0.4rem;
+  font-size: 0.85rem;
+}
+
+.pl-alt summary {
+  cursor: pointer;
+  color: var(--ink-dim);
+}
+
+.pl-own {
+  display: inline-flex;
+  gap: 0.5rem;
+  align-items: center;
+  margin-top: 0.6rem;
+  font-size: 0.9rem;
+  cursor: pointer;
+  min-height: 2rem;
+}
+
+/* --- print list ---------------------------------------------------------- */
+
+.pl-prints {
+  list-style: none;
+  padding: 0 !important;
+  margin: 0.6rem 0 0;
+}
+
+.pl-prints li {
+  display: grid;
+  grid-template-columns: 2.6rem minmax(0, 1fr) auto 3.6rem;
+  gap: 0.6rem;
+  align-items: baseline;
+  padding: 0.55rem 0;
+  border-bottom: 1px solid rgba(127, 216, 255, 0.1);
+  line-height: 1.4 !important;
+}
+
+.pl-print-n {
+  color: var(--teal);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.pl-print-name small {
+  display: block;
+  color: var(--ink-dim);
+  font-size: 0.8rem;
+}
+
+.pl-grams {
+  text-align: right;
+  color: var(--ink-dim);
+  font-size: 0.88rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.pl-badge {
+  font-size: 0.72rem;
+  padding: 0.12rem 0.5rem;
+  border-radius: 999px;
+  border: 1px solid;
+  white-space: nowrap;
+}
+
+.pl-badge-tested,
+.pl-badge-printed {
+  color: var(--teal);
+  border-color: rgba(53, 224, 194, 0.5);
+}
+
+.pl-badge-in-test {
+  color: var(--amber);
+  border-color: rgba(255, 193, 77, 0.5);
+}
+
+.pl-badge-not-designed {
+  color: var(--ink-dim);
+  border-color: var(--card-border);
+}
+
+.pl-filament {
+  margin-top: 0.9rem;
+  border: 1px solid var(--card-border);
+  border-radius: 12px;
+  padding: 0.7rem 0.95rem 0.2rem;
+  background: var(--card);
+}
+
+.pl-filament p {
+  margin: 0 0 0.4rem;
+}
+
+.pl-licence {
+  font-size: 0.88rem;
+  color: var(--ink-dim);
+}
+
+/* --- tick list ----------------------------------------------------------- */
+
+.pl-ticks {
+  list-style: none;
+  padding: 0 !important;
+  margin: 0.4rem 0 0;
+}
+
+.pl-ticks li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 0.9rem;
+  align-items: center;
+  padding: 0.45rem 0;
+  border-bottom: 1px solid rgba(127, 216, 255, 0.1);
+  line-height: 1.35 !important;
+}
+
+.pl-ticks li.pl-ticks-split {
+  border-top: 1px solid rgba(53, 224, 194, 0.4);
+  margin-top: 0.6rem;
+}
+
+.pl-ticks li.done .pl-tick-name {
+  color: var(--ink-dim);
+  text-decoration: line-through;
+}
+
+.pl-ticks label {
+  display: inline-flex;
+  gap: 0.4rem;
+  align-items: center;
+  font-size: 0.86rem;
+  white-space: nowrap;
+  cursor: pointer;
+  min-height: 2rem;
+}
+
+.pl-share {
+  margin-top: 1.6rem;
+}
+
+/* Phone: keep the shared top nav on one line. */
+.pl-nav .topnav-links a {
+  white-space: nowrap;
+}
+
+@media (max-width: 480px) {
+  .pl-nav .topnav-links {
+    gap: 0.7rem;
+  }
+
+  .pl-nav .pl-nav-gh {
+    display: none;
+  }
+}
+
+@media (max-width: 720px) {
+  .pl-checks {
+    grid-template-columns: 1fr;
+  }
+
+  .pl-prints li {
+    grid-template-columns: 2.2rem minmax(0, 1fr) auto;
+  }
+
+  .pl-prints .pl-grams {
+    grid-column: 2;
+    text-align: left;
+  }
+
+  .pl-ticks li {
+    gap: 0.6rem;
+  }
+}
