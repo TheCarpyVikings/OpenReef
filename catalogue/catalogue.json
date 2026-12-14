@@ -260,6 +260,9 @@
     "battery-insert": {"name": "Battery cup insert", "material": "petg", "colour": "black", "grams_estimate": 39, "status": "printed"},
     "battery-face": {"name": "Battery face plate", "material": "petg", "colour": "black", "grams_estimate": 57, "status": "printed", "inlay": "green"},
     "battery-socket-sleeves": {"name": "Battery cup socket sleeves (button and DC)", "material": "petg", "colour": "black", "grams_estimate": 1, "status": "printed"},
+    "hub-tub": {"name": "Hub cup (three hexes)", "material": "petg", "colour": "black", "grams_estimate": 144, "status": "in-test"},
+    "hub-face": {"name": "Hub face plate", "material": "petg", "colour": "black", "grams_estimate": 53, "status": "in-test", "inlay": "green"},
+    "hub-insert-m1s": {"name": "Hub insert for an ODROID-M1S", "material": "petg", "colour": "black", "grams_estimate": 28, "status": "in-test", "note": "Print it once you have the host; other hosts need their own insert"},
     "wall-tile": {"name": "Wall board tile", "material": "petg", "colour": "black", "grams_estimate": 48, "status": "in-test"},
     "joining-sleeve": {"name": "Joining sleeve", "material": "petg", "colour": "black", "grams_estimate": 1, "status": "tested"},
     "port-cover": {"name": "Port cover", "material": "petg", "colour": "black", "grams_estimate": 1, "status": "tested"},
@@ -418,6 +421,18 @@
         {"print": "battery-insert", "qty": 1},
         {"print": "battery-face", "qty": 1},
         {"print": "battery-socket-sleeves", "qty": 1}
+      ]
+    },
+    "hub-cup": {
+      "name": "Hub cup",
+      "summary": "A cup that holds a small Home Assistant host in the hive, beside the other cups. The host isn't included.",
+      "role": "pick",
+      "needs": [],
+      "parts": [],
+      "prints": [
+        {"print": "hub-tub", "qty": 1},
+        {"print": "hub-face", "qty": 1},
+        {"print": "hub-insert-m1s", "qty": 1}
       ]
     },
     "wall-board": {

@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "updated": "2026-12-14",
+  "chapters": [
+    {
+      "id": "placeholder-wall-board",
+      "order": 10,
+      "title": "Hang the wall board",
+      "show_for": ["wall-board"],
+      "repeat_for": null,
+      "status": "in-test",
+      "intro": "Placeholder: the hardware chapters, with their photos and diagrams, are still being written. This short stand-in shows where they will go.",
+      "time_minutes": null,
+      "tools": [],
+      "you_need": [{ "part": "m4-bolt-kit", "qty": 1 }],
+      "steps": [
+        {
+          "id": "placeholder-wall-board-01",
+          "title": "Wait for the hardware chapters",
+          "text": "Placeholder: this step stands in for the wall board instructions. Until they are here, the planner's buy and print lists tell you what to get ready.",
+          "image": "placeholder-wall-board.webp",
+          "alt": "A placeholder picture: four outlined hexagons on a dark background, labelled as a placeholder.",
+          "caption": "Placeholder picture."
+        }
+      ]
+    },
+    {
+      "id": "placeholder-pump-cup",
+      "order": 30,
+      "title": "Build a pump cup",
+      "show_for": ["standard-pump"],
+      "repeat_for": "standard-pump",
+      "status": "in-test",
+      "intro": "Placeholder: the pump cup instructions are still being written. This stand-in shows how a chapter you repeat for each pump will look.",
+      "time_minutes": null,
+      "tools": [],
+      "you_need": [
+        { "part": "kamoer-kphm100-brushed", "qty": 1 },
+        { "print": "pump-tub", "qty": 1 }
+      ],
+      "steps": [
+        {
+          "id": "placeholder-pump-cup-01",
+          "title": "Wait for the pump cup chapter",
+          "text": "Placeholder: this step stands in for the pump cup instructions.",
+          "image": "placeholder-pump-cup.svg",
+          "alt": "A placeholder diagram: one outlined hexagon with a circle for a pump, labelled as a placeholder.",
+          "caption": "Placeholder diagram."
+        }
+      ]
+    }
+  ]
+}

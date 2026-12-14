@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { buildPlan, answersFromQuery, answersToQuery, EMPTY_ANSWERS } from '../site/src/planner/plan.ts';
+import { buildPlan, answersFromQuery, answersToQuery, EMPTY_ANSWERS, REFERENCE_ANSWERS } from '../site/src/planner/plan.ts';
 
 const cat = JSON.parse(fs.readFileSync(new URL('../catalogue/catalogue.json', import.meta.url), 'utf8'));
 
@@ -160,6 +160,52 @@ test('answers round-trip through the URL query', () => {
   assert.equal(bad.liquids, 12);
   assert.equal(bad.slow, 12);
   assert.deepEqual(bad.readings, ['ph']);
+});
+
+test('the exported reference build matches this file', () => {
+  assert.deepEqual(REFERENCE_ANSWERS, REFERENCE);
+});
+
+test('hub cup: not picked, the reference build is unchanged', () => {
+  const plan = buildPlan(cat, REFERENCE);
+  assert.equal(counts(plan)['hub-cup'], undefined);
+  assert.equal(plan.prints.some((p) => p.id.startsWith('hub-')), false);
+  assert.deepEqual(plan.totals, { GBP: 440.89, USD: 45.99 });
+  assert.equal(plan.filament[0].grams, 1119);
+});
+
+test('hub cup: picked, adds the module and its three prints, no parts', () => {
+  const before = buildPlan(cat, REFERENCE);
+  const plan = buildPlan(cat, { ...REFERENCE, hub: true });
+  const hub = plan.modules.find((m) => m.id === 'hub-cup');
+  assert.equal(hub.count, 1);
+  assert.equal(hub.role, 'pick');
+  const p = Object.fromEntries(plan.prints.map((x) => [x.id, x]));
+  assert.deepEqual(
+    ['hub-tub', 'hub-face', 'hub-insert-m1s'].map((id) => [id, p[id]?.count, p[id]?.grams, p[id]?.status]),
+    [
+      ['hub-tub', 1, 144, 'in-test'],
+      ['hub-face', 1, 53, 'in-test'],
+      ['hub-insert-m1s', 1, 28, 'in-test'],
+    ],
+  );
+  assert.equal(p['hub-face'].inlay, 'green');
+  assert.match(p['hub-insert-m1s'].note, /other hosts need their own insert/);
+  // No parts to buy: the host isn't on the list, so the totals don't move.
+  assert.deepEqual(plan.buy.map((b) => b.id), before.buy.map((b) => b.id));
+  assert.deepEqual(plan.totals, before.totals);
+  assert.equal(plan.filament[0].grams, 1119 + 144 + 53 + 28);
+});
+
+test('hub cup: round-trips through the URL query', () => {
+  const q = answersToQuery({ ...REFERENCE, hub: true });
+  assert.match(q, /(^|&)hub=1(&|$)/);
+  assert.equal(answersFromQuery(q).hub, true);
+  assert.equal(answersFromQuery(answersToQuery(REFERENCE)).hub, false);
+  assert.doesNotMatch(answersToQuery(REFERENCE), /hub=/);
+  // A hub on its own is a build.
+  assert.equal(answersFromQuery('hub=1').hub, true);
+  assert.deepEqual(counts(buildPlan(cat, answersFromQuery('hub=1')))['hub-cup'], 1);
 });
 
 console.log(`${passed}/${total} passed`);

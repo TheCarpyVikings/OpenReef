@@ -56,6 +56,7 @@ export default function DeepDive({ c }: { c: DeepDiveContent }) {
           </a>
           <a href="/features/">Deep dives</a>
           <a href="/demo/">Live demo</a>
+          <a className="topnav-build" href="/planner/">Build your own</a>
           <a href={GITHUB_URL}>GitHub</a>
           <a className="btn btn-primary btn-small" href="/#cta">
             Join the beta

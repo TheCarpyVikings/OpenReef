@@ -1,0 +1,52 @@
+{
+  "schema": 1,
+  "updated": "2026-12-14",
+  "chapters": [
+    {
+      "id": "fx-wall", "order": 10, "title": "Wall", "show_for": [], "repeat_for": null, "status": "tested",
+      "intro": "Fixture.", "time_minutes": 30, "tools": [], "you_need": [{ "part": "m4-bolt-kit", "qty": 1 }],
+      "steps": [{ "id": "fx-wall-01", "title": "Hang it", "text": "Fixture." }]
+    },
+    {
+      "id": "fx-hive-mind", "order": 20, "title": "HIVE MIND", "show_for": ["hive-mind"], "repeat_for": "hive-mind", "status": "in-test",
+      "intro": "Fixture.", "time_minutes": 60, "tools": [], "you_need": [{ "part": "esp32-s3-zero", "qty": 1 }, { "print": "hive-mind-tub", "qty": 1 }],
+      "steps": [
+        { "id": "fx-hm-01", "title": "Wire it", "text": "Fixture." },
+        { "id": "fx-hm-02", "title": "Battery lead", "text": "Fixture.", "show_for": ["battery-backup"] }
+      ]
+    },
+    {
+      "id": "fx-standard-pump", "order": 30, "title": "Standard pump", "show_for": ["standard-pump"], "repeat_for": "standard-pump", "status": "in-test",
+      "intro": "Fixture.", "time_minutes": 30, "tools": [], "you_need": [{ "part": "screw-m3x8", "qty": 4 }, { "print": "pump-tub", "qty": 1 }],
+      "steps": [{ "id": "fx-sp-01", "title": "Fit the pump", "text": "Fixture." }, { "id": "fx-sp-02", "title": "Fit the diode", "text": "Fixture." }]
+    },
+    {
+      "id": "fx-stepper-pump", "order": 40, "title": "Stepper pump", "show_for": ["stepper-pump"], "repeat_for": "stepper-pump", "status": "tested",
+      "intro": "Fixture.", "time_minutes": 40, "tools": [], "you_need": [{ "part": "tmc2209", "qty": 1 }],
+      "steps": [{ "id": "fx-st-01", "title": "Fit the driver", "text": "Fixture." }]
+    },
+    {
+      "id": "fx-sensors", "order": 50, "title": "Sensors", "show_for": ["sensor-node"], "repeat_for": null, "status": "tested",
+      "intro": "Fixture.", "time_minutes": 60, "tools": [], "you_need": [{ "print": "sensors-tub", "qty": 1 }],
+      "steps": [
+        { "id": "fx-se-01", "title": "Fit the ESP32", "text": "Fixture." },
+        { "id": "fx-se-temp", "title": "Temperature", "text": "Fixture.", "show_for": ["temperature"] },
+        { "id": "fx-se-board", "title": "Sensor board", "text": "Fixture.", "show_for": ["sensor-board"] },
+        { "id": "fx-se-ph", "title": "pH", "text": "Fixture.", "show_for": ["ph"] },
+        { "id": "fx-se-orp", "title": "ORP", "text": "Fixture.", "show_for": ["orp"] },
+        { "id": "fx-se-sal", "title": "Salinity", "text": "Fixture.", "show_for": ["salinity"] },
+        { "id": "fx-se-co2", "title": "CO2", "text": "Fixture.", "show_for": ["co2"] }
+      ]
+    },
+    {
+      "id": "fx-battery", "order": 60, "title": "Battery", "show_for": ["battery-backup"], "repeat_for": null, "status": "tested",
+      "intro": "Fixture.", "time_minutes": 45, "tools": [], "you_need": [{ "part": "cell-18650", "qty": 3 }],
+      "steps": [{ "id": "fx-ba-01", "title": "Fit the cells", "text": "Fixture." }]
+    },
+    {
+      "id": "fx-hub", "order": 70, "title": "Hub", "show_for": ["hub-cup"], "repeat_for": null, "status": "in-test",
+      "intro": "Fixture.", "time_minutes": 20, "tools": [], "you_need": [{ "print": "hub-tub", "qty": 1 }, { "print": "hub-insert-m1s", "qty": 1 }],
+      "steps": [{ "id": "fx-hub-01", "title": "Fit the host", "text": "Fixture." }]
+    }
+  ]
+}
