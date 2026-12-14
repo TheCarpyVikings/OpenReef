@@ -25,8 +25,7 @@
           "id": "firmware-battery-package",
           "title": "Turn on the battery package",
           "show_for": ["battery-backup"],
-          "text": "The HIVE MIND can read the battery's own power monitor and report the battery level and a power cut. It is off by default.\n\n- Copy [dosingnode-ups3s-package.yaml](https://github.com/TheCarpyVikings/OpenReef/blob/main/docs/manual/dosingnode-ups3s-package.yaml) into the same folder as the HIVE MIND's YAML.\n- In the HIVE MIND's YAML, uncomment the two lines under the *OPTIONAL — battery-backup* comment.\n\nThe pumps stop in a power cut whatever you do here. The battery keeps the controller on so it can tell you. Section 6 of the [dosing node design doc](https://github.com/TheCarpyVikings/OpenReef/blob/main/docs/manual/dosingnode-s3zero-design.md#6-optional-battery-backup-level) has the wiring.",
-          "warning": "Before you plug the battery lead in, check the UPS board's I²C level pad (J1) is on 3V3: with the UPS on and the lead unplugged, header pin 8 must read about 3.3 V to ground. The ESP32's pins can't take 5 V.",
+          "text": "The HIVE MIND can read the battery's own power monitor and report the battery level and a power cut. It is off by default.\n\n- Copy [dosingnode-ups3s-package.yaml](https://github.com/TheCarpyVikings/OpenReef/blob/main/docs/manual/dosingnode-ups3s-package.yaml) into the same folder as the HIVE MIND's YAML.\n- In the HIVE MIND's YAML, uncomment the two lines under the *OPTIONAL — battery-backup* comment.\n\nThe pumps stop in a power cut whatever you do here. The battery keeps the controller on so it can tell you. You checked J1 when you built the battery backup, so the board's I²C pins are on 3.3 V. Section 6 of the [dosing node design doc](https://github.com/TheCarpyVikings/OpenReef/blob/main/docs/manual/dosingnode-s3zero-design.md#6-optional-battery-backup-level) has the wiring.",
           "check": "On first boot, the log's I²C scan finds 0x41."
         },
         {
@@ -206,17 +205,10 @@
           "check": "Every outlet is in a jug, and nothing can reach the tank."
         },
         {
-          "id": "run-trigger-check",
-          "title": "Check a pump won't run on its own",
-          "show_for": ["standard-pump"],
-          "text": "With 12 V on and the MOSFET module's TRIG wire disconnected, the pump must not run.\n\nIf it twitches or runs, fit a 10 kΩ resistor from TRIG to GND on that module and check again.",
-          "check": "No standard pump moves with its TRIG wire off."
-        },
-        {
           "id": "run-boot-check",
           "title": "Check nothing moves at power-up",
           "show_for": ["hive-mind"],
-          "text": "With the outlets in jugs, power the HIVE MIND up from cold, reset it, and cut and restore its power. No pump should move at any point.",
+          "text": "With the outlets in jugs, power the HIVE MIND up from cold, reset it, and cut and restore its power. No pump should move at any point.\n\nIf you built standard pumps, you already checked that each one stays still with its TRIG wire off.",
           "check": "No pump moved on a cold start, a reset or a power cut."
         },
         {

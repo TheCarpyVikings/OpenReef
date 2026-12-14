@@ -335,12 +335,15 @@ function Contents({ chapters, ticks }: { chapters: GuideChapter[]; ticks: Ticks 
       <div className="gd-contents-head">
         <h2>Contents</h2>
         <span className="gd-progress">
-          {all.done} of {all.total} steps
+          {all.done} of {all.total} {all.total === 1 ? "tick" : "ticks"}
         </span>
       </div>
       <div className="gd-bar" aria-hidden="true">
         <span style={{ width: `${all.total ? (100 * all.done) / all.total : 0}%` }} />
       </div>
+      {chapters.some((ch) => ch.units > 1) && (
+        <p className="gd-tick-note">Chapters you build more than once have a tick for each one.</p>
+      )}
       {next ? (
         <a className="btn btn-primary gd-continue" href={`#step-${next.step}`}>
           {all.done === 0 ? "Start at the first step →" : "Continue where you left off →"}

@@ -67,6 +67,12 @@
   border-radius: 999px;
 }
 
+.gd-tick-note {
+  margin: -0.4rem 0 0.9rem;
+  color: var(--ink-dim);
+  font-size: 0.85rem;
+}
+
 .gd-continue {
   display: block;
   text-align: center;

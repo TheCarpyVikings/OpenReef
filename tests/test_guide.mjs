@@ -385,5 +385,19 @@ test('query: the guide reads the planner query with the planner parser', () => {
   assert.equal(g.find((c) => c.id === 'fx-standard-pump').units, 3);
 });
 
+test('content: the TRIG and J1 checks live only in the hardware chapters', () => {
+  // The builder does these checks at the bench; the software chapters point back to them.
+  const steps = (file) => file.chapters.flatMap((c) => c.steps);
+  const hw = steps(hardware);
+  assert(hw.some((s) => /TRIG unconnected/.test(s.text) && s.check), 'hardware TRIG check is missing');
+  assert(hw.some((s) => /\bJ1\b/.test(s.title)), 'hardware J1 check is missing');
+  for (const s of steps(software)) {
+    const all = [s.title, s.text, s.warning, s.check].filter(Boolean).join(' ');
+    assert.doesNotMatch(all, /10 kΩ|TRIG to GND/, `${s.id} repeats the TRIG check`);
+    assert(!/\bJ1\b/.test(s.warning ?? '') && !/\bJ1\b/.test(s.check ?? ''), `${s.id} repeats the J1 check`);
+    assert.doesNotMatch(s.text, /pin 8/, `${s.id} repeats the J1 measurement`);
+  }
+});
+
 console.log(`${passed}/${total} passed`);
 if (passed !== total) process.exit(1);
