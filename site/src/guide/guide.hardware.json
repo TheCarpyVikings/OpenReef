@@ -121,8 +121,8 @@
         },
         {
           "id": "plan-your-wall-03",
-          "title": "Let the planner count the small parts",
-          "text": "The build planner counts the sleeves, port covers, edge plugs and wall tiles from your layout. The reference wall needs 6 sleeves, 43 port covers and 7 edge plugs. Another 6 ports need nothing, because the cup next door closes them."
+          "title": "Count the small parts",
+          "text": "The reference wall needs 6 sleeves, 43 port covers and 7 edge plugs. Another 6 ports need nothing, because the cup next door closes them.\n\nWith another layout, count them from your plan picture:\n- **One sleeve** wherever two cups share a lead.\n- **A port cover** on every other inside port.\n- **An edge plug** on an outside port where no cover fits."
         }
       ]
     },

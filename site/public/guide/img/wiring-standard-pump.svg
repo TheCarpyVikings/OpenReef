@@ -1,9 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1210" height="1060" viewBox="0 0 1210 1060">
-<title>OpenReef wiring 3: Standard pump cup</title>
+<title>OpenReef wiring: Standard pump cup</title>
 <rect x="0" y="0" width="1210" height="1060" rx="0" fill="#ffffff" stroke="none" stroke-width="2"/>
 <rect x="0" y="0" width="1210" height="96" rx="0" fill="#0b1726" stroke="none" stroke-width="2"/>
 <text x="40" y="38" font-family="Oxanium, sans-serif" font-size="15" font-weight="600" fill="#35e0c2" text-anchor="start" letter-spacing="3">OPENREEF WIRING</text>
-<text x="40" y="78" font-family="Oxanium, sans-serif" font-size="32" font-weight="700" fill="#ffffff" text-anchor="start">3 · Standard pump cup</text>
+<text x="40" y="78" font-family="Oxanium, sans-serif" font-size="32" font-weight="700" fill="#ffffff" text-anchor="start">Standard pump cup</text>
 <text x="1170" y="78" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="17" font-weight="400" fill="#c9d6e6" text-anchor="end">brushed 12 V pump on a D4184 MOSFET board: Pump 1, Pump 2, Pump 3</text>
 <text x="40" y="1038" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="14" font-weight="400" fill="#5b6678" text-anchor="start">Wire with the power off.  Lines that cross without a dot don&#x27;t connect.</text>
 <path d="M40.0,996.0 L74.0,996.0" fill="none" stroke="#d92d20" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
