@@ -1,0 +1,330 @@
+{
+  "schema": 1,
+  "updated": "2026-12-14",
+  "chapters": [
+    {
+      "id": "firmware",
+      "order": 100,
+      "title": "Put the firmware on",
+      "show_for": ["hive-mind", "sensor-node"],
+      "repeat_for": null,
+      "status": "in-test",
+      "intro": "Each controller in the hive is an ESP32 running ESPHome. You build its firmware from a reference config in the OpenReef repository, flash it once over USB, then update it over Wi-Fi. The reference configs compile, but they are still being proven on real hardware.",
+      "time_minutes": 60,
+      "tools": ["A computer with ESPHome Device Builder 2026.10.0 or newer", "A USB-C data cable"],
+      "you_need": [],
+      "steps": [
+        {
+          "id": "firmware-hive-mind-config",
+          "title": "Start the HIVE MIND's config",
+          "show_for": ["hive-mind"],
+          "text": "The HIVE MIND runs the dosing node firmware. In ESPHome Device Builder, make a new device and copy in [dosingnode-s3zero-reference.yaml](https://github.com/TheCarpyVikings/OpenReef/blob/main/docs/manual/dosingnode-s3zero-reference.yaml).\n\nAlso copy the [esphome_components](https://github.com/TheCarpyVikings/OpenReef/tree/main/docs/manual/esphome_components) folder next to the YAML. The YAML alone is no longer enough.\n\nKeep the entity names, the GPIOs and the pinned external component as they are. OpenReef finds the pumps by those names. The [dosing node design doc](https://github.com/TheCarpyVikings/OpenReef/blob/main/docs/manual/dosingnode-s3zero-design.md) has the pin map and the details.",
+          "check": "The new device holds the reference YAML, with the esphome_components folder beside it."
+        },
+        {
+          "id": "firmware-battery-package",
+          "title": "Turn on the battery package",
+          "show_for": ["battery-backup"],
+          "text": "The HIVE MIND can read the battery's own power monitor and report the battery level and a power cut. It is off by default.\n\n- Copy [dosingnode-ups3s-package.yaml](https://github.com/TheCarpyVikings/OpenReef/blob/main/docs/manual/dosingnode-ups3s-package.yaml) into the same folder as the HIVE MIND's YAML.\n- In the HIVE MIND's YAML, uncomment the two lines under the *OPTIONAL — battery-backup* comment.\n\nThe pumps stop in a power cut whatever you do here. The battery keeps the controller on so it can tell you. You checked J1 when you built the battery backup, so the board's I²C pins are on 3.3 V. Section 6 of the [dosing node design doc](https://github.com/TheCarpyVikings/OpenReef/blob/main/docs/manual/dosingnode-s3zero-design.md#6-optional-battery-backup-level) has the wiring.",
+          "check": "On first boot, the log's I²C scan finds 0x41."
+        },
+        {
+          "id": "firmware-sensor-config",
+          "title": "Start the sensor node's config",
+          "show_for": ["sensor-node"],
+          "text": "Make a second device in ESPHome Device Builder and copy in [sensornode-s3zero-reference.yaml](https://github.com/TheCarpyVikings/OpenReef/blob/main/docs/manual/sensornode-s3zero-reference.yaml).\n\nIt reads tank temperature, pH, room CO₂, temperature and humidity. Keep the entity names: OpenReef's **Find matches** relies on the words *Tank*, *Room*, *Temperature*, *pH* and *CO2* in them. The [sensor node design doc](https://github.com/TheCarpyVikings/OpenReef/blob/main/docs/manual/sensornode-s3zero-design.md) has the pin table and the details."
+        },
+        {
+          "id": "firmware-sensor-orp",
+          "title": "Switch on ORP",
+          "show_for": ["orp"],
+          "text": "ORP is built into the sensor node's firmware but off until you switch it on. In the substitutions at the top of its YAML, set **orp_enabled: true**.",
+          "check": "After flashing, the sensor node has a **Tank ORP** entity."
+        },
+        {
+          "id": "firmware-sensor-salinity",
+          "title": "Switch on salinity",
+          "show_for": ["salinity"],
+          "text": "Salinity is built into the sensor node's firmware but off until you switch it on. In the substitutions at the top of its YAML, set **ec_enabled: true**.\n\nThe salinity circuit also needs a one-time setup before it reads salinity. That comes in the first-run chapter.",
+          "check": "After flashing, the sensor node has a **Tank Salinity** entity."
+        },
+        {
+          "id": "firmware-secrets",
+          "title": "Put your Wi-Fi and keys in secrets",
+          "text": "In your local ESPHome secrets, add:\n\n- **wifi_ssid** and **wifi_password**;\n- for each HIVE MIND, **openreef_dosing_encryption_key**;\n- for the sensor node, **openreef_sensors_encryption_key**.\n\nEach key is 32 random bytes, base64 encoded. Use a different key for every device. The same key encrypts the Home Assistant connection and the over-the-air updates. [Firmware encryption](https://github.com/TheCarpyVikings/OpenReef/blob/main/docs/manual/firmware-encryption.md) explains more.",
+          "warning": "Keep these values on your own computer. Never paste them into the repository, a log, a screenshot or a support message."
+        },
+        {
+          "id": "firmware-compile",
+          "title": "Check and compile",
+          "text": "Validate each config, then compile it. From an ESPHome shell the commands are:\n\n- **esphome config <your file>.yaml**\n- **esphome compile <your file>.yaml**\n\nA config that compiles is a good start. It proves nothing about your wiring.",
+          "check": "Both commands finish without errors."
+        },
+        {
+          "id": "firmware-first-flash",
+          "title": "Flash it the first time over USB",
+          "text": "The first flash goes over USB:\n\n- Hold **BOOT** on the ESP32.\n- Plug in a USB-C data cable.\n- Release **BOOT**.\n- In Device Builder, choose **Install**, then **Plug into this computer**.\n\nIf it won't connect, hold **BOOT** while you plug it in again. Do this once for each controller.",
+          "warning": "Unplug the 12 V supply and any external power from the cup before you flash over USB."
+        },
+        {
+          "id": "firmware-hive-mind-log",
+          "title": "Check the HIVE MIND's log",
+          "show_for": ["hive-mind"],
+          "text": "Reboot after flashing. The log over USB should show it joining your Wi-Fi.",
+          "check": "The HIVE MIND joins Wi-Fi and its log runs over USB."
+        },
+        {
+          "id": "firmware-stepper-log",
+          "title": "Clear the stepper driver's first fault",
+          "show_for": ["stepper-pump"],
+          "text": "With the 12 V supply unplugged, the log shows a communication error from the stepper driver. That is expected. Power the wired driver, reboot, check the driver now talks, and clear the latched fault.",
+          "warning": "Don't calibrate a driver that is still reporting a fault."
+        },
+        {
+          "id": "firmware-sensor-log",
+          "title": "Check the sensor node's I²C scan",
+          "show_for": ["sensor-node"],
+          "text": "The boot log scans the I²C bus. Expect only the addresses of the parts you fitted:\n\n- 0x61: the CO₂ sensor\n- 0x63: pH\n- 0x62: ORP\n- 0x64: salinity\n\nA missing address means a wiring or mode problem. An extra one means another device is on the bus.",
+          "check": "Every circuit you fitted shows up, and nothing else."
+        },
+        {
+          "id": "firmware-ota",
+          "title": "Install later updates over Wi-Fi",
+          "text": "After the first USB flash, updates go over Wi-Fi, encrypted with the device's key. Keep that key: an encrypted update won't fall back to an unencrypted one.\n\nKeep the USB route as your way back if an update fails. Don't strip the encryption out of a config just to make an upload work.",
+          "warning": "Update with the tank in a safe state: pump outlets out of the tank, a copy of the working config kept, and a USB cable to hand."
+        }
+      ]
+    },
+    {
+      "id": "home-assistant",
+      "order": 110,
+      "title": "Set up Home Assistant and OpenReef",
+      "show_for": [],
+      "repeat_for": null,
+      "status": "in-test",
+      "intro": "OpenReef runs in Home Assistant. Here you add your controllers to Home Assistant, install OpenReef from the Marketplace (formerly HACS) and point it at your readings and pumps.",
+      "time_minutes": 45,
+      "tools": ["A GitHub account, for the Marketplace (formerly HACS)"],
+      "you_need": [],
+      "steps": [
+        {
+          "id": "ha-install",
+          "title": "Have Home Assistant running",
+          "text": "If you already run Home Assistant, skip this step.\n\nIf not, install it first. Its own site explains the ways to do it: [Installing Home Assistant](https://www.home-assistant.io/installation/).",
+          "check": "You can sign in to Home Assistant from a browser at home."
+        },
+        {
+          "id": "ha-add-devices",
+          "title": "Add your controllers",
+          "show_for": ["hive-mind", "sensor-node"],
+          "text": "In Home Assistant, go to **Settings → Devices & services**. Your controllers show up as discovered **ESPHome** devices:\n\n- the HIVE MIND as **OpenReef Dosing**;\n- the sensor node as **OpenReef Sensors**.\n\nAdd each one. If discovery misses a device, add ESPHome by hand with the device's IP address.",
+          "check": "Each controller shows as a device, with its entities."
+        },
+        {
+          "id": "ha-marketplace",
+          "title": "Get the Marketplace (formerly HACS)",
+          "text": "OpenReef installs through the Marketplace (formerly HACS). If you don't have it yet, follow its [download instructions](https://hacs.dev/docs/use/download/download/) for your kind of install, then restart Home Assistant.\n\nThen go to **Settings → Devices & services → Add integration**, search for it, read and accept its warnings, and sign in with GitHub when it asks.",
+          "check": "The Marketplace (formerly HACS) is in Home Assistant's sidebar."
+        },
+        {
+          "id": "ha-openreef-download",
+          "title": "Download OpenReef",
+          "text": "In the Marketplace (formerly HACS):\n\n- Open the top-right menu and choose **Custom repositories**.\n- Paste **https://github.com/TheCarpyVikings/OpenReef** and choose the type **Integration**.\n- Select **Add**, search for **OpenReef** and download it.\n\nThen restart Home Assistant."
+        },
+        {
+          "id": "ha-openreef-add",
+          "title": "Add OpenReef",
+          "text": "Go to **Settings → Devices & services → Add integration** and search for **OpenReef**. Enter your tank's name and the closest tank type, then finish.\n\nOpenReef appears in the sidebar. If it doesn't, give Home Assistant a moment to finish starting and refresh the browser.",
+          "check": "OpenReef is in Home Assistant's sidebar."
+        },
+        {
+          "id": "ha-setup-wizard",
+          "title": "Run OpenReef's setup",
+          "text": "Open **OpenReef** from the sidebar. The setup screens start with your tank's details.\n\nPick **No Apex / OpenReef sensors** as the sensor preset, and enable only the sensors you actually have. Leave equipment control empty or disarmed for now. A small, correct setup beats a big, confusing one.",
+          "check": "Setup is saved and OpenReef shows your tank."
+        },
+        {
+          "id": "ha-map-sensors",
+          "title": "Map the sensor node's readings",
+          "show_for": ["sensor-node"],
+          "text": "OpenReef doesn't bind sensors by itself. In **Settings → Sensors**, enable each reading you have, press **Find matches** and pick the sensor node's entity. Every one starts **sensor.openreef_sensors_**:\n\n- tank temperature: **…_tank_temperature**\n- pH: **…_tank_ph**\n- room CO₂, temperature and humidity: **…_room_co2**, **…_room_temperature**, **…_room_humidity**\n- ORP and salinity, if you switched them on: **…_tank_orp**, **…_tank_salinity**\n\nThe right entity is offered first; you only need to pick it.",
+          "check": "Each reading you have shows a live value in OpenReef."
+        },
+        {
+          "id": "ha-dosing-tab",
+          "title": "Show the Dosing tab",
+          "show_for": ["hive-mind"],
+          "text": "In OpenReef, turn on **Settings → Dosing → Show the Dosing tab**. That switch is also the master control for dosing.\n\nKeep every channel's **Channel enabled** and **Scheduled dosing** off while you set up and calibrate."
+        },
+        {
+          "id": "ha-stepper-channel",
+          "title": "Add the stepper pump's channel",
+          "show_for": ["stepper-pump"],
+          "text": "In **Settings → Dosing channels**, add **+ Kalkwasser doser**. It starts as a slow, continuous channel.\n\nPress **Auto-bind entities**, then **Save**. The firmware names the stepper's entities *Kalk*; don't rename them. If more than one device matches, pick the right ones in the overrides.",
+          "check": "Auto-bind reports 25 of 25, and the channel saves."
+        },
+        {
+          "id": "ha-ph-guard",
+          "title": "Give the kalk channel its pH guard",
+          "show_for": ["stepper-pump"],
+          "text": "The kalk channel pauses when pH is too high. Type **sensor.openreef_sensors_tank_ph** as its pH entity. This one isn't a search: type the id.\n\nWithout a pH entity, the panel shows a **No pH failsafe** warning, and you must accept it before the channel will run.",
+          "warning": "A stuck kalk doser can crash a tank's pH. Use the pH guard if you have a pH probe."
+        },
+        {
+          "id": "ha-water-change-pumps",
+          "title": "Pick the water change pumps",
+          "show_for": ["standard-pump"],
+          "text": "The reference firmware's three brushed pump outputs are the water change drain, the water change fill and live food.\n\n- For water changes, pick **AWC Drain Pump** and **AWC Fill Pump** by hand in **Water Change** setup.\n- For live food, add **+ Live food doser** in **Settings → Dosing channels**, press **Auto-bind entities** and **Save**. Auto-bind should report 22 of 22."
+        },
+        {
+          "id": "ha-trust-check",
+          "title": "Run Trust Check",
+          "text": "Go to **OpenReef → Settings → System Check**. Press **Refresh checks**, then open **Trust Check** and press **Refresh**.\n\nIt lists what OpenReef can prove and what still needs you. *Unknown* isn't a failure: it means OpenReef won't pretend something is proven. A few notes on a first setup are normal.",
+          "check": "Trust Check runs and you've read each note it gives."
+        }
+      ]
+    },
+    {
+      "id": "first-run",
+      "order": 120,
+      "title": "First run: test, calibrate, check",
+      "show_for": ["hive-mind", "sensor-node"],
+      "repeat_for": null,
+      "status": "in-test",
+      "intro": "Before anything goes near the tank, run each pump into a jug, calibrate it, and check every reading against a known value. Take your time here: this is what makes the rest trustworthy.",
+      "time_minutes": 90,
+      "tools": ["A measuring jug or cylinder", "Calibration solutions for each probe you have", "A bucket of plain water"],
+      "you_need": [],
+      "steps": [
+        {
+          "id": "run-out-of-tank",
+          "title": "Take every pump's tubing out of the tank",
+          "show_for": ["hive-mind"],
+          "text": "Put both ends of every pump's tubing away from the aquarium. Feed each pump from a bucket of plain water, and put each outlet in a measuring jug.\n\nIf a live-food bottle is linked, leave it unlinked while you test with water, so test doses don't use up its stock.",
+          "warning": "Never test a pump into the tank. A pump that sticks on can overdose or drain your tank.",
+          "check": "Every outlet is in a jug, and nothing can reach the tank."
+        },
+        {
+          "id": "run-boot-check",
+          "title": "Check nothing moves at power-up",
+          "show_for": ["hive-mind"],
+          "text": "With the outlets in jugs, power the HIVE MIND up from cold, reset it, and cut and restore its power. No pump should move at any point.\n\nIf you built standard pumps, you already checked that each one stays still with its TRIG wire off.",
+          "check": "No pump moved on a cold start, a reset or a power cut."
+        },
+        {
+          "id": "run-prime",
+          "title": "Prime each pump",
+          "show_for": ["hive-mind"],
+          "text": "Use **Prime once (~5 s)** until water comes out of the outlet with no bubbles. Watch the water itself: the screen alone can't tell you it's flowing, or which way.",
+          "check": "Each outlet runs clear, with no bubbles, in the right direction."
+        },
+        {
+          "id": "run-calibrate-standard",
+          "title": "Calibrate a standard pump",
+          "show_for": ["standard-pump"],
+          "text": "On a dosing channel, run the **30 s burst**, measure what came out, enter the volume and **Save calibration**.\n\nFor the water change pumps, go to **Water Change → Pumps & calibration** instead. Run each pump on its own with **Run 30 s** and **Run 60 s**, measure each, and **Save fit**.\n\nPeristaltic tubing wears, so calibrate again about every two months. The panel reminds you.",
+          "check": "Each standard pump shows a saved calibration."
+        },
+        {
+          "id": "run-calibrate-stepper",
+          "title": "Calibrate the stepper pump",
+          "show_for": ["stepper-pump"],
+          "text": "Run **100 revolutions** and catch all of it. At the default speed this takes **13 minutes 20 seconds**. Wait for the pump to stop, measure the water, enter it and **Save calibration**.\n\nThe calibration history keeps earlier results, so you can see drift later.",
+          "check": "The status line shows steps per ml and the time you saved it."
+        },
+        {
+          "id": "run-reboot",
+          "title": "Reboot and check it remembers",
+          "show_for": ["hive-mind"],
+          "text": "With schedules off, reboot the HIVE MIND. The calibration should still be there and no pump should start. Check the channel shows **synced** and every bound entity is available.",
+          "check": "Calibration survived, nothing moved, and the channel is synced."
+        },
+        {
+          "id": "run-test-dose",
+          "title": "Give a test dose into the jug",
+          "show_for": ["hive-mind"],
+          "text": "With water still going into the jug, give a channel a small test schedule and a daily cap. Turn on **Channel enabled** and **Scheduled dosing**, Save and wait for **synced**.\n\nDeliver a measured test dose and compare it with what you asked for. Then turn the channel off again and Save.",
+          "check": "You measured the test dose, and it matches what you asked for."
+        },
+        {
+          "id": "run-lost-link",
+          "title": "Check the pumps stop without Home Assistant",
+          "show_for": ["hive-mind"],
+          "text": "During a test into the jug:\n\n- Disconnect the HIVE MIND's Wi-Fi. Pumping should stop.\n- Stop Home Assistant but keep the HIVE MIND online. Its dosing-enable switches should turn off within 180 seconds, and no scheduled dose should follow.",
+          "check": "Both times, nothing pumped after the link was lost."
+        },
+        {
+          "id": "run-water-change-safety",
+          "title": "Read the water change safety notes",
+          "show_for": ["standard-pump"],
+          "text": "If you use standard pumps for water changes, read [the water change safety notes](https://github.com/TheCarpyVikings/OpenReef/blob/main/docs/manual/awc-hardware-and-safety.md) before your first real change. In short:\n\n- Start with **sequential** changes (drain, then fill). It is the safe default.\n- Keep the fresh saltwater container small enough that dumping all of it wouldn't crash your salinity.\n- OpenReef refuses a single leg longer than 170 s. Make smaller, more frequent changes if your pumps need longer.",
+          "warning": "A stuck MOSFET runs its pump until the 12 V is pulled; no software can stop it. Keep dose outlets in the air above the waterline, and never plumb in more water than your tank can take."
+        },
+        {
+          "id": "run-battery-sign",
+          "title": "Check the battery reports a power cut",
+          "show_for": ["battery-backup"],
+          "text": "With the UPS charging normally, **Battery Pack Current** reads zero or a little above. Unplug the UPS's charger: the current should go below zero, and **On Battery** should turn on about 6 s later. Plug it back in and **On Battery** turns off after about 20 s.",
+          "check": "The current goes negative only on battery, and On Battery follows it.",
+          "warning": "If the current never goes negative, or goes negative with the charger in, don't trust On Battery. Recheck the wiring and pin 1 first."
+        },
+        {
+          "id": "run-temperature",
+          "title": "Check the temperature reading",
+          "show_for": ["temperature"],
+          "text": "Put the temperature probe in water and look at **Tank Temperature** in OpenReef. If you unplug the probe, the reading should turn *unknown* within about 90 seconds, never stay on an old number.",
+          "check": "Tank Temperature shows a sensible reading, and unknown when unplugged."
+        },
+        {
+          "id": "run-bench-tools",
+          "title": "Turn on the bench tools",
+          "show_for": ["ph", "orp", "salinity", "co2"],
+          "text": "Calibration is deliberately not a one-click button. In the sensor node's YAML, set **bench_tools: true** and flash it. Home Assistant then shows a **Bench EZO Command** box.\n\nType **<circuit> <command>**, where the circuit is **ph**, **orp** or **ec**. Replies show in **Bench EZO Response**.",
+          "warning": "Calibrate with the probe in calibration solution, never in the tank."
+        },
+        {
+          "id": "run-calibrate-ph",
+          "title": "Calibrate pH",
+          "show_for": ["ph"],
+          "text": "Calibrate in this order, letting the reading settle in each solution first:\n\n- **ph Cal,mid,7.00** in pH 7 solution\n- **ph Cal,low,4.00** in pH 4 solution\n- **ph Cal,high,10.00** in pH 10 solution\n\nThen check with **ph Cal,?** and **ph Slope,?**. Write down the date. A drifting slope tells you the probe needs replacing.",
+          "check": "**ph Cal,?** reports three points."
+        },
+        {
+          "id": "run-calibrate-orp",
+          "title": "Calibrate ORP",
+          "show_for": ["orp"],
+          "text": "Put the ORP probe in 225 mV solution, let it settle, then send **orp Cal,225**. Check with **orp Cal,?**.",
+          "check": "**orp Cal,?** reports a calibration."
+        },
+        {
+          "id": "run-calibrate-salinity",
+          "title": "Set up and calibrate salinity",
+          "show_for": ["salinity"],
+          "text": "The salinity circuit replies in conductivity until you tell it otherwise. Send, in this order:\n\n- **ec K,1.0**, for the K 1.0 probe on your buy list;\n- **ec O,S,1**, then **ec O,EC,0**, **ec O,TDS,0** and **ec O,SG,0**. Turn salinity on before the others off.\n\nThen calibrate: **ec Cal,dry** with the probe dry, then **ec Cal,<value>** in your standard solution. Check with **ec Cal,?**.",
+          "check": "Tank Salinity reads your standard solution's value."
+        },
+        {
+          "id": "run-co2-fresh-air",
+          "title": "Calibrate CO₂ in fresh air",
+          "show_for": ["co2"],
+          "text": "In the sensor node's YAML, set the **value:** of the **Bench SCD30 Fresh-Air Calibrate** button to today's outdoor CO₂ figure, and flash again if you changed it. About 425 ppm is a typical outdoor value.\n\nTake the running sensor node outdoors, away from people and exhaust. Let it measure for several minutes, then press the button. You only do this once.",
+          "check": "Back indoors, Room CO2 reads a sensible figure for the room."
+        },
+        {
+          "id": "run-ph-guard-test",
+          "title": "Prove the pH guard fails safe",
+          "show_for": ["ph"],
+          "text": "If you have a stepper pump on kalk, unplug the pH circuit. Within about two minutes Tank pH should turn *unknown*, and the HIVE MIND's kalk guard should refuse to dose.",
+          "warning": "Do this with the HIVE MIND's pumps off and their outlets in a jug."
+        },
+        {
+          "id": "run-bench-tools-off",
+          "title": "Turn the bench tools off",
+          "show_for": ["ph", "orp", "salinity", "co2"],
+          "text": "When calibration is done, set **bench_tools: false** in the sensor node's YAML and flash it again.",
+          "check": "The Bench EZO Command box is gone from Home Assistant."
+        }
+      ]
+    }
+  ]
+}

@@ -103,6 +103,37 @@ a {
   color: #04302a;
 }
 
+/* Phone: one line. The logo stands for the name, and the demo and GitHub
+   links drop out (the hero and footer carry them). */
+@media (max-width: 600px) {
+  .topnav {
+    padding: 0.6rem 16px;
+  }
+
+  .topnav-brand {
+    font-size: 0;
+    gap: 0;
+  }
+
+  .topnav-links {
+    gap: 0.8rem;
+  }
+
+  .topnav-links a {
+    white-space: nowrap;
+    font-size: 0.9rem;
+  }
+
+  .topnav-links a[href="/demo/"],
+  .topnav-links a[href^="https://github.com"] {
+    display: none;
+  }
+
+  .topnav-links .btn-small {
+    padding: 0.45rem 0.8rem;
+  }
+}
+
 /* --------------------------------- sections ---------------------------------- */
 
 main {

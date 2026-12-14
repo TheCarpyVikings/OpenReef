@@ -23,6 +23,8 @@ export interface Answers {
   battery: boolean;
   /** Already runs Home Assistant? null = not answered. */
   homeAssistant: boolean | null;
+  /** Keep the Home Assistant host in the hive, in the hub cup. */
+  hub: boolean;
 }
 
 export const EMPTY_ANSWERS: Answers = {
@@ -32,6 +34,20 @@ export const EMPTY_ANSWERS: Answers = {
   co2: false,
   battery: false,
   homeAssistant: null,
+  hub: false,
+};
+
+/**
+ * The planner's reference build: four liquids (one slow), temperature, pH,
+ * room CO2 and battery backup. The build guide shows it when no plan is given.
+ */
+export const REFERENCE_ANSWERS: Answers = {
+  ...EMPTY_ANSWERS,
+  liquids: 4,
+  slow: 1,
+  readings: ["temperature", "ph"],
+  co2: true,
+  battery: true,
 };
 
 /** Clamp answers into range and drop the ones that no longer apply. */
@@ -47,6 +63,7 @@ export function normalizeAnswers(a: Answers): Answers {
     // The battery keeps HIVE MIND on; with nothing dosed there is no HIVE MIND.
     battery: liquids > 0 && Boolean(a.battery),
     homeAssistant: a.homeAssistant === null ? null : Boolean(a.homeAssistant),
+    hub: Boolean(a.hub),
   };
 }
 
@@ -68,13 +85,14 @@ export function answersToQuery(a: Answers): string {
   if (n.co2) p.set("co2", "1");
   if (n.battery) p.set("battery", "1");
   if (n.homeAssistant !== null) p.set("ha", n.homeAssistant ? "1" : "0");
+  if (n.hub) p.set("hub", "1");
   return p.toString();
 }
 
 /** Read answers back from a query string. Returns null when there are none. */
 export function answersFromQuery(query: string): Answers | null {
   const p = new URLSearchParams(query);
-  if (!p.has("liquids") && !p.has("readings") && !p.has("co2")) return null;
+  if (!p.has("liquids") && !p.has("readings") && !p.has("co2") && !p.has("hub")) return null;
   const readings = (p.get("readings") ?? "")
     .split(",")
     .filter((r): r is Reading => (READINGS as readonly string[]).includes(r));
@@ -86,6 +104,7 @@ export function answersFromQuery(query: string): Answers | null {
     co2: p.get("co2") === "1",
     battery: p.get("battery") === "1",
     homeAssistant: ha === "1" ? true : ha === "0" ? false : null,
+    hub: p.get("hub") === "1",
   });
 }
 
@@ -177,6 +196,7 @@ export function pickedModules(a: Answers): Map<string, number> {
   for (const r of n.readings) picked.set(r, 1);
   if (n.co2) picked.set("co2", 1);
   if (n.battery) picked.set("battery-backup", 1);
+  if (n.hub) picked.set("hub-cup", 1);
   return picked;
 }
 

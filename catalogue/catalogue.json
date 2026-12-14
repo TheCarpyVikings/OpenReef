@@ -248,7 +248,7 @@
   "prints": {
     "pump-tub": {"name": "Pump cup", "material": "petg", "colour": "black", "grams_estimate": 59, "status": "tested"},
     "brushed-insert": {"name": "Brushed pump insert", "material": "petg", "colour": "black", "grams_estimate": 24, "status": "in-test"},
-    "stepper-insert": {"name": "Stepper pump insert", "material": "petg", "colour": "black", "grams_estimate": 21, "status": "printed"},
+    "stepper-insert": {"name": "Stepper pump insert", "material": "petg", "colour": "black", "grams_estimate": 21, "status": "in-test"},
     "pump-face": {"name": "Pump face plate", "material": "petg", "colour": "black", "grams_estimate": 17, "status": "printed", "inlay": "green"},
     "hive-mind-tub": {"name": "HIVE MIND cup", "material": "petg", "colour": "black", "grams_estimate": 60, "status": "in-test"},
     "hive-mind-insert": {"name": "HIVE MIND insert", "material": "petg", "colour": "black", "grams_estimate": 22, "status": "in-test"},
@@ -260,6 +260,9 @@
     "battery-insert": {"name": "Battery cup insert", "material": "petg", "colour": "black", "grams_estimate": 39, "status": "printed"},
     "battery-face": {"name": "Battery face plate", "material": "petg", "colour": "black", "grams_estimate": 57, "status": "printed", "inlay": "green"},
     "battery-socket-sleeves": {"name": "Battery cup socket sleeves (button and DC)", "material": "petg", "colour": "black", "grams_estimate": 1, "status": "printed"},
+    "hub-tub": {"name": "Hub cup (three hexes)", "material": "petg", "colour": "black", "grams_estimate": 144, "status": "in-test"},
+    "hub-face": {"name": "Hub face plate", "material": "petg", "colour": "black", "grams_estimate": 53, "status": "in-test", "inlay": "green"},
+    "hub-insert-m1s": {"name": "Hub insert for an ODROID-M1S", "material": "petg", "colour": "black", "grams_estimate": 28, "status": "in-test", "note": "Print it once you have the host; other hosts need their own insert"},
     "wall-tile": {"name": "Wall board tile", "material": "petg", "colour": "black", "grams_estimate": 48, "status": "in-test"},
     "joining-sleeve": {"name": "Joining sleeve", "material": "petg", "colour": "black", "grams_estimate": 1, "status": "tested"},
     "port-cover": {"name": "Port cover", "material": "petg", "colour": "black", "grams_estimate": 1, "status": "tested"},
@@ -303,7 +306,7 @@
         {"part": "d4184-module", "qty": 1},
         {"part": "flyback-diode", "qty": 1},
         {"part": "screw-m3x8", "qty": 4},
-        {"part": "wago-221-pocket-pack", "uses": {"3-way": 2}},
+        {"part": "wago-221-pocket-pack", "uses": {"5-way": 1, "3-way": 2}},
         {"part": "dupont-leads", "shared": true}
       ],
       "prints": [
@@ -418,6 +421,18 @@
         {"print": "battery-insert", "qty": 1},
         {"print": "battery-face", "qty": 1},
         {"print": "battery-socket-sleeves", "qty": 1}
+      ]
+    },
+    "hub-cup": {
+      "name": "Hub cup",
+      "summary": "A cup that holds a small Home Assistant host in the hive, beside the other cups. The host isn't included.",
+      "role": "pick",
+      "needs": [],
+      "parts": [],
+      "prints": [
+        {"print": "hub-tub", "qty": 1},
+        {"print": "hub-face", "qty": 1},
+        {"print": "hub-insert-m1s", "qty": 1}
       ]
     },
     "wall-board": {

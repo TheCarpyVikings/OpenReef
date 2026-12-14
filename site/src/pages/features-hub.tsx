@@ -23,6 +23,7 @@ function Hub() {
             ← The dive
           </a>
           <a href="/demo/">Live demo</a>
+          <a className="topnav-build" href="/planner/">Build your own</a>
           <a href={GITHUB_URL}>GitHub</a>
           <a className="btn btn-primary btn-small" href="/#cta">
             Join the beta
@@ -49,7 +50,8 @@ function Hub() {
             <strong>Building your own?</strong>
             <span>
               The build planner turns a few questions about your tank into a buy list, a print list and a
-              tick list. →
+              tick list. Then the build guide walks you through putting that exact build together, step
+              by step. →
             </span>
           </a>
 

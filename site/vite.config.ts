@@ -1,13 +1,29 @@
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import { imageSize } from "./src/guide/imageSize.ts";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
+
+// The build guide's pictures get their width and height from the files
+// themselves, so the content format doesn't have to carry them.
+function guideImageSizes(): Record<string, [number, number]> {
+  const dir = `${root}public/guide/img/`;
+  const sizes: Record<string, [number, number]> = {};
+  if (!existsSync(dir)) return sizes;
+  for (const name of readdirSync(dir)) {
+    const size = imageSize(name, readFileSync(dir + name));
+    if (size) sizes[name] = [size.width, size.height];
+  }
+  return sizes;
+}
 
 // Multi-page build: the dive stays the homepage; each deep-dive feature page
 // is its own static HTML entry so it indexes (and loads) on its own.
 export default defineConfig({
   plugins: [react()],
+  define: { __GUIDE_IMAGE_SIZES__: JSON.stringify(guideImageSizes()) },
   // The build planner imports ../catalogue/catalogue.json, outside this root.
   server: { fs: { allow: [root, `${root}../catalogue`] } },
   build: {
@@ -33,6 +49,7 @@ export default defineConfig({
         "features-hub": `${root}features/index.html`,
         demo: `${root}demo/index.html`,
         planner: `${root}planner/index.html`,
+        guide: `${root}guide/index.html`,
       },
     },
   },

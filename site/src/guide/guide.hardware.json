@@ -1,0 +1,1067 @@
+{
+  "schema": 1,
+  "updated": "2026-12-14",
+  "chapters": [
+    {
+      "id": "before-you-start",
+      "order": 10,
+      "title": "Before you start",
+      "show_for": [],
+      "repeat_for": null,
+      "status": "tested",
+      "intro": "The hive is a wall of six-sided cups that holds your pumps, their controller, the sensors and a battery. This chapter covers what you're building, the tools you need and how to work safely.",
+      "time_minutes": null,
+      "tools": [
+        "Screwdrivers, including a small flat one",
+        "Wire strippers and side cutters",
+        "Soldering iron",
+        "Multimeter",
+        "Drill and wall plugs to suit your wall"
+      ],
+      "you_need": [],
+      "steps": [
+        {
+          "id": "before-you-start-01",
+          "title": "See what you're building",
+          "text": "Every cup is the same six-sided shape. Each one bolts to a printed wall board, and a face plate clicks onto the front. A few cups are joined into bigger shapes for the parts that need more room.\n\n- **HIVE MIND:** the pump controller. Power comes in here, through a fuse, and one HIVE MIND runs up to three standard pumps and one stepper pump.\n- **Pump cups:** one pump each, with its own switch board inside.\n- **Sensors:** a joined cup with its own ESP32, kept apart from the pumps.\n- **Battery backup:** is meant to keep the HIVE MIND, the sensors and the hub running in a power cut, while the pumps stop until the power is back. The leads that carry the battery's 5 V to each cup are still being designed. Until then, each ESP32 runs from its own USB-C charger.\n- **Hub:** a joined cup with room for a small computer to run OpenReef, which runs in Home Assistant.\n\nYour build may have fewer cups. The guide shows only the chapters for the parts in your plan.",
+          "image": "wall-finished.webp",
+          "alt": "A finished hive on the wall: a top row of four pump cups with the HIVE MIND in the middle, and the sensors, hub and battery cups below.",
+          "caption": "The reference wall. Your plan may have fewer cups."
+        },
+        {
+          "id": "before-you-start-02",
+          "title": "Work safely",
+          "text": "- The pumps run on **12 V, and only from a plug-in mains adaptor**. Nothing in the hive is wired to the mains.\n- **Wire with the power off.** Unplug the 12 V adaptor and every USB-C charger before you touch a wire.\n- **Keep water away.** Mount the hive where drips and splashes can't reach it, and give every lead a drip loop so water runs off before it reaches a cup.\n- **Test each new pump with its tubing out of the tank.** Run it into a jug first, so a wrong setting can't dose your tank.",
+          "warning": "Never wire anything with the 12 V adaptor or a USB-C charger plugged in."
+        },
+        {
+          "id": "before-you-start-03",
+          "title": "Read the whole guide first",
+          "text": "Some steps must happen before others. For example, a few port covers must go in before the leads, and the sensors' lead must go through the hub before the hub's insert. Read each chapter to the end before you start it.\n\nParts marked **in test** are still being tested. They are the latest design, but they may change."
+        }
+      ]
+    },
+    {
+      "id": "print",
+      "order": 15,
+      "title": "Print the parts",
+      "show_for": [],
+      "repeat_for": null,
+      "status": "tested",
+      "intro": "Every part prints in PETG without supports. The cups and plates are black, and the lettering and light ring on each face plate are green. The print files aren't published yet; they'll be added here once the reference build has proved them.",
+      "time_minutes": null,
+      "tools": [
+        "3D printer that prints PETG",
+        "Glue stick, if the face plates grip the bed too hard"
+      ],
+      "you_need": [],
+      "steps": [
+        {
+          "id": "print-01",
+          "title": "Use PETG",
+          "text": "Print every part in PETG: black for the cups, inserts, plates, tiles, sleeves and covers, and green for the face plates' lettering and light ring.\n\nEach part prints as one piece.",
+          "image": "print-bed.webp",
+          "alt": "A pump cup, its insert, a face plate, a sleeve and a cover on a print bed, each lying the way it prints.",
+          "caption": "Cups and inserts back down, face plates face down, sleeves and covers flange down."
+        },
+        {
+          "id": "print-02",
+          "title": "Lay each part the right way on the bed",
+          "text": "- **Cups and inserts:** back down, so the open front faces up.\n- **Face plates:** face down, so the bed's surface becomes the face's finish.\n- **Sleeves and covers:** flange down.\n- **Wall tiles:** each tile as its file lays it. One half of each joint prints back down and the other front down.\n\nThe print files are already laid out this way."
+        },
+        {
+          "id": "print-03",
+          "title": "Print without supports",
+          "text": "No part needs supports. Some inserts have short bridges, such as the stops beside the Wago connectors. They print fine as bridges, and nothing important rests on them."
+        },
+        {
+          "id": "print-04",
+          "title": "Print the green lettering",
+          "text": "The lettering, light ring and dot on each face plate are 0.6 mm inlays. Choose one way:\n\n- **Multi-colour printer:** load the face plate and its inlay file together. They line up because they share the same position.\n- **One colour at a time:** pause and swap to green at 0.6 mm.\n- **No green:** leave the lettering engraved."
+        },
+        {
+          "id": "print-05",
+          "title": "Take the face plates off gently",
+          "text": "PETG can grip a smooth bed hard. Let each plate cool fully before you flex it off. If it still won't let go next time, wipe a thin layer of glue stick on the bed first."
+        },
+        {
+          "id": "print-06",
+          "title": "Test one face plate before the rest",
+          "text": "Print one cup and one face plate first, then click the plate on. It should click home, sit without wobbling and pull off by hand. If it's too stiff, rub a few strokes of fine sandpaper over the two ridge tips. When it's right, print the rest.",
+          "image": "face-plate-catch.webp",
+          "alt": "A face plate about to click onto the front of a pump cup.",
+          "check": "The plate clicks on, doesn't wobble, and comes off by hand."
+        }
+      ]
+    },
+    {
+      "id": "plan-your-wall",
+      "order": 20,
+      "title": "Plan your wall",
+      "show_for": [],
+      "repeat_for": null,
+      "status": "in-test",
+      "intro": "The reference wall puts the pumps and the HIVE MIND in a row along the top, with the joined cups below. Start from it and drop the cups you don't need.",
+      "time_minutes": null,
+      "tools": [],
+      "you_need": [],
+      "steps": [
+        {
+          "id": "plan-your-wall-01",
+          "title": "Start from the reference wall",
+          "text": "The top row has Pump 1, Pump 2, the HIVE MIND, Pump 3 and the stepper pump. The sensors, the hub and the battery sit in the row below.",
+          "image": "plan-reference-wall.svg",
+          "alt": "Plan of the reference wall from the front. Top row: Pump 1, Pump 2, HIVE MIND, Pump 3, Stepper pump. Below: Sensors, Hub, Battery. Pump tubes leave the top; the sensors' probes and the battery's charge lead plug in from below.",
+          "caption": "Tap to enlarge."
+        },
+        {
+          "id": "plan-your-wall-02",
+          "title": "Follow these rules",
+          "text": "- **Nothing above the HIVE MIND.** Its two upper walls must face out: the 12 V lead plugs in at the upper left and the fuse cap unscrews at the upper right.\n- **Pumps in the top row,** with their tubes leaving from the top.\n- **One HIVE MIND runs up to three standard pumps and one stepper pump.** A fourth standard pump or a second stepper pump needs another HIVE MIND.\n- **Room below the sensors.** The probes plug into sockets in the floor of the sensors cup.\n- **Room below the battery.** Its charge socket is in the floor of its bottom hex.\n- **Neighbours share a sleeve.** Leads pass from cup to cup through sleeves in the side walls, so every cup that carries a lead must touch the next one."
+        },
+        {
+          "id": "plan-your-wall-03",
+          "title": "Count the small parts",
+          "text": "The reference wall needs 6 sleeves, 43 port covers and 7 edge plugs. Another 6 ports need nothing, because the cup next door closes them.\n\nWith another layout, count them from your plan picture:\n- **One sleeve** wherever two cups share a lead.\n- **A port cover** on every other inside port.\n- **An edge plug** on an outside port where no cover fits."
+        }
+      ]
+    },
+    {
+      "id": "wall-board",
+      "order": 25,
+      "title": "Build the wall board",
+      "show_for": [
+        "wall-board"
+      ],
+      "repeat_for": null,
+      "status": "in-test",
+      "intro": "The cups bolt to a printed board, and the board screws to your wall. Each cup bolts through the board into M4 nuts pressed in from behind.",
+      "time_minutes": null,
+      "tools": [
+        "Drill and wall plugs to suit your wall",
+        "Screwdriver"
+      ],
+      "you_need": [
+        {
+          "print": "wall-tile",
+          "qty": 2
+        },
+        {
+          "part": "m4-bolt-kit",
+          "qty": 1
+        }
+      ],
+      "steps": [
+        {
+          "id": "wall-board-01",
+          "title": "See the board",
+          "text": "The board is a lattice of round nodes joined by ribs, 9 mm thick. The nodes take the cups' M4 bolts, so any cup can use all its bolts in either kind of row. A few nodes are countersunk for the wall screws instead.\n\nTiles join with a half lap: one tile carries the back half of the joint and the next carries the front half.",
+          "image": "wall-tiles-front.webp",
+          "alt": "Two printed wall tiles joined side by side, seen from the front: a lattice of round nodes joined by diagonal ribs.",
+          "warning": "The wall board is still being tested. A test pair of tiles is being hung with 5 kg for a day. The full set of tiles for a whole wall is still being drawn."
+        },
+        {
+          "id": "wall-board-02",
+          "title": "Press in the nuts",
+          "text": "Each node has a hex pocket on the wall side. Press an M4 nut into every pocket where a cup will bolt, **before the board goes on the wall**. The bolt plan shows which ones. Only the nodes where a cup bolts need a nut.",
+          "image": "wall-tiles-back.webp",
+          "alt": "The back of the two wall tiles, showing the hex pocket for an M4 nut in each node.",
+          "check": "Each nut sits flush in its pocket and doesn't fall out when you turn the tile over."
+        },
+        {
+          "id": "wall-board-03",
+          "title": "Join the tiles",
+          "text": "Lay the tiles face down and fit each joint's halves together. The joint runs along a column of nodes. A cup that bolts across a joint holds the two halves together."
+        },
+        {
+          "id": "wall-board-04",
+          "title": "Screw the board to the wall",
+          "text": "Use 4 mm countersunk wood screws, with wall plugs to suit your wall, through the countersunk nodes. Keep the screws no more than 100 mm apart.",
+          "warning": "The board is designed so each cup's fixings hold 5 kg. That is what the hang test checks."
+        }
+      ]
+    },
+    {
+      "id": "hive-mind",
+      "order": 30,
+      "title": "Build the HIVE MIND",
+      "show_for": [
+        "hive-mind"
+      ],
+      "repeat_for": "hive-mind",
+      "status": "in-test",
+      "intro": "The HIVE MIND is the pump controller. Its insert carries the ESP32 and two Wago connectors, and you wire it on the bench. The 12 V socket and the fuse holder fit in the cup's two upper walls.",
+      "time_minutes": null,
+      "tools": [
+        "Soldering iron",
+        "Wire strippers",
+        "Small screwdriver"
+      ],
+      "you_need": [
+        {
+          "print": "hive-mind-tub",
+          "qty": 1
+        },
+        {
+          "print": "hive-mind-insert",
+          "qty": 1
+        },
+        {
+          "print": "hive-mind-face",
+          "qty": 1
+        },
+        {
+          "part": "esp32-s3-zero",
+          "qty": 1
+        },
+        {
+          "part": "dc-socket",
+          "qty": 1
+        },
+        {
+          "part": "fuse-holder",
+          "qty": 1
+        },
+        {
+          "part": "fuse-t3a15",
+          "qty": 1
+        },
+        {
+          "part": "psu-12v-3a",
+          "qty": 1
+        },
+        {
+          "part": "usb-c-charger",
+          "qty": 1
+        },
+        {
+          "part": "usb-c-cable",
+          "qty": 1
+        }
+      ],
+      "steps": [
+        {
+          "id": "hive-mind-01",
+          "title": "See the finished HIVE MIND",
+          "text": "The 12 V lead plugs in at the top left, and the fuse cap is at the top right. Both sit outside the cup, so you can change a fuse without taking the face plate off.",
+          "image": "hive-mind-finished.webp",
+          "alt": "The finished HIVE MIND cup with its face plate on: green OpenReef lettering and light ring, the 12 V socket on the upper left wall and the fuse holder's cap on the upper right.",
+          "warning": "The 12 V socket and fuse holder holes haven't been checked against the real parts yet. They are sized from the parts' listings."
+        },
+        {
+          "id": "hive-mind-02",
+          "title": "Solder the ESP32's pins",
+          "text": "The ESP32-S3 Zero comes without pins. Solder its header pins so they point down, out of the underside. The board then sits top side up in its holder, and the Dupont plugs push onto the pins from below."
+        },
+        {
+          "id": "hive-mind-03",
+          "title": "Fit the Wagos",
+          "text": "Slide each 5-way Wago into its channel from the front until it clicks: **ground on the upper left, 12 V on the upper right**. Their wire holes face the back.",
+          "image": "hive-mind-inside.webp",
+          "alt": "The HIVE MIND from the front with the face plate off: the ground Wago on the upper left wall, the 12 V Wago on the upper right, the 12 V socket and the fuse holder behind them, and the ESP32 on the left.",
+          "check": "Hold the insert with the Wagos underneath and shake it: they stay in."
+        },
+        {
+          "id": "hive-mind-04",
+          "title": "Wire the power",
+          "text": "- 12 V socket **+** to one end of the fuse holder.\n- The fuse holder's other end to the **12 V Wago**.\n- 12 V socket **−** to the **ground Wago**.\n- ESP32 **GND** to the **ground Wago**, with 22–24 AWG wire.\n\nUse the red and black 18 AWG wire for the 12 V and ground leads. Leave the leads long enough to reach the socket and the fuse holder in the cup's upper walls.",
+          "image": "wiring-hive-mind.svg",
+          "alt": "Wiring diagram of the HIVE MIND: 12 V socket through a T3.15A fuse to the 12 V Wago, socket minus and ESP32 GND to the ground Wago, and the ESP32 pins for each pump's signal lead.",
+          "caption": "Tap to enlarge."
+        },
+        {
+          "id": "hive-mind-05",
+          "title": "Clip the ESP32 in",
+          "text": "Push the ESP32 into its holder until it clicks.",
+          "check": "The ESP32 stays put while you push its USB-C plug and the Dupont plugs on and off."
+        },
+        {
+          "id": "hive-mind-06",
+          "title": "Fit the 12 V socket and fuse holder",
+          "text": "Push the 12 V socket through the hole in the cup's **upper left** wall and tighten its nut inside. Fit the fuse holder through the **upper right** wall the same way, **after the cup is bolted to the wall**: it sits close to a bolt. Then put a T3.15A fuse in it.",
+          "image": "hive-mind-power-holes.webp",
+          "alt": "The HIVE MIND cup from above: the 12 V socket in the upper left wall and the fuse holder fitted in the upper right wall.",
+          "warning": "Use a T3.15A slow-blow fuse (5 × 20 mm), never a bigger one."
+        }
+      ]
+    },
+    {
+      "id": "standard-pump",
+      "order": 35,
+      "title": "Build a standard pump",
+      "show_for": [
+        "standard-pump"
+      ],
+      "repeat_for": "standard-pump",
+      "status": "in-test",
+      "intro": "A standard pump is a 12 V brushed pump switched by a MOSFET board. The pump hangs on its face plate, and the board and three Wagos sit on the insert in the cup.",
+      "time_minutes": null,
+      "tools": [
+        "Soldering iron",
+        "Wire strippers",
+        "Small screwdriver",
+        "Side cutters"
+      ],
+      "you_need": [
+        {
+          "print": "pump-tub",
+          "qty": 1
+        },
+        {
+          "print": "brushed-insert",
+          "qty": 1
+        },
+        {
+          "print": "pump-face",
+          "qty": 1
+        },
+        {
+          "part": "kamoer-kphm100-brushed",
+          "qty": 1
+        },
+        {
+          "part": "d4184-module",
+          "qty": 1
+        },
+        {
+          "part": "flyback-diode",
+          "qty": 1
+        },
+        {
+          "part": "screw-m3x8",
+          "qty": 4
+        }
+      ],
+      "steps": [
+        {
+          "id": "standard-pump-01",
+          "title": "See the finished pump cup",
+          "text": "The pump screws to the back of its face plate, and the plate clicks onto the cup. The tubes leave from the top.",
+          "image": "standard-pump-finished.webp",
+          "alt": "A standard pump cup with the pump on its face plate in front of it, tubes pointing up.",
+          "warning": "The board's cradle in this insert is still being tested."
+        },
+        {
+          "id": "standard-pump-02",
+          "title": "Screw the pump to its face plate",
+          "text": "Fix the pump to the back of the face plate with four M3 × 8 screws, with its tube connectors at the top."
+        },
+        {
+          "id": "standard-pump-03",
+          "title": "Fit the diode",
+          "text": "Solder the diode across the pump's two tabs, with its **band on the + tab** (the one with the red dot). It soaks up the motor's kick when it switches off.",
+          "warning": "Get the diode the right way round. Backwards, it shorts the 12 V supply when the pump runs."
+        },
+        {
+          "id": "standard-pump-04",
+          "title": "Fit the Wagos",
+          "text": "Slide each Wago into its channel from the front until it clicks:\n\n- **12 V:** a 5-way, upper left.\n- **Ground:** a 3-way, upper right.\n- **Pump −:** a 3-way, lower right.",
+          "image": "standard-pump-inside.webp",
+          "alt": "A standard pump cup from the front with the face plate off: the 12 V Wago on the upper left, the ground Wago on the upper right, the pump minus Wago on the lower right and the MOSFET board on the lower left.",
+          "check": "Hold the insert upside down and shake it: the Wagos stay in."
+        },
+        {
+          "id": "standard-pump-05",
+          "title": "Fit the MOSFET board",
+          "text": "Lay the D4184 board flat on its two ledges on the lower left wall and slide it back against the wall behind it. Its header pins face the front, and its screw terminals sit at the back. Thread a 2.5 mm zip tie under the board through the two notches, round the rails and over the top.",
+          "image": "standard-pump-bench.webp",
+          "alt": "The standard pump's insert on the bench, with the MOSFET board on its ledges and the three Wagos in their channels.",
+          "check": "The board lies flat without rocking, and the zip tie holds it."
+        },
+        {
+          "id": "standard-pump-06",
+          "title": "Wire the cup",
+          "text": "- Board **VIN +** to the 12 V Wago, and **VIN −** to the ground Wago.\n- Board **OUT −** to the pump − Wago. Leave **OUT +** empty.\n- The pump's **+** tab to the 12 V Wago, and its **−** tab to the pump − Wago.\n- **12 V in and out**, and **ground in and out**, go to the cups on either side. See the wiring chapter.\n- The signal lead from the HIVE MIND goes to **TRIG**. Leave the board's signal GND pin empty: the board joins it to VIN −.",
+          "image": "wiring-standard-pump.svg",
+          "alt": "Wiring diagram of a standard pump cup: the D4184 board, the pump with its diode, and the 12 V, ground and pump minus Wagos.",
+          "caption": "Tap to enlarge."
+        },
+        {
+          "id": "standard-pump-07",
+          "title": "Test the board on the bench",
+          "text": "Before the cup goes on the wall, connect 12 V and ground but leave TRIG unconnected. The pump must not run. If it runs, add a 10 kΩ resistor from TRIG to GND on the board.",
+          "warning": "Run the pump into a jug, never into your tank, until the software is set up.",
+          "check": "With TRIG unconnected, the pump stays still."
+        },
+        {
+          "id": "standard-pump-08",
+          "title": "If the pump runs the wrong way",
+          "text": "Swap its two tubes (in and out).",
+          "warning": "If you swap the pump's wires instead, turn the diode round too, so its stripe stays on the tab wired to 12 V. Otherwise the diode shorts the 12 V the moment the pump switches on."
+        }
+      ]
+    },
+    {
+      "id": "stepper-pump",
+      "order": 40,
+      "title": "Build the stepper pump",
+      "show_for": [
+        "stepper-pump"
+      ],
+      "repeat_for": "stepper-pump",
+      "status": "in-test",
+      "intro": "The stepper pump gives slow, even doses. Its driver board sits in a cradle on the insert, and the motor hangs on the face plate.",
+      "time_minutes": null,
+      "tools": [
+        "Soldering iron",
+        "Wire strippers",
+        "Small screwdriver",
+        "Side cutters"
+      ],
+      "you_need": [
+        {
+          "print": "pump-tub",
+          "qty": 1
+        },
+        {
+          "print": "stepper-insert",
+          "qty": 1
+        },
+        {
+          "print": "pump-face",
+          "qty": 1
+        },
+        {
+          "part": "kamoer-kphm100-stepper",
+          "qty": 1
+        },
+        {
+          "part": "tmc2209",
+          "qty": 1
+        },
+        {
+          "part": "screw-m3x8",
+          "qty": 4
+        }
+      ],
+      "steps": [
+        {
+          "id": "stepper-pump-01",
+          "title": "See the finished pump cup",
+          "text": "The motor screws to the back of its face plate, and the plate clicks onto the cup. The tubes leave from the top.",
+          "image": "stepper-pump-finished.webp",
+          "alt": "The stepper pump cup with the pump on its face plate in front of it, tubes pointing up.",
+          "warning": "This insert has been printed, but its fit checks haven't been reported yet."
+        },
+        {
+          "id": "stepper-pump-02",
+          "title": "Screw the pump to its face plate",
+          "text": "Fix the pump to the back of the face plate with four M3 × 8 screws, with its tube connectors at the top."
+        },
+        {
+          "id": "stepper-pump-03",
+          "title": "Get the driver ready",
+          "text": "Use the BigTreeTech TMC2209 V1.3 with its pins pointing down on both rows, and fit the DIAG/INDEX pin pair too. Stick its heatsink on. Leave **MS1 and MS2 unconnected**, so the driver answers at UART address 0."
+        },
+        {
+          "id": "stepper-pump-04",
+          "title": "Fit the driver and Wagos",
+          "text": "- **Driver:** in its cradle on the upper right wall, plugs to the front, heatsink to the back with its fins against the bar. A 2.5 mm zip tie goes over the cradle's ends and holds it.\n- **12 V:** a 3-way Wago, upper left.\n- **Ground:** a 3-way Wago, lower right.",
+          "image": "stepper-pump-inside.webp",
+          "alt": "The stepper pump cup from the front with the face plate off: the 12 V Wago on the upper left, the driver on the upper right and the ground Wago on the lower right, around the motor.",
+          "check": "With every plug on, INDEX too, the driver stays in its cradle while you push plugs on and off."
+        },
+        {
+          "id": "stepper-pump-05",
+          "title": "Wire the cup",
+          "text": "- Driver **VM** to the 12 V Wago, and its **GND** (beside VM) to the ground Wago.\n- The motor's plug to **A2, A1, B1, B2**: green, black, red, blue.\n- From the HIVE MIND's 4-wire lead: **EN**, **INDEX**, the UART wire to **RX**, and 3.3 V to **VIO**.\n- Leave the other GND pin, and TX, CLK, STEP and DIR, unconnected.",
+          "image": "wiring-stepper-pump.svg",
+          "alt": "Wiring diagram of the stepper pump cup: the TMC2209 driver with VM and GND to the Wagos, the motor's four wires, and EN, INDEX, UART and VIO from the HIVE MIND.",
+          "caption": "Tap to enlarge."
+        },
+        {
+          "id": "stepper-pump-06",
+          "title": "Coil the spare cable",
+          "text": "Coil the motor's spare cable behind the motor, then try the face plate on.",
+          "image": "stepper-pump-bench.webp",
+          "alt": "The stepper pump's insert on the bench, with the driver in its cradle and the two Wagos.",
+          "check": "The face plate clicks home, and the motor doesn't touch the driver."
+        }
+      ]
+    },
+    {
+      "id": "sensors",
+      "order": 45,
+      "title": "Build the sensors cup",
+      "show_for": [
+        "sensor-node"
+      ],
+      "repeat_for": null,
+      "status": "in-test",
+      "intro": "The sensors cup is five joined hexes with its own ESP32. It holds the sensor board, the probe sockets, the temperature probe's entry and a vented bay for the CO2 sensor.",
+      "time_minutes": null,
+      "tools": [
+        "Soldering iron",
+        "Wire strippers",
+        "Small screwdriver",
+        "Multimeter",
+        "Side cutters"
+      ],
+      "you_need": [
+        {
+          "print": "sensors-tub",
+          "qty": 1
+        },
+        {
+          "print": "sensors-insert",
+          "qty": 1
+        },
+        {
+          "print": "sensors-face",
+          "qty": 1
+        },
+        {
+          "part": "esp32-s3-zero",
+          "qty": 1
+        },
+        {
+          "part": "usb-c-charger",
+          "qty": 1
+        },
+        {
+          "part": "usb-c-cable",
+          "qty": 1
+        }
+      ],
+      "steps": [
+        {
+          "id": "sensors-01",
+          "title": "See the finished sensors cup",
+          "text": "The probes plug in from below. The CO2 sensor sits behind the vents in the top left hex.",
+          "image": "sensors-finished.webp",
+          "alt": "The sensors cup, five joined hexes, with its face plate on: green lettering and light ring, and vents in the top left hex.",
+          "warning": "This cup is sized for the Whitebox T1 sensor board. OpenReef's own sensor board is planned, and the cup will change with it."
+        },
+        {
+          "id": "sensors-02",
+          "title": "See where everything goes",
+          "text": "- **Sensor board:** low across the two bottom hexes, turned over so its probe jacks face up, on five posts.\n- **Probe leads:** each one rises from its jack, turns towards the front and drops to a socket in the floor.\n- **ESP32:** in its holder in the top right hex, its USB-C socket at that hex's right wall.\n- **CO2 sensor:** in the top left hex, behind the vents.",
+          "image": "sensors-inside.webp",
+          "alt": "Inside the sensors cup with the face plate off: the sensor board low in the bottom hexes, the probe leads rising and dropping to sockets in the floor, the ESP32 at the top right and the CO2 sensor at the top left."
+        },
+        {
+          "id": "sensors-03",
+          "title": "Switch each probe circuit to I²C",
+          "text": "The Atlas Scientific EZO circuits ship in UART mode. Switch each one to I²C before you fit it, as its datasheet shows. They then answer at their usual addresses: pH 0x63, ORP 0x62, conductivity 0x64.",
+          "show_for": [
+            "ph",
+            "orp",
+            "salinity"
+          ]
+        },
+        {
+          "id": "sensors-04",
+          "title": "Fit the circuits to the board",
+          "text": "- **Port 2:** pH.\n- **Port 3:** ORP.\n- **Port 4:** conductivity, for salinity.\n- **Port 5:** spare.\n- **Port 1:** leave empty.\n\nSet the board's power jumper to **ARDUINO**.",
+          "show_for": [
+            "ph",
+            "orp",
+            "salinity"
+          ]
+        },
+        {
+          "id": "sensors-05",
+          "title": "Fit the probe sockets",
+          "text": "Each probe socket goes up through a D-shaped hole in the cup's floor, with the flat of the D towards the face. Its flange and O-ring sit inside and its nut outside. Push a printed cap into any hole without a socket.",
+          "image": "sensors-underneath.webp",
+          "alt": "The sensors cup from below: the probe sockets in flat lands in the floor of the bottom hexes, and the temperature probe's cable hole.",
+          "show_for": [
+            "ph",
+            "orp",
+            "salinity"
+          ]
+        },
+        {
+          "id": "sensors-06",
+          "title": "Fit the temperature probe",
+          "text": "Feed the probe's cable up through the small hole in the lower right floor and hold it to the anchor beside the hole with a 2.5 mm zip tie. Wire it with **red to 3.3 V, black to GND and yellow (data) to GPIO4**. Fit a 4.7 kΩ resistor from data to 3.3 V.",
+          "show_for": [
+            "temperature"
+          ],
+          "warning": "Before the probe goes in the tank, use a meter to check there's no connection between its metal sheath and any of its three wires."
+        },
+        {
+          "id": "sensors-07",
+          "title": "Clip in the CO2 sensor",
+          "text": "The SCD30 clicks into four claws in the top left hex, behind the vents. Wire **VIN to 3.3 V, GND to GND, SCL to GPIO2 and SDA to GPIO1**.",
+          "show_for": [
+            "co2"
+          ]
+        },
+        {
+          "id": "sensors-08",
+          "title": "Fit the ESP32",
+          "text": "Solder the header pins on pointing down, then clip the ESP32-S3 Zero into its holder in the top right hex. Wire the sensor board and the CO2 sensor to it: **SDA to GPIO1, SCL to GPIO2**, and 3.3 V and GND to each.",
+          "image": "wiring-sensors.svg",
+          "alt": "Wiring diagram of the sensors cup: the ESP32 with SDA on GPIO1 and SCL on GPIO2 to the sensor board and the SCD30, and the temperature probe's data on GPIO4 with a 4.7 kΩ pull-up.",
+          "caption": "Tap to enlarge."
+        },
+        {
+          "id": "sensors-09",
+          "title": "Fit the sensor board after the cup is up",
+          "text": "Bolt the cup to the wall first: two of its bolts sit behind the board. Then screw the board onto its five posts with M3 × 8 screws, and plug each probe lead onto its jack.",
+          "image": "sensors-inside-front.webp",
+          "alt": "The sensors cup from the front with the face plate off: the sensor board low across the bottom hexes, its probe leads dropping to the sockets in the floor.",
+          "show_for": [
+            "ph",
+            "orp",
+            "salinity"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "battery-backup",
+      "order": 50,
+      "title": "Build the battery backup",
+      "show_for": [
+        "battery-backup"
+      ],
+      "repeat_for": null,
+      "status": "in-test",
+      "intro": "The battery cup holds a three-cell UPS board standing on end. It is meant to keep the HIVE MIND, the sensors and the hub running on 5 V in a power cut, while the pumps stop. The leads that carry its 5 V to each cup are still being designed.",
+      "time_minutes": null,
+      "tools": [
+        "Multimeter",
+        "Small screwdriver",
+        "Side cutters",
+        "Crimp tool for Dupont plugs"
+      ],
+      "you_need": [
+        {
+          "print": "battery-tub",
+          "qty": 1
+        },
+        {
+          "print": "battery-insert",
+          "qty": 1
+        },
+        {
+          "print": "battery-face",
+          "qty": 1
+        },
+        {
+          "print": "battery-socket-sleeves",
+          "qty": 1
+        },
+        {
+          "part": "ups-3s",
+          "qty": 1
+        },
+        {
+          "part": "cell-18650",
+          "qty": 3
+        },
+        {
+          "part": "screw-m3x12",
+          "qty": 4
+        }
+      ],
+      "steps": [
+        {
+          "id": "battery-backup-01",
+          "title": "See the finished battery cup",
+          "text": "The power button is in the face plate. The charge socket is underneath, in the floor of the bottom hex.",
+          "image": "battery-finished.webp",
+          "alt": "The battery cup, three joined hexes, with its face plate on: green lettering and light ring, the power button, and vents.",
+          "warning": "The cup has been printed and fitted, but not yet with the UPS board in it."
+        },
+        {
+          "id": "battery-backup-02",
+          "title": "Buy the right cells",
+          "text": "Buy three **unprotected, flat-top 18650 cells about 65 mm long**, such as the EVE 35V. Buy all three together, from one batch. Protected cells are too long for the holders.\n\nBefore you fit them, check that each cell's voltage is within 0.05 V of the others.",
+          "warning": "Never mix old and new cells, or different brands. Replace the cells after two years."
+        },
+        {
+          "id": "battery-backup-03",
+          "title": "Check J1 and mark pin 1",
+          "text": "On the UPS board, jumper J1 sets the level of its I²C pins: 3.3 V (the default) or 5 V. Leave it on **3.3 V**. When the board is powered, pin 8 of the 2 × 4 header should read 3.3 V on a meter.\n\nMark pin 1 on the board and on the plug, so the plug can't go on the wrong way round.",
+          "check": "Pin 8 reads 3.3 V."
+        },
+        {
+          "id": "battery-backup-04",
+          "title": "Screw the UPS onto its insert",
+          "text": "Keep the UPS on its acrylic base and screw it onto the insert's four posts with M3 × 12 screws. Stand it on end, with its four sockets pointing down.",
+          "image": "battery-insert.webp",
+          "alt": "The battery cup's insert on the bench with the UPS board standing on it, its sockets pointing down."
+        },
+        {
+          "id": "battery-backup-05",
+          "title": "Fit the sockets in the floor",
+          "text": "The DC charge socket from the UPS box goes into the round hole on the flat land in the bottom hex's floor. If its thread is thinner than the hole, fit the printed sleeve first. The slot beside it is for the battery's 5 V lead to the other cups. Zip-tie the charge lead to the anchor.",
+          "image": "battery-underneath.webp",
+          "alt": "The battery cup from below: the DC socket's hole and the USB-C slot in the floor of the bottom hex.",
+          "warning": "Don't connect the UPS's 5 V output to any cup yet. The leads that carry the battery's 5 V to each cup are still being designed. Until then, each ESP32 runs from its own USB-C charger."
+        },
+        {
+          "id": "battery-backup-06",
+          "title": "Fit the cells",
+          "text": "With the face plate off, fit the three cells, matching the + and − marks in each holder. The first time, press **BOOT** on the board to wake its protection.",
+          "image": "battery-inside.webp",
+          "alt": "The battery cup from the front with the face plate off: the UPS standing on end under the top join, with its cells upright.",
+          "warning": "If a reverse-polarity light comes on, take the cells out and don't charge."
+        },
+        {
+          "id": "battery-backup-07",
+          "title": "Charge it safely",
+          "text": "- Charge only with the 12.6 V charger that comes in the UPS box. **Never plug a plain 12 V adaptor into the UPS.**\n- Keep the cup away from lights and heaters, and never directly over open water.\n- Check the cell contacts for corrosion once a year.",
+          "warning": "A failing cell vents hot, flammable gas, and a PETG cup won't contain a fire. Mount the hive on a wall, not over wood, carpet or open water."
+        }
+      ]
+    },
+    {
+      "id": "hub-cup",
+      "order": 55,
+      "title": "Fit the hub cup",
+      "show_for": [
+        "hub-cup"
+      ],
+      "repeat_for": null,
+      "status": "in-test",
+      "intro": "The hub cup has room for a small computer to run OpenReef. It goes up empty, and the computer's insert can go in later with the cup on the wall.",
+      "time_minutes": null,
+      "tools": [
+        "Small screwdriver"
+      ],
+      "you_need": [
+        {
+          "print": "hub-tub",
+          "qty": 1
+        },
+        {
+          "print": "hub-face",
+          "qty": 1
+        }
+      ],
+      "steps": [
+        {
+          "id": "hub-cup-01",
+          "title": "See the finished hub cup",
+          "text": "The hub is three joined hexes, two below and one above. The face plate reads HUB.",
+          "image": "hub-finished.webp",
+          "alt": "The hub cup, three joined hexes, with its face plate on: HUB in green lettering, the light ring and vents."
+        },
+        {
+          "id": "hub-cup-02",
+          "title": "Check your computer fits",
+          "text": "The cup is drawn for an **ODROID-M1S**, standing on end with its ports facing left.\n\n- **Raspberry Pi 5** with an NVMe Base and the Active Cooler: fits.\n- **ODROID-C4:** fits.\n- **Home Assistant Green:** doesn't fit.\n\nOnly the ODROID-M1S has an insert so far.",
+          "image": "hub-with-m1s.webp",
+          "alt": "Inside the hub cup with an ODROID-M1S standing on end in its insert, its ports facing left."
+        },
+        {
+          "id": "hub-cup-03",
+          "title": "Fit the sensors' lead and sleeve first",
+          "text": "Before the insert goes in, fit the sleeve between the hub and the sensors cup, then pass the sensors' USB-C lead through it and down through its opening in the floor. With the insert in, there's no room to do it.",
+          "image": "hub-empty.webp",
+          "alt": "The empty hub cup from the front, with its four insert bosses and the sleeve to the sensors cup.",
+          "show_for": [
+            "sensor-node"
+          ]
+        },
+        {
+          "id": "hub-cup-04",
+          "title": "Know the floor openings",
+          "text": "The floor has openings for the Ethernet lead, for the USB-C power lead with a USB-A Zigbee lead, and for the sensors' USB-C lead. There's also a 3 mm drain hole.",
+          "image": "hub-underneath.webp",
+          "alt": "The hub cup from below, showing the lead openings and the drain hole in its floor."
+        },
+        {
+          "id": "hub-cup-05",
+          "title": "Fit the computer later",
+          "text": "When you have the computer, its insert screws onto four bosses in the cup with M3 × 8 screws, with the cup still on the wall. Only the USB 2 port takes a Zigbee stick's lead, and only with a compact right-angle plug.",
+          "warning": "The ODROID-M1S insert is still being tested: it holds the board by its edges."
+        }
+      ]
+    },
+    {
+      "id": "hang-the-cups",
+      "order": 60,
+      "title": "Hang the cups",
+      "show_for": [],
+      "repeat_for": null,
+      "status": "in-test",
+      "intro": "Each cup bolts to the wall board with its face plate off. Some parts go in before a cup's bolts, and some after.",
+      "time_minutes": null,
+      "tools": [
+        "Screwdriver or hex key for the M4 bolts"
+      ],
+      "you_need": [],
+      "steps": [
+        {
+          "id": "hang-the-cups-01",
+          "title": "See the cups on the wall",
+          "text": "Hang every cup with its face plate off. The plates go on last, after the wiring.",
+          "image": "wall-cups-bolted.webp",
+          "alt": "All the cups bolted to the printed wall board with their face plates off.",
+          "warning": "The wall board is still being tested, so check each cup is firm before you go on."
+        },
+        {
+          "id": "hang-the-cups-02",
+          "title": "Use the right bolt in each place",
+          "text": "Every bolt takes a washer under its head and screws into a nut pressed into the board.\n\n- **M4 × 16** where the bolt passes through a pad on the insert or the cup's back.\n- **M4 × 12** at the two places without a pad: the battery cup's lowest bolt and the hub's lower right bolt.\n\nThe reference wall uses 18 × M4 × 16 and 2 × M4 × 12.",
+          "image": "plan-bolts.svg",
+          "alt": "Plan of the reference wall showing every bolt: M4 × 16 in blue at each pump, the HIVE MIND, the sensors, the hub and the battery's top pair, and M4 × 12 in orange at the battery's and the hub's lower bolts.",
+          "caption": "Tap to enlarge."
+        },
+        {
+          "id": "hang-the-cups-03",
+          "title": "See how a bolt holds",
+          "text": "The bolt passes through the insert's pad and the cup's back, then through the board into the nut behind it.",
+          "image": "bolt-section.webp",
+          "alt": "A cut through a cup bolted to the wall board, seen from above: the M4 bolt and washer inside the cup and the nut in its pocket in the board."
+        },
+        {
+          "id": "hang-the-cups-04",
+          "title": "Hang each standard pump cup",
+          "text": "Leave the pump on its face plate. Put the insert in the cup, hold the cup on the board and fit its **two outer bolts**.",
+          "image": "pump-cup-parts.webp",
+          "alt": "A pump cup's three printed parts apart: the cup, the insert that goes inside it, and the face plate.",
+          "caption": "The cup, its insert and the face plate.",
+          "show_for": [
+            "standard-pump"
+          ],
+          "check": "The insert sits flat and the bolt heads are easy to turn."
+        },
+        {
+          "id": "hang-the-cups-05",
+          "title": "Hang the stepper pump cup",
+          "text": "As for a standard pump: insert in, then the **two outer bolts**.",
+          "show_for": [
+            "stepper-pump"
+          ]
+        },
+        {
+          "id": "hang-the-cups-06",
+          "title": "Hang the HIVE MIND",
+          "text": "Put the wired insert in the cup and fit the **two diagonal bolts**. Then fit the fuse holder through the upper right wall: it sits close to a bolt, so it goes in after the bolts.",
+          "show_for": [
+            "hive-mind"
+          ]
+        },
+        {
+          "id": "hang-the-cups-07",
+          "title": "Hang the sensors cup",
+          "text": "Leave the sensor board out. Put the insert in and fit the **four bolts**: two of them sit behind the sensor board. Then fit the board.",
+          "show_for": [
+            "sensor-node"
+          ]
+        },
+        {
+          "id": "hang-the-cups-08",
+          "title": "Hang the battery cup",
+          "text": "Fit the **lowest bolt (M4 × 12) through the cup alone**. Then put the insert in, with the UPS on it, and fit the **top two bolts** through its pads. Later, undoing the top two lifts the insert out with the UPS.",
+          "show_for": [
+            "battery-backup"
+          ]
+        },
+        {
+          "id": "hang-the-cups-09",
+          "title": "Hang the hub cup",
+          "text": "Hang it empty. Fit its **three bolts** through the cup: M4 × 16 at the two padded ones, M4 × 12 at the lower right.",
+          "show_for": [
+            "hub-cup"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "join-the-cups",
+      "order": 65,
+      "title": "Join the cups",
+      "show_for": [],
+      "repeat_for": null,
+      "status": "tested",
+      "intro": "Sleeves join neighbouring cups so leads can pass between them. Covers close the ports you don't use, and edge plugs close the ports on the outside of the wall.",
+      "time_minutes": null,
+      "tools": [],
+      "you_need": [],
+      "steps": [
+        {
+          "id": "join-the-cups-01",
+          "title": "See the sleeves, covers and plugs",
+          "text": "A sleeve's flange sits in the first cup, and its two tabs click into the cup next door. A cover presses into a port from inside the cup. An edge plug pushes into an outside port from outside.",
+          "image": "plan-sleeves-covers.svg",
+          "alt": "Plan of the reference wall marking each sleeve between cups, each port cover, the covers to fit first, the edge plugs on the outside walls and the ports the cup next door closes.",
+          "caption": "Tap to enlarge."
+        },
+        {
+          "id": "join-the-cups-02",
+          "title": "Fit the sleeves",
+          "text": "Fit each sleeve from the inside of the first cup named here, with that cup's face plate off:\n\n- **Pump 1 into Pump 2.**\n- **Pump 2 into the HIVE MIND.**\n- **Pump 3 into the HIVE MIND.** This is the tightest one: angle it in past the pump's insert.\n- **Pump 3 into the stepper pump.**\n\nPush each sleeve through until its tabs click into the next cup.",
+          "image": "sleeve-and-cover.webp",
+          "alt": "Two neighbouring cups cut through the middle, seen from above: a sleeve joining them through their facing ports, and a cover closing a port on the far side.",
+          "check": "The sleeve holds firm and a USB-C plug passes through it."
+        },
+        {
+          "id": "join-the-cups-03",
+          "title": "Fit the sleeve from the hub",
+          "text": "Fit the sleeve from the **hub into the sensors cup**, before the hub's insert goes in.",
+          "show_for": [
+            "hub-cup"
+          ]
+        },
+        {
+          "id": "join-the-cups-04",
+          "title": "Fit the sleeve from the battery",
+          "text": "Fit the sleeve from the **battery cup into Pump 3**. The battery-level lead runs through it.",
+          "show_for": [
+            "battery-backup"
+          ]
+        },
+        {
+          "id": "join-the-cups-05",
+          "title": "Fit the early covers first",
+          "text": "Some covers can't go in once the leads are in place. Fit these first:\n\n- **Sensors cup:** the four ports in the floor walls of its two bottom hexes.\n- **Battery cup:** the right, lower right and lower left walls of its bottom hex.",
+          "warning": "Fit these covers before any leads go in. Afterwards there's no room."
+        },
+        {
+          "id": "join-the-cups-06",
+          "title": "Fit the rest of the covers",
+          "text": "Press a cover into every other unused port from inside the cup, until it sits just below the outside surface."
+        },
+        {
+          "id": "join-the-cups-07",
+          "title": "Fit the edge plugs",
+          "text": "On ports facing out from the edge of the wall, push an edge plug in from outside. On the reference wall these are the upper right walls of Pumps 1 to 3, the stepper pump's two upper walls, and two walls of the sensors cup's top left hex."
+        },
+        {
+          "id": "join-the-cups-08",
+          "title": "Take one out if you need to",
+          "text": "To remove a sleeve or cover, put a small flat screwdriver in the notch in its flange and pull firmly."
+        }
+      ]
+    },
+    {
+      "id": "wiring",
+      "order": 70,
+      "title": "Wire the hive",
+      "show_for": [],
+      "repeat_for": null,
+      "status": "in-test",
+      "intro": "12 V and ground hop from cup to cup, Wago to Wago. Each pump also gets a signal lead from the HIVE MIND.",
+      "time_minutes": null,
+      "tools": [
+        "Wire strippers",
+        "Small screwdriver"
+      ],
+      "you_need": [
+        {
+          "part": "wire-18awg",
+          "qty": 1
+        },
+        {
+          "part": "wire-22awg",
+          "qty": 1
+        },
+        {
+          "part": "dupont-leads",
+          "qty": 1
+        },
+        {
+          "part": "heat-shrink",
+          "qty": 1
+        }
+      ],
+      "steps": [
+        {
+          "id": "wiring-01",
+          "title": "See how the cups connect",
+          "text": "The 12 V adaptor plugs into the HIVE MIND. From there, 12 V and ground run to each pump cup in turn. Each pump also gets a signal lead from the HIVE MIND's ESP32. The sensors cup has its own ESP32, and talks to OpenReef over Wi-Fi.",
+          "image": "wiring-overview.svg",
+          "alt": "Diagram of the whole wall: the 12 V supply into the HIVE MIND, 12 V and ground hopping to Pump 1, Pump 2, Pump 3 and the stepper, a signal lead to each pump, and the sensors cup with its own ESP32.",
+          "caption": "Tap to enlarge.",
+          "warning": "Unplug the 12 V adaptor and every USB-C charger before you start."
+        },
+        {
+          "id": "wiring-02",
+          "title": "Run 12 V and ground",
+          "text": "Use the red and black 18 AWG wire. From the HIVE MIND's 12 V and ground Wagos, run one pair through a sleeve to the next pump cup's Wagos (**12 V in**, **ground in**). From there, run another pair on to the next cup (**12 V out**, **ground out**), and so on."
+        },
+        {
+          "id": "wiring-03",
+          "title": "Run the signal leads",
+          "text": "Use 30 cm Dupont leads, through the sleeves:\n\n- **GPIO1** to Pump 1's TRIG.\n- **GPIO2** to Pump 2's TRIG.\n- **GPIO4** to Pump 3's TRIG.",
+          "show_for": [
+            "standard-pump"
+          ]
+        },
+        {
+          "id": "wiring-04",
+          "title": "Run the stepper's lead",
+          "text": "- **GPIO5** to EN.\n- **GPIO6** to INDEX.\n- **GPIO43** through a 1 kΩ resistor, joined to **GPIO44**, then one wire to RX.\n- **3.3 V** to VIO.",
+          "show_for": [
+            "stepper-pump"
+          ]
+        },
+        {
+          "id": "wiring-05",
+          "title": "Power each ESP32",
+          "text": "The HIVE MIND's ESP32 and the sensors cup's ESP32 each take 5 V from their own USB-C charger and cable."
+        },
+        {
+          "id": "wiring-08",
+          "title": "Leave the battery's 5 V unconnected",
+          "text": "The leads that carry the battery's 5 V to each cup are still being designed. Until then, each ESP32 runs from its own USB-C charger. The battery-level lead below only reads the battery; it doesn't carry power.",
+          "show_for": [
+            "battery-backup"
+          ],
+          "warning": "Don't wire the battery's 5 V output to an ESP32 or into any cup's wiring yet."
+        },
+        {
+          "id": "wiring-06",
+          "title": "Pass the sensors' lead through the hub",
+          "text": "The sensors' USB-C lead runs from its ESP32 through the sleeve into the hub, and down through the hub's floor. Do this before the hub's insert goes in.",
+          "show_for": [
+            "hub-cup"
+          ]
+        },
+        {
+          "id": "wiring-07",
+          "title": "Make the battery-level lead",
+          "text": "Make a 4-core lead from the UPS to the HIVE MIND. On the reference wall it runs through the battery–Pump 3 sleeve, over Pump 3's motor and through the Pump 3–HIVE MIND sleeve. Cut it to length when the cups are up.\n\n- **UPS end**, a 2 × 4 plug: pin 3 GND, pin 7 SCL, pin 8 SDA. Leave pins 1, 2, 5 and 6 empty.\n- **HIVE MIND end:** SDA to **GPIO7**, SCL to **GPIO8**, and GND to the ground Wago.\n\nUse 24 AWG 4-core cable, twisted as two pairs.",
+          "image": "wiring-battery-lead.svg",
+          "alt": "Wiring diagram of the HIVE MIND with the battery-level lead: UPS header pins 3, 7 and 8 to the ground Wago, GPIO8 and GPIO7.",
+          "caption": "Tap to enlarge.",
+          "show_for": [
+            "battery-backup"
+          ],
+          "warning": "This lead hasn't been built and tested yet."
+        }
+      ]
+    },
+    {
+      "id": "face-plates",
+      "order": 90,
+      "title": "Fit the face plates",
+      "show_for": [],
+      "repeat_for": null,
+      "status": "tested",
+      "intro": "Each face plate clicks onto its cup. The pump plates carry their pumps.",
+      "time_minutes": null,
+      "tools": [],
+      "you_need": [],
+      "steps": [
+        {
+          "id": "face-plates-01",
+          "title": "See the finished wall",
+          "text": "Every cup has its face plate on, with its green light ring.",
+          "image": "wall-front.webp",
+          "alt": "The finished hive from the front, every face plate on, with green rings and lettering."
+        },
+        {
+          "id": "face-plates-02",
+          "title": "Click each plate on",
+          "text": "Line the plate up with its cup and press it home until all four catches click. On a pump cup, check the pump's leads aren't caught behind the plate.",
+          "image": "face-plate-catch.webp",
+          "alt": "A face plate about to click onto the front of a pump cup."
+        },
+        {
+          "id": "face-plates-03",
+          "title": "Check each plate",
+          "text": "Each plate should sit flush and not wobble, and you should be able to pull it off by hand. If one is too stiff, rub a few strokes of fine sandpaper over the two ridge tips.",
+          "check": "Every plate clicks home, doesn't wobble, and comes off by hand."
+        }
+      ]
+    }
+  ]
+}

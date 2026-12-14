@@ -226,6 +226,17 @@ function Questions({ a, set }: { a: Answers; set: (patch: Partial<Answers>) => v
         )}
         <Help>OpenReef is the brains: it runs in Home Assistant and talks to the parts on this list over your Wi-Fi.</Help>
       </div>
+
+      <div className="pl-q">
+        <h2>
+          <span className="pl-num">{++n}</span> Keep your Home Assistant host in the hive?
+        </h2>
+        <YesNo value={a.hub} onChange={(v) => set({ hub: v })} label="Keep the Home Assistant host in the hive" />
+        <Help>
+          The hub cup holds a small single-board computer running Home Assistant, with its leads out of the bottom. The
+          computer itself isn't on the buy list.
+        </Help>
+      </div>
     </section>
   );
 }
@@ -505,6 +516,9 @@ function Planner() {
             <div className="pl-results">
               <YourBuild plan={plan} />
               <Totals plan={plan} owned={ticks.owned} />
+              <a className="pl-guide-link" href={`/guide/?${answersToQuery(answers)}`}>
+                Build guide for this plan →
+              </a>
               <nav className="pl-jump" aria-label="Lists">
                 <a href="#buy">Buy list</a>
                 <a href="#print">Print list</a>
@@ -513,6 +527,9 @@ function Planner() {
               <BuyList plan={plan} owned={ticks.owned} toggleOwned={toggleOwned} />
               <PrintList plan={plan} />
               <TickList plan={plan} ticks={ticks} step={step} />
+              <a className="btn btn-primary pl-guide-btn" href={`/guide/?${answersToQuery(answers)}`}>
+                Build guide for this plan →
+              </a>
               <p className="pl-hint pl-share">
                 Your answers are in this page's address, so you can bookmark it or send it to a friend. Prices from{" "}
                 {niceDate(cat.updated)}, UK only for now.

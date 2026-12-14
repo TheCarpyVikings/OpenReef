@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { buildPlan, answersFromQuery, answersToQuery, EMPTY_ANSWERS } from '../site/src/planner/plan.ts';
+import { buildPlan, answersFromQuery, answersToQuery, EMPTY_ANSWERS, REFERENCE_ANSWERS } from '../site/src/planner/plan.ts';
 
 const cat = JSON.parse(fs.readFileSync(new URL('../catalogue/catalogue.json', import.meta.url), 'utf8'));
 
@@ -52,8 +52,9 @@ test('reference build: part lines', () => {
   assert.equal(m3.packs, 1);
   assert.equal(m3.pick.pack, 20);
   const wago = line(plan, 'wago-221-pocket-pack');
-  assert.deepEqual(wago.sizes, { '3-way': 8, '5-way': 2 });
-  assert.equal(wago.packs, 1);
+  // HIVE MIND 2 × 5-way; each standard pump 1 × 5-way (12 V) + 2 × 3-way; the stepper 2 × 3-way.
+  assert.deepEqual(wago.sizes, { '5-way': 5, '3-way': 8 });
+  assert.equal(wago.packs, 1, 'a pocket pack holds 5 × 5-way and 10 × 3-way');
   assert.equal(line(plan, 'esp32-s3-zero').units, 2);
   assert.equal(line(plan, 'esp32-s3-zero').packs, 1);
   assert.equal(line(plan, 'usb-c-charger').units, 2);
@@ -109,6 +110,10 @@ test('4 liquids, none slow: 2 HIVE MINDs, so 2 power supplies', () => {
   assert.equal(counts(plan)['stepper-pump'], undefined);
   assert.equal(line(plan, 'psu-12v-3a').units, 2);
   assert.equal(line(plan, 'psu-12v-3a').packs, 2);
+  // 2 HIVE MINDs × 2 + 4 pumps × 1 = 8 × 5-way: more than one pocket pack's 5.
+  const wago = line(plan, 'wago-221-pocket-pack');
+  assert.deepEqual(wago.sizes, { '5-way': 8, '3-way': 8 });
+  assert.equal(wago.packs, 2);
 });
 
 test('3 liquids, none slow: still 1 HIVE MIND', () => {
@@ -160,6 +165,52 @@ test('answers round-trip through the URL query', () => {
   assert.equal(bad.liquids, 12);
   assert.equal(bad.slow, 12);
   assert.deepEqual(bad.readings, ['ph']);
+});
+
+test('the exported reference build matches this file', () => {
+  assert.deepEqual(REFERENCE_ANSWERS, REFERENCE);
+});
+
+test('hub cup: not picked, the reference build is unchanged', () => {
+  const plan = buildPlan(cat, REFERENCE);
+  assert.equal(counts(plan)['hub-cup'], undefined);
+  assert.equal(plan.prints.some((p) => p.id.startsWith('hub-')), false);
+  assert.deepEqual(plan.totals, { GBP: 440.89, USD: 45.99 });
+  assert.equal(plan.filament[0].grams, 1119);
+});
+
+test('hub cup: picked, adds the module and its three prints, no parts', () => {
+  const before = buildPlan(cat, REFERENCE);
+  const plan = buildPlan(cat, { ...REFERENCE, hub: true });
+  const hub = plan.modules.find((m) => m.id === 'hub-cup');
+  assert.equal(hub.count, 1);
+  assert.equal(hub.role, 'pick');
+  const p = Object.fromEntries(plan.prints.map((x) => [x.id, x]));
+  assert.deepEqual(
+    ['hub-tub', 'hub-face', 'hub-insert-m1s'].map((id) => [id, p[id]?.count, p[id]?.grams, p[id]?.status]),
+    [
+      ['hub-tub', 1, 144, 'in-test'],
+      ['hub-face', 1, 53, 'in-test'],
+      ['hub-insert-m1s', 1, 28, 'in-test'],
+    ],
+  );
+  assert.equal(p['hub-face'].inlay, 'green');
+  assert.match(p['hub-insert-m1s'].note, /other hosts need their own insert/);
+  // No parts to buy: the host isn't on the list, so the totals don't move.
+  assert.deepEqual(plan.buy.map((b) => b.id), before.buy.map((b) => b.id));
+  assert.deepEqual(plan.totals, before.totals);
+  assert.equal(plan.filament[0].grams, 1119 + 144 + 53 + 28);
+});
+
+test('hub cup: round-trips through the URL query', () => {
+  const q = answersToQuery({ ...REFERENCE, hub: true });
+  assert.match(q, /(^|&)hub=1(&|$)/);
+  assert.equal(answersFromQuery(q).hub, true);
+  assert.equal(answersFromQuery(answersToQuery(REFERENCE)).hub, false);
+  assert.doesNotMatch(answersToQuery(REFERENCE), /hub=/);
+  // A hub on its own is a build.
+  assert.equal(answersFromQuery('hub=1').hub, true);
+  assert.deepEqual(counts(buildPlan(cat, answersFromQuery('hub=1')))['hub-cup'], 1);
 });
 
 console.log(`${passed}/${total} passed`);

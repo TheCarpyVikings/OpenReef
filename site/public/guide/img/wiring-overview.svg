@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1210" height="1060" viewBox="0 0 1210 1060">
+<title>OpenReef wiring: How the cups connect</title>
+<rect x="0" y="0" width="1210" height="1060" rx="0" fill="#ffffff" stroke="none" stroke-width="2"/>
+<rect x="0" y="0" width="1210" height="96" rx="0" fill="#0b1726" stroke="none" stroke-width="2"/>
+<text x="40" y="38" font-family="Oxanium, sans-serif" font-size="15" font-weight="600" fill="#35e0c2" text-anchor="start" letter-spacing="3">OPENREEF WIRING</text>
+<text x="40" y="78" font-family="Oxanium, sans-serif" font-size="32" font-weight="700" fill="#ffffff" text-anchor="start">How the cups connect</text>
+<text x="1170" y="78" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="17" font-weight="400" fill="#c9d6e6" text-anchor="end">the whole wall, as built</text>
+<text x="40" y="1038" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="14" font-weight="400" fill="#5b6678" text-anchor="start">Wire with the power off.  Lines that cross without a dot don&#x27;t connect.</text>
+<path d="M40.0,996.0 L74.0,996.0" fill="none" stroke="#d92d20" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="82" y="1001" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="14.5" font-weight="400" fill="#5b6678" text-anchor="start">12 V</text>
+<path d="M140.0,996.0 L174.0,996.0" fill="none" stroke="#1f2633" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="182.0" y="1001" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="14.5" font-weight="400" fill="#5b6678" text-anchor="start">ground</text>
+<path d="M256.0,996.0 L290.0,996.0" fill="none" stroke="#e8590c" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="298.0" y="1001" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="14.5" font-weight="400" fill="#5b6678" text-anchor="start">5 V (USB-C)</text>
+<path d="M412.0,996.0 L446.0,996.0" fill="none" stroke="#1c64f2" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="454.0" y="1001" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="14.5" font-weight="400" fill="#5b6678" text-anchor="start">signal leads (plug-on)</text>
+<path d="M656.0,996.0 L690.0,996.0" fill="none" stroke="#8a94a6" stroke-width="4" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="8 8"/>
+<text x="698.0" y="1001" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="14.5" font-weight="400" fill="#5b6678" text-anchor="start">Wi-Fi</text>
+<rect x="40" y="372" width="160" height="90" rx="10" fill="#eef1f5" stroke="#1d2433" stroke-width="2"/>
+<text x="120.0" y="414.0" font-family="Oxanium, sans-serif" font-size="17" font-weight="700" fill="#1d2433" text-anchor="middle">12 V supply</text>
+<text x="120.0" y="435.0" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="13.5" font-weight="400" fill="#5b6678" text-anchor="middle">3 A or more</text>
+<path d="M200.0,410.0 L1010.0,410.0" fill="none" stroke="#ffffff" stroke-width="12" stroke-linejoin="round"/>
+<path d="M200.0,410.0 L1010.0,410.0" fill="none" stroke="#d92d20" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M200.0,424.0 L1010.0,424.0" fill="none" stroke="#ffffff" stroke-width="12" stroke-linejoin="round"/>
+<path d="M200.0,424.0 L1010.0,424.0" fill="none" stroke="#1f2633" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="770" y="345" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="15" font-weight="400" fill="#5b6678" text-anchor="middle">12 V + ground hop cup to cup, Wago to Wago</text>
+<path d="M354.0,500.0 L354.0,600.0 L530.0,600.0 L530.0,500.0" fill="none" stroke="#ffffff" stroke-width="11" stroke-linejoin="round"/>
+<path d="M354.0,500.0 L354.0,600.0 L530.0,600.0 L530.0,500.0" fill="none" stroke="#1c64f2" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M336.0,500.0 L336.0,622.0 L690.0,622.0 L690.0,500.0" fill="none" stroke="#ffffff" stroke-width="11" stroke-linejoin="round"/>
+<path d="M336.0,500.0 L336.0,622.0 L690.0,622.0 L690.0,500.0" fill="none" stroke="#7a5af8" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M318.0,500.0 L318.0,644.0 L850.0,644.0 L850.0,500.0" fill="none" stroke="#ffffff" stroke-width="11" stroke-linejoin="round"/>
+<path d="M318.0,500.0 L318.0,644.0 L850.0,644.0 L850.0,500.0" fill="none" stroke="#0e9384" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M300.0,500.0 L300.0,666.0 L1010.0,666.0 L1010.0,500.0" fill="none" stroke="#ffffff" stroke-width="14" stroke-linejoin="round"/>
+<path d="M300.0,500.0 L300.0,666.0 L1010.0,666.0 L1010.0,500.0" fill="none" stroke="#16a34a" stroke-width="7" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="560" y="700" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="14" font-weight="400" fill="#5b6678" text-anchor="start">Signal leads: 1 wire to each standard pump, 4 to the stepper (thick)</text>
+<rect x="40" y="600" width="190" height="70" rx="10" fill="#eef1f5" stroke="#1d2433" stroke-width="2"/>
+<text x="135.0" y="632.0" font-family="Oxanium, sans-serif" font-size="17" font-weight="700" fill="#1d2433" text-anchor="middle">USB-C charger</text>
+<text x="135.0" y="653.0" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="13.5" font-weight="400" fill="#5b6678" text-anchor="middle">5 V, for the ESP32</text>
+<path d="M230.0,635.0 L270.0,635.0 L270.0,495.0" fill="none" stroke="#ffffff" stroke-width="12" stroke-linejoin="round"/>
+<path d="M230.0,635.0 L270.0,635.0 L270.0,495.0" fill="none" stroke="#e8590c" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="330.0,353.0 250.3,399.0 250.3,491.0 330.0,537.0 409.7,491.0 409.7,399.0" fill="#25344a" stroke="#0f1a29" stroke-width="2" stroke-linejoin="round"/>
+<polygon points="330.0,362.0 258.1,403.5 258.1,486.5 330.0,528.0 401.9,486.5 401.9,403.5" fill="none" stroke="#35e0c2" stroke-width="3" stroke-linejoin="round"/>
+<text x="330" y="451" font-family="Oxanium, sans-serif" font-size="18" font-weight="700" fill="#ffffff" text-anchor="middle">HIVE MIND</text>
+<text x="330" y="473" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="13" font-weight="400" fill="#35e0c2" text-anchor="middle">ESP32-S3 Zero</text>
+<polygon points="530.0,367.0 462.5,406.0 462.5,484.0 530.0,523.0 597.5,484.0 597.5,406.0" fill="#25344a" stroke="#0f1a29" stroke-width="2" stroke-linejoin="round"/>
+<polygon points="530.0,376.0 470.2,410.5 470.2,479.5 530.0,514.0 589.8,479.5 589.8,410.5" fill="none" stroke="#35e0c2" stroke-width="3" stroke-linejoin="round"/>
+<text x="530" y="451" font-family="Oxanium, sans-serif" font-size="18" font-weight="700" fill="#ffffff" text-anchor="middle">Pump 1</text>
+<text x="530" y="473" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="13" font-weight="400" fill="#35e0c2" text-anchor="middle">GP1</text>
+<polygon points="690.0,367.0 622.5,406.0 622.5,484.0 690.0,523.0 757.5,484.0 757.5,406.0" fill="#25344a" stroke="#0f1a29" stroke-width="2" stroke-linejoin="round"/>
+<polygon points="690.0,376.0 630.2,410.5 630.2,479.5 690.0,514.0 749.8,479.5 749.8,410.5" fill="none" stroke="#35e0c2" stroke-width="3" stroke-linejoin="round"/>
+<text x="690" y="451" font-family="Oxanium, sans-serif" font-size="18" font-weight="700" fill="#ffffff" text-anchor="middle">Pump 2</text>
+<text x="690" y="473" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="13" font-weight="400" fill="#35e0c2" text-anchor="middle">GP2</text>
+<polygon points="850.0,367.0 782.5,406.0 782.5,484.0 850.0,523.0 917.5,484.0 917.5,406.0" fill="#25344a" stroke="#0f1a29" stroke-width="2" stroke-linejoin="round"/>
+<polygon points="850.0,376.0 790.2,410.5 790.2,479.5 850.0,514.0 909.8,479.5 909.8,410.5" fill="none" stroke="#35e0c2" stroke-width="3" stroke-linejoin="round"/>
+<text x="850" y="451" font-family="Oxanium, sans-serif" font-size="18" font-weight="700" fill="#ffffff" text-anchor="middle">Pump 3</text>
+<text x="850" y="473" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="13" font-weight="400" fill="#35e0c2" text-anchor="middle">GP4</text>
+<polygon points="1010.0,367.0 942.5,406.0 942.5,484.0 1010.0,523.0 1077.5,484.0 1077.5,406.0" fill="#25344a" stroke="#0f1a29" stroke-width="2" stroke-linejoin="round"/>
+<polygon points="1010.0,376.0 950.2,410.5 950.2,479.5 1010.0,514.0 1069.8,479.5 1069.8,410.5" fill="none" stroke="#35e0c2" stroke-width="3" stroke-linejoin="round"/>
+<text x="1010" y="451" font-family="Oxanium, sans-serif" font-size="18" font-weight="700" fill="#ffffff" text-anchor="middle">Stepper</text>
+<text x="1010" y="473" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="13" font-weight="400" fill="#35e0c2" text-anchor="middle">stepper</text>
+<rect x="840" y="140" width="280" height="74" rx="10" fill="#eef1f5" stroke="#1d2433" stroke-width="2"/>
+<text x="980.0" y="174.0" font-family="Oxanium, sans-serif" font-size="17" font-weight="700" fill="#1d2433" text-anchor="middle">Home Assistant</text>
+<text x="980.0" y="195.0" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="13.5" font-weight="400" fill="#5b6678" text-anchor="middle">runs OpenReef</text>
+<path d="M330.0,353.0 L330.0,177.0 L840.0,177.0" fill="none" stroke="#8a94a6" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="8 8"/>
+<text x="340" y="300" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="14.5" font-weight="400" fill="#5b6678" text-anchor="start">Wi-Fi</text>
+<polygon points="590.1,847.5 633.4,872.5 633.4,872.5 633.4,922.5 676.7,947.5 720.0,922.5 763.3,947.5 806.6,922.5 806.6,872.5 806.6,872.5 849.9,847.5 849.9,797.5 806.6,772.5 763.3,797.5 720.0,772.5 676.7,797.5 633.4,772.5 590.1,797.5 590.1,847.5" fill="#25344a" stroke="#0f1a29" stroke-width="2" stroke-linejoin="round"/>
+<polygon points="599.1,842.3 642.4,867.3 642.4,917.3 676.7,937.1 720.0,912.1 763.3,937.1 797.6,917.3 797.6,877.7 788.6,872.5 840.9,842.3 840.9,802.7 806.6,782.9 763.3,807.9 720.0,782.9 676.7,807.9 633.4,782.9 599.1,802.7 599.1,842.3" fill="none" stroke="#35e0c2" stroke-width="3" stroke-linejoin="round"/>
+<text x="720" y="866" font-family="Oxanium, sans-serif" font-size="19" font-weight="700" fill="#ffffff" text-anchor="middle">SENSORS</text>
+<text x="720" y="888" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="13" font-weight="400" fill="#35e0c2" text-anchor="middle">own ESP32-S3 Zero</text>
+<rect x="960" y="880" width="200" height="70" rx="10" fill="#eef1f5" stroke="#1d2433" stroke-width="2"/>
+<text x="1060.0" y="912.0" font-family="Oxanium, sans-serif" font-size="17" font-weight="700" fill="#1d2433" text-anchor="middle">USB-C charger</text>
+<text x="1060.0" y="933.0" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="13.5" font-weight="400" fill="#5b6678" text-anchor="middle">5 V</text>
+<path d="M960.0,915.0 L800.0,915.0" fill="none" stroke="#ffffff" stroke-width="12" stroke-linejoin="round"/>
+<path d="M960.0,915.0 L800.0,915.0" fill="none" stroke="#e8590c" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1120.0,177.0 L1180.0,177.0 L1180.0,830.0 L820.0,830.0" fill="none" stroke="#8a94a6" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="8 8"/>
+<text x="1172" y="500" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="14.5" font-weight="400" fill="#5b6678" text-anchor="end">Wi-Fi</text>
+<path d="M690.0,935.0 L560.0,935.0" fill="none" stroke="#ffffff" stroke-width="11" stroke-linejoin="round"/>
+<path d="M690.0,935.0 L560.0,935.0" fill="none" stroke="#e46fa5" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="552" y="930" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="14" font-weight="400" fill="#5b6678" text-anchor="end">probes: pH, ORP, salinity,</text>
+<text x="552" y="948" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="14" font-weight="400" fill="#5b6678" text-anchor="end">and the temperature probe</text>
+</svg>

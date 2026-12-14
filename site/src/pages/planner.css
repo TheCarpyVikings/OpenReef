@@ -545,3 +545,19 @@
     gap: 0.6rem;
   }
 }
+
+/* --- links to the build guide -------------------------------------------- */
+
+.pl-guide-link {
+  display: inline-block;
+  margin: 0 0 0.4rem;
+  color: var(--teal);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.pl-guide-btn {
+  display: block;
+  text-align: center;
+  margin-top: 1.6rem;
+}

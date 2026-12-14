@@ -1,0 +1,621 @@
+/* /guide/ — the build guide. Builds on deepdive.css and planner.css; phone first, used at the bench. */
+
+.dd .gd a {
+  color: var(--teal);
+}
+
+.gd .btn-primary {
+  color: #04302a;
+}
+
+/* --- your build ---------------------------------------------------------- */
+
+.gd-build p {
+  margin: 0;
+}
+
+.gd-change {
+  display: inline-block;
+  margin-top: 0.5rem;
+  font-weight: 600;
+  text-decoration: none;
+  padding: 0.3rem 0;
+}
+
+.gd-example {
+  color: var(--ink-dim);
+  font-size: 0.92rem;
+  margin-top: 0.5rem !important;
+}
+
+/* --- contents ------------------------------------------------------------ */
+
+.gd-contents {
+  margin-top: 0.9rem;
+}
+
+.gd-contents-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.6rem;
+}
+
+.dd .gd-contents h2 {
+  margin: 0;
+  font-size: 1.3rem;
+}
+
+.gd-progress {
+  color: var(--teal);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.gd-bar {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(127, 216, 255, 0.12);
+  margin: 0.6rem 0 0.9rem;
+  overflow: hidden;
+}
+
+.gd-bar span {
+  display: block;
+  height: 100%;
+  background: var(--teal);
+  border-radius: 999px;
+}
+
+.gd-tick-note {
+  margin: -0.4rem 0 0.9rem;
+  color: var(--ink-dim);
+  font-size: 0.85rem;
+}
+
+.gd-continue {
+  display: block;
+  text-align: center;
+}
+
+.gd-alldone {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  color: var(--teal);
+  margin: 0;
+}
+
+.gd-toc {
+  list-style: none;
+  padding: 0 !important;
+  margin: 0.9rem 0 0;
+  counter-reset: toc;
+}
+
+.gd-toc li {
+  counter-increment: toc;
+  display: flex;
+  gap: 0.5rem;
+  align-items: baseline;
+  padding: 0.45rem 0;
+  border-bottom: 1px solid rgba(127, 216, 255, 0.1);
+  line-height: 1.4 !important;
+}
+
+.gd-toc li::before {
+  content: counter(toc);
+  flex: none;
+  width: 1.5rem;
+  color: var(--ink-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.gd-toc a {
+  text-decoration: none;
+}
+
+.gd-times {
+  color: var(--ink-dim);
+  font-size: 0.88rem;
+}
+
+.gd-toc-p {
+  margin-left: auto;
+  white-space: nowrap;
+  color: var(--ink-dim);
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.gd-toc li.done .gd-toc-p {
+  color: var(--teal);
+}
+
+/* --- chapters ------------------------------------------------------------ */
+
+.gd-chapter {
+  scroll-margin-top: 4.5rem;
+  margin-top: 2.6rem;
+  padding-top: 0.4rem;
+  border-top: 1px solid rgba(53, 224, 194, 0.3);
+}
+
+.dd .gd-chapter > h2 {
+  font-size: 1.55rem;
+  margin: 1rem 0 0.6rem;
+}
+
+.gd-intest {
+  border: 1px solid rgba(255, 193, 77, 0.5);
+  background: rgba(255, 193, 77, 0.08);
+  color: var(--ink);
+  border-radius: 12px;
+  padding: 0.55rem 0.85rem;
+  font-size: 0.92rem;
+  margin: 0 0 0.8rem;
+}
+
+.gd-intest strong {
+  color: var(--amber);
+}
+
+.gd-intro p {
+  margin: 0 0 0.6rem;
+}
+
+.gd-repeat {
+  font-weight: 600;
+  color: var(--teal);
+  margin: 0.2rem 0 0.6rem;
+}
+
+.gd-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1.4rem;
+  margin: 0.4rem 0 0.8rem;
+  font-size: 0.9rem;
+}
+
+.gd-meta div {
+  display: flex;
+  gap: 0.4rem;
+}
+
+.gd-meta dt {
+  color: var(--ink-dim);
+}
+
+.gd-meta dt::after {
+  content: ":";
+}
+
+.gd-meta dd {
+  margin: 0;
+}
+
+.gd-need {
+  background: var(--card);
+  border: 1px solid var(--card-border);
+  border-radius: 12px;
+  padding: 0.6rem 0.95rem 0.4rem;
+  margin-bottom: 1rem;
+}
+
+.dd .gd-need h3 {
+  font-size: 0.85rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--teal);
+  margin: 0 0 0.3rem;
+}
+
+.gd-need ul {
+  list-style: none;
+  padding: 0 !important;
+  margin: 0;
+}
+
+.gd-need li {
+  line-height: 1.5 !important;
+  padding: 0.15rem 0;
+}
+
+.gd-need-n {
+  color: var(--teal);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.gd-need small {
+  color: var(--ink-dim);
+}
+
+/* --- steps --------------------------------------------------------------- */
+
+.gd-steps {
+  list-style: none;
+  padding: 0 !important;
+  margin: 0;
+  display: grid;
+  gap: 0.9rem;
+}
+
+.gd-step {
+  scroll-margin-top: 4.5rem;
+  background: var(--card);
+  border: 1px solid var(--card-border);
+  border-radius: 14px;
+  padding: 0.9rem 1rem 1rem;
+}
+
+.gd-step.done {
+  border-color: rgba(53, 224, 194, 0.45);
+}
+
+.gd-step:target {
+  outline: 2px solid var(--teal);
+  outline-offset: 2px;
+}
+
+.dd .gd-step h3 {
+  display: flex;
+  gap: 0.6rem;
+  align-items: baseline;
+  font-size: 1.1rem;
+  margin: 0 0 0.4rem;
+  line-height: 1.35;
+}
+
+.gd-step-n {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 1.7rem;
+  height: 1.7rem;
+  border-radius: 50%;
+  background: rgba(53, 224, 194, 0.14);
+  color: var(--teal);
+  font-size: 0.88rem;
+  font-weight: 700;
+}
+
+.gd-step.done .gd-step-n {
+  background: var(--teal);
+  color: #04302a;
+}
+
+.gd-text p {
+  margin: 0 0 0.6rem;
+}
+
+.gd-text ul {
+  margin: 0 0 0.6rem;
+  padding-left: 1.2rem;
+}
+
+.gd-text li {
+  line-height: 1.55;
+  margin-bottom: 0.2rem;
+}
+
+.gd-text strong {
+  overflow-wrap: anywhere;
+}
+
+.gd-figure {
+  margin: 0.4rem 0 0.8rem;
+}
+
+.gd-zoom {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: zoom-in;
+}
+
+.gd-img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 12px;
+  border: 1px solid var(--card-border);
+  background: #081220;
+}
+
+.gd-figure figcaption {
+  color: var(--ink-dim);
+  font-size: 0.85rem;
+  margin-top: 0.35rem;
+}
+
+.gd-icon {
+  flex: none;
+}
+
+.gd-warning {
+  display: flex;
+  gap: 0.6rem;
+  align-items: flex-start;
+  border: 1px solid rgba(255, 90, 77, 0.65);
+  background: rgba(255, 90, 77, 0.12);
+  border-radius: 12px;
+  padding: 0.65rem 0.85rem;
+  margin: 0.3rem 0 0.7rem;
+  font-size: 0.95rem;
+  line-height: 1.5;
+}
+
+.gd-warning .gd-icon,
+.gd-warning strong:first-child {
+  color: var(--red);
+}
+
+.gd-check {
+  display: flex;
+  gap: 0.5rem;
+  align-items: flex-start;
+  margin: 0.2rem 0 0.8rem;
+  font-size: 0.95rem;
+}
+
+.gd-check .gd-icon {
+  color: var(--teal);
+  margin-top: 0.15rem;
+}
+
+/* --- ticks: big targets, a gloved thumb at the bench should hit them ------- */
+
+.gd-ticks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.3rem;
+}
+
+.gd-tick {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-height: 3rem;
+  min-width: 7.5rem;
+  padding: 0.4rem 1rem 0.4rem 0.6rem;
+  border-radius: 12px;
+  border: 1px solid var(--card-border);
+  background: rgba(5, 13, 24, 0.55);
+  color: var(--ink);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.gd-ticks:not(.gd-ticks-many) .gd-tick {
+  width: 100%;
+  justify-content: center;
+}
+
+.gd-ticks-many .gd-tick {
+  flex: 1 1 7.5rem;
+}
+
+.gd-tick.on {
+  border-color: var(--teal);
+  background: rgba(53, 224, 194, 0.12);
+}
+
+.gd-box {
+  display: inline-grid;
+  place-items: center;
+  width: 1.6rem;
+  height: 1.6rem;
+  border: 2px solid var(--ink-dim);
+  border-radius: 6px;
+  flex: none;
+}
+
+.gd-tick.on .gd-box {
+  border-color: var(--teal);
+  background: var(--teal);
+  color: #04302a;
+}
+
+.gd-tick:focus-visible {
+  outline: 2px solid var(--teal);
+  outline-offset: 2px;
+}
+
+.gd-print-row {
+  text-align: center;
+  margin-top: 2rem;
+}
+
+/* --- enlarged picture ---------------------------------------------------- */
+
+.gd-dialog {
+  max-width: min(96vw, 1600px);
+  max-height: 96vh;
+  padding: 0.6rem;
+  border: 1px solid var(--card-border);
+  border-radius: 14px;
+  background: #050d18;
+  color: var(--ink);
+}
+
+.gd-dialog::backdrop {
+  background: rgba(2, 6, 12, 0.85);
+}
+
+.gd-dialog figure {
+  margin: 0;
+}
+
+.gd-dialog img {
+  display: block;
+  max-width: 100%;
+  max-height: calc(96vh - 6rem);
+  width: auto;
+  height: auto;
+  margin: 0 auto;
+  border-radius: 10px;
+}
+
+.gd-dialog figcaption {
+  color: var(--ink-dim);
+  font-size: 0.9rem;
+  margin-top: 0.4rem;
+}
+
+.gd-close {
+  display: block;
+  margin: 0.6rem auto 0;
+}
+
+.gd-pan-hint {
+  display: none;
+}
+
+/* A phone shows a diagram no bigger in the dialog than on the page, so there
+   it opens at full size and scrolls. */
+@media (max-width: 720px) {
+  .gd-dialog-diagram .gd-pan {
+    overflow: auto;
+    max-height: calc(96vh - 8rem);
+    -webkit-overflow-scrolling: touch;
+    border-radius: 10px;
+  }
+
+  .gd-dialog-diagram img {
+    width: 200vw;
+    max-width: none;
+    max-height: none;
+    border-radius: 0;
+  }
+
+  .gd-dialog-diagram .gd-pan-hint {
+    display: block;
+    color: var(--ink-dim);
+    font-size: 0.85rem;
+    margin: 0 0 0.4rem;
+  }
+}
+
+@media (max-width: 720px) {
+  .dd.gd {
+    padding-left: 16px;
+    padding-right: 16px;
+  }
+
+  .gd-step {
+    padding: 0.8rem 0.8rem 0.9rem;
+  }
+}
+
+/* --- print: every step with its picture, an empty box for each tick -------- */
+
+@media print {
+  :root {
+    --ink: #000;
+    --ink-dim: #333;
+    --teal: #000;
+    --card: #fff;
+    --card-border: #999;
+  }
+
+  body {
+    background: #fff !important;
+    color: #000;
+  }
+
+  .static-bg,
+  .topnav,
+  .gd-continue,
+  .gd-bar,
+  .gd-print-row,
+  .gd-change,
+  .gd-example a,
+  .gd-dialog,
+  .dd-footer {
+    display: none !important;
+  }
+
+  .dd {
+    padding: 0 !important;
+  }
+
+  .dd article {
+    max-width: none;
+  }
+
+  .dd .gd a {
+    color: #000;
+  }
+
+  .gd-chapter {
+    break-before: page;
+    border-top: none;
+  }
+
+  .gd-step {
+    break-inside: avoid;
+    border: 1px solid #999;
+  }
+
+  .gd-img {
+    max-height: 11cm;
+    width: auto;
+    max-width: 100%;
+  }
+
+  .gd-warning {
+    border: 2px solid #000;
+    background: #fff;
+  }
+
+  .gd-warning .gd-icon,
+  .gd-warning strong:first-child,
+  .gd-intest strong {
+    color: #000;
+  }
+
+  .gd-intest {
+    border: 1px solid #000;
+    background: #fff;
+  }
+
+  .gd-tick,
+  .gd-tick.on {
+    border: none;
+    background: none;
+    min-height: 0;
+    width: auto !important;
+    justify-content: flex-start;
+    color: #000;
+  }
+
+  .gd-tick .gd-box,
+  .gd-tick.on .gd-box {
+    border: 2px solid #000;
+    background: #fff;
+  }
+
+  .gd-tick .gd-box svg,
+  .gd-tap-hint {
+    display: none;
+  }
+
+  .gd-step-n,
+  .gd-step.done .gd-step-n {
+    background: none;
+    border: 1px solid #000;
+    color: #000;
+  }
+
+  .gd-toc li.done .gd-toc-p,
+  .gd-progress {
+    color: #000;
+  }
+}
