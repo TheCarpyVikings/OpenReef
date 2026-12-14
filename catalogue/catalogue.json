@@ -248,7 +248,7 @@
   "prints": {
     "pump-tub": {"name": "Pump cup", "material": "petg", "colour": "black", "grams_estimate": 59, "status": "tested"},
     "brushed-insert": {"name": "Brushed pump insert", "material": "petg", "colour": "black", "grams_estimate": 24, "status": "in-test"},
-    "stepper-insert": {"name": "Stepper pump insert", "material": "petg", "colour": "black", "grams_estimate": 21, "status": "printed"},
+    "stepper-insert": {"name": "Stepper pump insert", "material": "petg", "colour": "black", "grams_estimate": 21, "status": "in-test"},
     "pump-face": {"name": "Pump face plate", "material": "petg", "colour": "black", "grams_estimate": 17, "status": "printed", "inlay": "green"},
     "hive-mind-tub": {"name": "HIVE MIND cup", "material": "petg", "colour": "black", "grams_estimate": 60, "status": "in-test"},
     "hive-mind-insert": {"name": "HIVE MIND insert", "material": "petg", "colour": "black", "grams_estimate": 22, "status": "in-test"},
@@ -306,7 +306,7 @@
         {"part": "d4184-module", "qty": 1},
         {"part": "flyback-diode", "qty": 1},
         {"part": "screw-m3x8", "qty": 4},
-        {"part": "wago-221-pocket-pack", "uses": {"3-way": 2}},
+        {"part": "wago-221-pocket-pack", "uses": {"5-way": 1, "3-way": 2}},
         {"part": "dupont-leads", "shared": true}
       ],
       "prints": [

@@ -126,7 +126,8 @@ export function guideFor(cat: Catalogue, plan: Plan, files: GuideFile[]): GuideC
       tools: ch.tools,
       repeatFor: ch.repeat_for,
       units,
-      unitLabels: ch.repeat_for ? Array.from({ length: units }, (_, i) => `${word} ${i + 1}`) : ["Done"],
+      // One unit needs no number: a single HIVE MIND ticks "Done", like any other chapter.
+      unitLabels: units > 1 ? Array.from({ length: units }, (_, i) => `${word} ${i + 1}`) : ["Done"],
       needs: ch.you_need.map((n) => needLine(cat, n, units)),
       steps,
     });
@@ -141,6 +142,11 @@ function needLine(cat: Catalogue, n: Need, units: number): NeedLine {
   }
   const id = n.print ?? "";
   return { kind: "print", id, name: cat.prints[id]?.name ?? id, qty: n.qty * units };
+}
+
+/** A caption that only tells you to tap the picture: shown under it on screen, not when enlarged or printed. */
+export function isTapHint(caption: string | undefined): boolean {
+  return /^\s*tap (it |the picture |the diagram )?to enlarge( it)?\.?\s*$/i.test(caption ?? "");
 }
 
 /* ----------------------------------------------------------------- ticks */

@@ -468,6 +468,35 @@
   margin: 0.6rem auto 0;
 }
 
+.gd-pan-hint {
+  display: none;
+}
+
+/* A phone shows a diagram no bigger in the dialog than on the page, so there
+   it opens at full size and scrolls. */
+@media (max-width: 720px) {
+  .gd-dialog-diagram .gd-pan {
+    overflow: auto;
+    max-height: calc(96vh - 8rem);
+    -webkit-overflow-scrolling: touch;
+    border-radius: 10px;
+  }
+
+  .gd-dialog-diagram img {
+    width: 200vw;
+    max-width: none;
+    max-height: none;
+    border-radius: 0;
+  }
+
+  .gd-dialog-diagram .gd-pan-hint {
+    display: block;
+    color: var(--ink-dim);
+    font-size: 0.85rem;
+    margin: 0 0 0.4rem;
+  }
+}
+
 @media (max-width: 720px) {
   .dd.gd {
     padding-left: 16px;
@@ -567,7 +596,8 @@
     background: #fff;
   }
 
-  .gd-tick .gd-box svg {
+  .gd-tick .gd-box svg,
+  .gd-tap-hint {
     display: none;
   }
 

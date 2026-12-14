@@ -52,8 +52,9 @@ test('reference build: part lines', () => {
   assert.equal(m3.packs, 1);
   assert.equal(m3.pick.pack, 20);
   const wago = line(plan, 'wago-221-pocket-pack');
-  assert.deepEqual(wago.sizes, { '3-way': 8, '5-way': 2 });
-  assert.equal(wago.packs, 1);
+  // HIVE MIND 2 × 5-way; each standard pump 1 × 5-way (12 V) + 2 × 3-way; the stepper 2 × 3-way.
+  assert.deepEqual(wago.sizes, { '5-way': 5, '3-way': 8 });
+  assert.equal(wago.packs, 1, 'a pocket pack holds 5 × 5-way and 10 × 3-way');
   assert.equal(line(plan, 'esp32-s3-zero').units, 2);
   assert.equal(line(plan, 'esp32-s3-zero').packs, 1);
   assert.equal(line(plan, 'usb-c-charger').units, 2);
@@ -109,6 +110,10 @@ test('4 liquids, none slow: 2 HIVE MINDs, so 2 power supplies', () => {
   assert.equal(counts(plan)['stepper-pump'], undefined);
   assert.equal(line(plan, 'psu-12v-3a').units, 2);
   assert.equal(line(plan, 'psu-12v-3a').packs, 2);
+  // 2 HIVE MINDs × 2 + 4 pumps × 1 = 8 × 5-way: more than one pocket pack's 5.
+  const wago = line(plan, 'wago-221-pocket-pack');
+  assert.deepEqual(wago.sizes, { '5-way': 8, '3-way': 8 });
+  assert.equal(wago.packs, 2);
 });
 
 test('3 liquids, none slow: still 1 HIVE MIND', () => {

@@ -2,9 +2,8 @@
  * Build guide: the content files against the format (site/src/guide/FORMAT.md),
  * and the guide logic (site/src/guide/guide.ts) against the real catalogue.
  *
- * The build scenarios run on tests/fixtures/guide-pack-fixture.json, shaped like
- * the hardware pack, so they hold while the real pack is a placeholder. Once the
- * real pack lands in site/src/guide/guide.hardware.json they run on it too.
+ * The build scenarios run on the real hardware pack (site/src/guide/guide.hardware.json)
+ * and on tests/fixtures/guide-pack-fixture.json, a small pack of the same shape.
  * Node 22.23.4 strips TypeScript types itself, so this imports the .ts files directly.
  */
 import assert from 'node:assert/strict';
@@ -13,6 +12,7 @@ import { buildPlan, answersFromQuery, EMPTY_ANSWERS, REFERENCE_ANSWERS } from '.
 import {
   guideFor,
   guideProgress,
+  isTapHint,
   nextStep,
   parseInline,
   parseText,
@@ -35,9 +35,6 @@ const clone = (x) => JSON.parse(JSON.stringify(x));
 const answers = (over) => ({ ...EMPTY_ANSWERS, ...over });
 const guide = (a, files) => guideFor(cat, buildPlan(cat, a), files);
 const stepIds = (g) => g.flatMap((c) => c.steps.map((s) => s.id));
-
-/** The placeholder pack says so in its intros; the real pack doesn't. */
-const HARDWARE_IS_PLACEHOLDER = hardware.chapters.every((c) => c.intro.startsWith('Placeholder'));
 
 let passed = 0;
 let total = 0;
@@ -134,10 +131,32 @@ test('format: software chapters use order 100–150; hardware 10–95', () => {
   for (const c of hardware.chapters) assert(c.order >= 10 && c.order <= 95, c.id);
 });
 
-test('format: the hardware placeholder says it is one', () => {
-  if (!HARDWARE_IS_PLACEHOLDER) return;
-  assert.equal(hardware.chapters.length, 2);
-  for (const c of hardware.chapters) assert.match(c.intro, /^Placeholder:/);
+test('hardware pack: the real guide.hardware.json passes the validator on its own', () => {
+  assert.equal(hardware.schema, 1);
+  assert.deepEqual(validateGuide([hardware], cat, imageExists), []);
+  assert.equal(hardware.chapters.length, 14);
+  assert.equal(hardware.chapters.flatMap((c) => c.steps).length, 85);
+});
+
+test('hardware pack: every image it names is in site/public/guide/img/, and every file there is used', () => {
+  const named = new Set([...hardware.chapters, ...software.chapters].flatMap((c) => c.steps.map((s) => s.image)).filter(Boolean));
+  for (const name of named) assert(imageExists(name), `${name} is missing`);
+  const files = fs.readdirSync(IMG_DIR);
+  assert.deepEqual(files.filter((f) => !named.has(f)), [], 'files no step uses');
+  assert(!files.some((f) => f.startsWith('placeholder-')), 'placeholder pictures are gone');
+});
+
+test('hardware pack: step ids are unique across the hardware and software files', () => {
+  const hw = hardware.chapters.flatMap((c) => c.steps.map((s) => s.id));
+  const sw = software.chapters.flatMap((c) => c.steps.map((s) => s.id));
+  assert.equal(new Set(hw).size, hw.length, 'within hardware');
+  assert.equal(new Set(sw).size, sw.length, 'within software');
+  assert.deepEqual(hw.filter((id) => sw.includes(id)), [], 'shared between the files');
+});
+
+test("content: no print-file downloads are linked (the files aren't published yet)", () => {
+  for (const text of [HARDWARE_TEXT, SOFTWARE_TEXT]) assert.doesNotMatch(text, /\.(stl|3mf)\b/i);
+  for (const rel of ['../site/src/pages/guide.tsx', '../site/src/pages/planner.tsx']) assert.doesNotMatch(read(rel), /\.(stl|3mf)\b/i, rel);
 });
 
 test('format: banned strings appear in neither file', () => {
@@ -181,6 +200,8 @@ function scenarios(label, files) {
     assert.equal(repeatFor(g, 'standard-pump')?.units, 3);
     assert.deepEqual(repeatFor(g, 'standard-pump').unitLabels, ['Pump 1', 'Pump 2', 'Pump 3']);
     assert.equal(repeatFor(g, 'stepper-pump')?.units, 1);
+    // A single unit ticks "Done", not "HIVE MIND 1".
+    assert.deepEqual(repeatFor(g, 'hive-mind').unitLabels, ['Done']);
     assert(shownFor(g, 'sensor-node').length > 0, 'a sensors chapter');
     for (const mod of ['temperature', 'ph', 'co2']) assert(stepsFor(g, mod).length > 0, `${mod} steps`);
     for (const mod of ['orp', 'salinity']) assert.equal(onlyFor(g, mod).length, 0, `no ${mod} steps`);
@@ -221,11 +242,28 @@ function scenarios(label, files) {
 }
 
 scenarios('fixture pack', [fixture, software]);
-if (HARDWARE_IS_PLACEHOLDER) {
-  console.log('NOTE the hardware pack is the placeholder: build scenarios on it are skipped');
-} else {
-  scenarios('hardware pack', [hardware, software]);
-}
+scenarios('hardware pack', [hardware, software]);
+
+test('hardware pack: one standard pump and nothing else shows only that build', () => {
+  const g = guide(answers({ liquids: 1 }), [hardware, software]);
+  assert.deepEqual(g.map((c) => c.id), [
+    'before-you-start', 'print', 'plan-your-wall', 'wall-board', 'hive-mind', 'standard-pump',
+    'hang-the-cups', 'join-the-cups', 'wiring', 'face-plates', 'firmware', 'home-assistant', 'first-run',
+  ]);
+  assert.equal(g.find((c) => c.id === 'standard-pump').units, 1);
+  const ids = stepIds(g);
+  for (const id of ['hang-the-cups-04', 'wiring-03', 'hang-the-cups-06']) assert(ids.includes(id), id);
+  for (const id of ['hang-the-cups-05', 'hang-the-cups-07', 'hang-the-cups-08', 'hang-the-cups-09', 'join-the-cups-03',
+    'join-the-cups-04', 'wiring-04', 'wiring-06', 'wiring-07', 'wiring-08', 'firmware-sensor-config', 'run-calibrate-stepper']) {
+    assert(!ids.includes(id), id);
+  }
+});
+
+test('hardware pack: the reference build shows every chapter but the hub', () => {
+  const g = guide(REFERENCE_ANSWERS, [hardware, software]);
+  assert.deepEqual(g.map((c) => c.id).filter((id) => !software.chapters.some((c) => c.id === id)),
+    hardware.chapters.map((c) => c.id).filter((id) => id !== 'hub-cup'));
+});
 
 test('fixture pack: "you need" uses catalogue names, multiplied by the units', () => {
   const g = guide(REFERENCE_ANSWERS, [fixture]);
@@ -331,6 +369,13 @@ test('text: every software step parses, and every link in it is https', () => {
       }
     }
   }
+});
+
+test('text: "Tap to enlarge." is a hint, other captions are not', () => {
+  assert(isTapHint('Tap to enlarge.'));
+  assert(isTapHint('tap to enlarge'));
+  assert(!isTapHint('The reference wall. Your plan may have fewer cups.'));
+  assert(!isTapHint(undefined));
 });
 
 test('query: the guide reads the planner query with the planner parser', () => {

@@ -12,6 +12,7 @@ import {
   guideFor,
   guideProgress,
   nextStep,
+  isTapHint,
   parseText,
   tickKey,
 } from "../guide/guide.ts";
@@ -178,7 +179,7 @@ function Picture({ step, onZoom }: { step: Step; onZoom: (s: Step) => void }) {
         />
       </button>
       {step.caption && (
-        <figcaption>
+        <figcaption className={isTapHint(step.caption) ? "gd-tap-hint" : undefined}>
           <Inline text={step.caption} />
         </figcaption>
       )}
@@ -473,11 +474,14 @@ function Guide() {
         </article>
       </main>
 
-      <dialog ref={dialog} className="gd-dialog" onClose={() => setZoom(null)} onClick={(e) => e.target === e.currentTarget && setZoom(null)}>
+      <dialog ref={dialog} className={`gd-dialog${zoom?.image?.endsWith(".svg") ? " gd-dialog-diagram" : ""}`} onClose={() => setZoom(null)} onClick={(e) => e.target === e.currentTarget && setZoom(null)}>
         {zoom?.image && (
           <figure>
-            <img src={IMG + zoom.image} alt={zoom.alt ?? ""} width={__GUIDE_IMAGE_SIZES__[zoom.image]?.[0]} height={__GUIDE_IMAGE_SIZES__[zoom.image]?.[1]} />
-            {zoom.caption && (
+            {zoom.image.endsWith(".svg") && <p className="gd-pan-hint">Scroll to see the whole diagram.</p>}
+            <div className="gd-pan">
+              <img src={IMG + zoom.image} alt={zoom.alt ?? ""} width={__GUIDE_IMAGE_SIZES__[zoom.image]?.[0]} height={__GUIDE_IMAGE_SIZES__[zoom.image]?.[1]} />
+            </div>
+            {zoom.caption && !isTapHint(zoom.caption) && (
               <figcaption>
                 <Inline text={zoom.caption} />
               </figcaption>
