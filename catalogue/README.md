@@ -15,6 +15,10 @@
   - `qty`: how many this module uses.
   - `uses`: counts by size from a mixed pack, such as Wago connectors.
   - `shared: true`: one pack covers the whole build, however many modules use it.
+- **Conditions on a part line** (optional):
+  - `with`: a list of module ids. The line counts only when the build has at least one of them. Each ESP32's polyfuse and diode come `with` battery backup.
+  - `without`: a list of module ids. The line counts only when the build has none of them. Each ESP32's USB-C charger and cable come `without` battery backup, because the battery's 5 V feeds every ESP32 then. Battery backup brings one USB-C cable for flashing.
+  - `note`: what the module uses the part for, such as a lead's cores and length. The planner shows it on the buy line.
 - **Print lines** give `qty`, or `from_layout` when the planner counts them from the wall layout (sleeves, covers, edge plugs, wall tiles).
 - **`capacity`** says how many of a module one controller can run. One HIVE MIND runs 3 standard pumps and 1 stepper pump.
 - **`kit: never`** marks parts that kits leave out (18650 cells and probes). The planner lists them under "you still need".
@@ -23,12 +27,17 @@
 
 Each price has the shop, the pack size and the date it was read. Prices are read signed out, so they don't show Prime prices or delivery dates. A part with `to_price: true` has no checked price yet. Prices are in pounds unless the entry gives a `currency` (some parts only sell from US shops, with UK import VAT and postage on top). When a part has more than one listing, the first is the pick.
 
+`cheapest_mix: true` on a part says its listings are the same part in different pack sizes, so the planner buys the cheapest mix that covers the count (one ESP32 board on its own, two as a 2-pack, three as both). The listings must share a currency. Without it, the planner buys only the first listing.
+
+A `status: stand-in` part is priced from an off-the-shelf part until OpenReef's own one exists; its listing note says which.
+
 UK only for now.
 
 ## Prints
 
 - Every printed part is PETG.
 - `grams_estimate` is the part's solid volume × 1.27 g/cm³, an upper bound.
+- `grams_per` says what `grams_estimate` weighs when it isn't the whole print. The wall tile's 48 g is one 100 × 75 mm test tile, and a wall takes several, so the planner leaves the wall out of the filament total until the tile set is drawn.
 - `status` is one of these:
   - `tested`: passed a test print.
   - `printed`: printed and fitted.

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-12-12",
+  "updated": "2026-12-15",
   "region": "UK",
   "currency": "GBP",
   "about": "Every OpenReef module: the parts to buy, the parts to print, and what each module needs. The build planner, the DIY manual and the kit packing lists all read this file. Prices were read signed out, so they don't show Prime prices or delivery dates.",
@@ -10,61 +10,68 @@
       "name": "Waveshare ESP32-S3 Zero",
       "spec": "ESP32-S3 board, 23.5 x 18 mm, USB-C, no pins fitted",
       "kit": "included",
-      "buy": [{"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B0CSK8B4GS", "price": 16.99, "pack": 2, "checked": "2026-12-11"}]
+      "cheapest_mix": true,
+      "buy": [
+        {"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B0CHYHGYRH", "price": 9.99, "pack": 1, "checked": "2026-12-15", "note": "Single board, sold by Waveshare, dispatched by Amazon"},
+        {"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B0CSK8B4GS", "price": 16.99, "pack": 2, "checked": "2026-12-15", "note": "2-pack, cheaper than two singles"}
+      ]
     },
     "usb-c-charger": {
       "name": "USB-C charger",
-      "spec": "UK plug, USB Power Delivery (gives 5 V at 3 A)",
+      "spec": "UK plug, USB Power Delivery (gives 5 V at 3 A). Not needed with battery backup: the UPS's 5 V route powers every ESP32",
       "kit": "included",
       "buy": [
-        {"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B095GNGP6S", "price": 8.99, "pack": 1, "checked": "2026-12-12", "note": "Anker 20 W USB-C charger"}
+        {"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B095GNGP6S", "price": 8.99, "pack": 1, "checked": "2026-12-15", "note": "Anker 20 W USB-C charger"}
       ]
     },
     "usb-c-cable": {
       "name": "USB-C to USB-C cable",
-      "spec": "1.8 m; the ESP32-S3 Zero has the 5.1 kohm CC resistors a USB-C to USB-C cable needs",
+      "spec": "1.8 m; the ESP32-S3 Zero has the 5.1 kohm CC resistors a USB-C to USB-C cable needs. With battery backup, one cable flashes every ESP32",
       "kit": "included",
       "buy": [
-        {"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B09LPXJ3RX", "price": 5.99, "pack": 1, "checked": "2026-12-12", "note": "Anker"}
+        {"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B09LPXJ3RX", "price": 5.99, "pack": 1, "checked": "2026-12-15", "note": "Anker"}
       ]
     },
     "psu-12v-3a": {
       "name": "12 V 3 A power supply",
       "spec": "UK plug, 5.5 x 2.1 mm barrel",
       "kit": "included",
-      "buy": [{"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B0HDC76L1Q", "price": 8.99, "pack": 1, "checked": "2026-12-11"}]
+      "buy": [{"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B0HDC76L1Q", "price": 8.99, "pack": 1, "checked": "2026-12-15"}]
     },
     "fuse-holder": {
       "name": "Panel-mount fuse holder",
       "spec": "5 x 20 mm fuses, screw cap; the HIVE MIND cup's hole is sized for this listing",
       "kit": "included",
-      "buy": [{"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B0B7NDNR8Y", "price": 5.99, "pack": 10, "checked": "2026-12-11"}]
+      "buy": [{"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B0B7NDNR8Y", "price": 5.99, "pack": 10, "checked": "2026-12-15"}]
     },
     "fuse-t3a15": {
       "name": "Slow-blow glass fuse, 3.15 A",
       "spec": "T3.15A, 5 x 20 mm",
       "kit": "included",
-      "buy": [{"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B08FJ7DSBX", "price": 5.99, "pack": 20, "checked": "2026-12-11"}]
+      "buy": [
+        {"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B0036A91DS", "price": 4.19, "pack": 10, "checked": "2026-12-15", "note": "electrosmart, 250 V slow-blow; dispatched by Amazon"},
+        {"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B08FJ7DSBX", "price": 5.99, "pack": 20, "checked": "2026-12-15"}
+      ]
     },
     "dc-socket": {
       "name": "Panel-mount DC socket",
       "spec": "5.5 x 2.1 mm, threaded, 3 A; the HIVE MIND cup's hole is sized for this listing",
       "kit": "included",
-      "buy": [{"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B08HGXYS4J", "price": 5.29, "pack": 5, "checked": "2026-12-11"}]
+      "buy": [{"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B08HGXYS4J", "price": 5.29, "pack": 5, "checked": "2026-12-15"}]
     },
     "wago-221-pocket-pack": {
       "name": "Wago 221 lever connectors, pocket pack",
       "spec": "Genuine Wago 221, 24 to 12 AWG",
       "kit": "included",
       "contains": {"2-way": 10, "3-way": 10, "5-way": 5},
-      "buy": [{"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B07NKSHVF6", "price": 11.47, "pack": 1, "checked": "2026-12-11"}]
+      "buy": [{"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B07NKSHVF6", "price": 11.41, "pack": 1, "checked": "2026-12-15"}]
     },
     "kamoer-kphm100-brushed": {
       "name": "Kamoer KPHM100 peristaltic pump, 12 V brushed",
       "spec": "KPHM100-HBB10 or the same pump's 12 V brushed (2-wire) version; not the brushless or stepper version",
       "kit": "included",
       "buy": [
-        {"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B09F69KYF3", "price": 19.0, "pack": 1, "checked": "2026-12-12", "note": "Listing says 12 V 0.5 A brushed, 100 ml/min; check for a 2-wire lead on arrival"}
+        {"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B09F69KYF3", "price": 19.0, "pack": 1, "checked": "2026-12-15", "note": "Listing says 12 V 0.5 A brushed, 100 ml/min; check for a 2-wire lead on arrival"}
       ]
     },
     "kamoer-kphm100-stepper": {
@@ -72,7 +79,7 @@
       "spec": "KPHM100-STB10",
       "kit": "included",
       "buy": [
-        {"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B0B99ZH9C1", "price": 28.0, "pack": 1, "checked": "2026-12-12", "note": "Motor rated 24 V; on the 12 V rail it runs with less torque and top speed"}
+        {"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B0B99ZH9C1", "price": 28.0, "pack": 1, "checked": "2026-12-15", "note": "Motor rated 24 V; on the 12 V rail it runs with less torque and top speed"}
       ]
     },
     "d4184-module": {
@@ -80,50 +87,54 @@
       "spec": "Single channel; one per brushed pump",
       "kit": "included",
       "buy": [
-        {"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B07HBVTWMY", "price": 6.99, "pack": 5, "checked": "2026-12-12"}
+        {"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B07HBVTWMY", "price": 6.99, "pack": 5, "checked": "2026-12-15"}
       ]
     },
     "flyback-diode": {
-      "name": "Flyback diode",
-      "spec": "Schottky, fitted across each brushed motor with its band to motor positive (see the dosing node design, section 2)",
+      "name": "1N5819 Schottky diode",
+      "spec": "1N5819, 1 A 40 V, DO-41: the one diode type in the build, across each brushed pump and in each ESP32's 5 V feed from the battery. Its 25 A surge rating covers a pump stall: Kamoer doesn't publish the stall current, but it is 12 V over the motor's winding resistance, so any reading above 0.5 ohm keeps it under 25 A",
       "kit": "included",
+      "cheapest_mix": true,
       "buy": [
-        {"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B079KF9TVR", "price": 7.99, "pack": 20, "checked": "2026-12-12", "note": "1N5822, 3 A 40 V; sent by the seller, not Amazon"},
-        {"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B0CNCB3S33", "price": 5.19, "pack": 100, "checked": "2026-12-12", "note": "1N5819, 1 A 40 V, the smaller option"}
+        {"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B0BN1NKWYZ", "price": 4.99, "pack": 10, "checked": "2026-12-15", "note": "Hailege 100-piece diode kit: its 10 x 1N5819 are what you use; dispatched by Amazon"},
+        {"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B0BNKWBPWR", "price": 8.69, "pack": 100, "checked": "2026-12-15", "note": "ECSiNG 100 x 1N5819, dispatched by Amazon (1 left); for builds needing more than 10"},
+        {"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B0CNCB3S33", "price": 8.69, "pack": 100, "checked": "2026-12-15", "note": "Innfeeltech 100 x 1N5819"}
       ]
     },
     "tmc2209": {
-      "name": "BIGTREETECH TMC2209 V1.3 stepper driver",
-      "spec": "UART mode, address 0x00, R_SENSE 0.11 ohm",
+      "name": "TMC2209 stepper driver",
+      "spec": "StepStick-size TMC2209 with UART, address 0x00, R_SENSE 0.11 ohm. The firmware assumes 0.11 ohm: check the two sense resistors next to the chip read R110 before you fit it",
       "kit": "included",
       "buy": [
-        {"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B07WC71M4R", "price": 33.99, "pack": 5, "checked": "2026-12-12", "note": "One per stepper pump; the listing's variant chip says V1.2, its title V1.3"}
+        {"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B0B1MM4BKH", "price": 5.99, "pack": 1, "checked": "2026-12-15", "note": "WANGCL, single, dispatched by Amazon; says UART but not its sense resistor, so check for R110 on arrival"},
+        {"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B0HLDVDX35", "price": 19.39, "pack": 2, "checked": "2026-12-15", "note": "JYUNJOENG TMC2209 V1.3, 2-pack, dispatched by Amazon (1 left)"},
+        {"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B07ZPV4HFP", "price": 19.86, "pack": 1, "checked": "2026-12-15", "note": "BIGTREETECH TMC2209 V1.3, single; sent by the seller, delivery 7-12 Jan"}
       ]
     },
     "screw-m3x8": {
       "name": "M3 x 8 button-head screws",
       "spec": "A2 stainless",
       "kit": "included",
-      "buy": [{"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B08Z9QSTY3", "price": 4.99, "pack": 20, "checked": "2026-12-11"}]
+      "buy": [{"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B08Z9QSTY3", "price": 4.99, "pack": 20, "checked": "2026-12-15"}]
     },
     "screw-m3x12": {
       "name": "M3 x 12 button-head screws",
       "spec": "304 stainless",
       "kit": "included",
-      "buy": [{"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B0FWCKBLXT", "price": 5.59, "pack": 120, "checked": "2026-12-11"}]
+      "buy": [{"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B0FWCKBLXT", "price": 5.59, "pack": 120, "checked": "2026-12-15"}]
     },
     "m4-bolt-kit": {
       "name": "M4 bolt kit",
       "spec": "304 stainless: M4 x 12 and M4 x 16 bolts, nuts and washers",
       "kit": "included",
-      "buy": [{"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B0DSFT912C", "price": 7.59, "pack": 1, "checked": "2026-12-11"}]
+      "buy": [{"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B0DSFT912C", "price": 7.59, "pack": 1, "checked": "2026-12-15"}]
     },
     "ds18b20": {
       "name": "Waterproof DS18B20 temperature probe",
-      "spec": "Stainless tip, with a 4.7 kohm pull-up (on an adapter board or from the resistor kit)",
+      "spec": "Stainless tip, with its 4.7 kohm pull-up on an adapter board. A bare probe needs a 4.7 kohm resistor as well",
       "kit": "included",
       "buy": [
-        {"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B0D7SCW33J", "price": 9.99, "pack": 2, "checked": "2026-12-12", "note": "1 m lead, with a pull-up adapter board"}
+        {"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B0D7SCW33J", "price": 9.99, "pack": 2, "checked": "2026-12-15", "note": "1 m lead, with a pull-up adapter board"}
       ]
     },
     "scd30": {
@@ -131,23 +142,24 @@
       "spec": "NDIR; reads CO2, temperature and humidity over I2C",
       "kit": "included",
       "buy": [
-        {"shop": "The Pi Hut", "url": "https://thepihut.com/products/adafruit-scd-30-ndir-co2-temperature-and-humidity-sensor", "price": 60.0, "pack": 1, "checked": "2026-12-12", "note": "Adafruit SCD-30; the cheap Amazon UK SCD30s look like clones"}
+        {"shop": "The Pi Hut", "url": "https://thepihut.com/products/adafruit-scd-30-ndir-co2-temperature-and-humidity-sensor", "price": 60.0, "pack": 1, "checked": "2026-12-15", "note": "Adafruit SCD-30; the cheap Amazon UK SCD30s look like clones"}
       ]
     },
     "sensor-board": {
       "name": "Isolated sensor board",
-      "spec": "One isolated circuit per probe, I2C to the sensor node. Not chosen yet: OpenReef's own board is planned",
+      "spec": "One isolated circuit per probe, I2C to the sensor node. OpenReef's own board is planned; until it exists, each probe's EZO circuit sits on its own Atlas isolated carrier",
       "kit": "included",
-      "buy": [],
-      "to_price": true,
-      "status": "not-chosen"
+      "status": "stand-in",
+      "buy": [
+        {"shop": "Atlas Scientific", "url": "https://atlas-scientific.com/carrier-boards/electrically-isolated-ezo-carrier-board-gen-2/", "price": 32.99, "pack": 1, "checked": "2026-12-15", "currency": "USD", "note": "Stand-in until OpenReef's own board exists: Atlas Electrically Isolated EZO Carrier Board (ISCCB-2), one per probe. Its probe socket is SMA. Ships from the US; UK import VAT and postage on top"}
+      ]
     },
     "ezo-ph": {
       "name": "Atlas Scientific EZO-pH circuit",
       "spec": "I2C mode",
       "kit": "included",
       "buy": [
-        {"shop": "Atlas Scientific", "url": "https://atlas-scientific.com/ezo-ph-circuit/", "price": 45.99, "pack": 1, "checked": "2026-12-12", "currency": "USD", "note": "Ships from the US; UK import VAT and postage on top"}
+        {"shop": "Atlas Scientific", "url": "https://atlas-scientific.com/ezo-ph-circuit/", "price": 45.99, "pack": 1, "checked": "2026-12-15", "currency": "USD", "note": "Ships from the US; UK import VAT and postage on top"}
       ]
     },
     "ezo-orp": {
@@ -155,7 +167,7 @@
       "spec": "I2C mode",
       "kit": "included",
       "buy": [
-        {"shop": "Atlas Scientific", "url": "https://atlas-scientific.com/ezo-orp-circuit/", "price": 45.99, "pack": 1, "checked": "2026-12-12", "currency": "USD", "note": "Ships from the US; UK import VAT and postage on top"}
+        {"shop": "Atlas Scientific", "url": "https://atlas-scientific.com/ezo-orp-circuit/", "price": 45.99, "pack": 1, "checked": "2026-12-15", "currency": "USD", "note": "Ships from the US; UK import VAT and postage on top"}
       ]
     },
     "ezo-ec": {
@@ -163,7 +175,7 @@
       "spec": "I2C mode; reads salinity with a K 1.0 probe",
       "kit": "included",
       "buy": [
-        {"shop": "Atlas Scientific", "url": "https://atlas-scientific.com/ezo-conductivity-circuit/", "price": 67.99, "pack": 1, "checked": "2026-12-12", "currency": "USD", "note": "Ships from the US; UK import VAT and postage on top"}
+        {"shop": "Atlas Scientific", "url": "https://atlas-scientific.com/ezo-conductivity-circuit/", "price": 67.99, "pack": 1, "checked": "2026-12-15", "currency": "USD", "note": "Ships from the US; UK import VAT and postage on top"}
       ]
     },
     "probe-ph": {
@@ -171,7 +183,7 @@
       "spec": "Lab grade, BNC plug",
       "kit": "never",
       "buy": [
-        {"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B0009YJ22O", "price": 59.04, "pack": 1, "checked": "2026-12-12", "note": "Milwaukee MA911B, sold by Amazon"},
+        {"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B0009YJ22O", "price": 59.35, "pack": 1, "checked": "2026-12-15", "note": "Milwaukee MA911B, sold by Amazon"},
         {"shop": "Atlas Scientific", "url": "https://atlas-scientific.com/probes/ph-probe/", "price": 101.99, "pack": 1, "checked": "2026-12-12", "currency": "USD", "note": "Includes the $2 SMA-to-BNC adapter option; UK import VAT and postage on top"}
       ]
     },
@@ -180,8 +192,8 @@
       "spec": "Lab grade, BNC plug",
       "kit": "never",
       "buy": [
-        {"shop": "Atlas Scientific", "url": "https://atlas-scientific.com/probes/orp-probe/", "price": 91.99, "pack": 1, "checked": "2026-12-12", "currency": "USD", "note": "Includes the $2 SMA-to-BNC adapter option; UK import VAT and postage on top"},
-        {"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B0F7LN1SRB", "price": 29.99, "pack": 1, "checked": "2026-12-12", "note": "DANOPLUS, a cheaper option with few reviews"}
+        {"shop": "Atlas Scientific", "url": "https://atlas-scientific.com/probes/orp-probe/", "price": 91.99, "pack": 1, "checked": "2026-12-15", "currency": "USD", "note": "Includes the $2 SMA-to-BNC adapter option; UK import VAT and postage on top"},
+        {"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B0F7LN1SRB", "price": 29.99, "pack": 1, "checked": "2026-12-15", "note": "DANOPLUS, a cheaper option with few reviews"}
       ]
     },
     "probe-ec": {
@@ -189,58 +201,81 @@
       "spec": "BNC plug, suits full-strength seawater",
       "kit": "never",
       "buy": [
-        {"shop": "Atlas Scientific", "url": "https://atlas-scientific.com/probes/conductivity-probe-k-1-0/", "price": 151.99, "pack": 1, "checked": "2026-12-12", "currency": "USD", "note": "Includes the $2 SMA-to-BNC adapter option; UK import VAT and postage on top. No credible K 1.0 probe on Amazon UK"}
+        {"shop": "Atlas Scientific", "url": "https://atlas-scientific.com/probes/conductivity-probe-k-1-0/", "price": 151.99, "pack": 1, "checked": "2026-12-15", "currency": "USD", "note": "Includes the $2 SMA-to-BNC adapter option; UK import VAT and postage on top. No credible K 1.0 probe on Amazon UK"}
       ]
     },
     "ups-3s": {
       "name": "Waveshare UPS Module 3S",
       "spec": "3 x 18650 in series, 5 V 5 A out, INA219 battery monitor on I2C; its 12.6 V UK-plug charger is in the box",
       "kit": "included",
-      "buy": [{"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B0BQC2WNR8", "price": 29.99, "pack": 1, "checked": "2026-12-11"}]
+      "buy": [
+        {"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B0BQC2WNR8", "price": 29.99, "pack": 1, "checked": "2026-12-15", "note": "Sent by Waveshare, no longer dispatched by Amazon: an order on 15 Dec arrives about 29 Dec. The only seller of this board on Amazon UK"},
+        {"shop": "The Pi Hut", "url": "https://thepihut.com/products/ups-module-3s", "price": 21.2, "pack": 1, "checked": "2026-12-15", "note": "The same board with its UK charger, cheaper, but sold out on 15 Dec"}
+      ]
+    },
+    "polyfuse-mfr075": {
+      "name": "Resettable fuse, 0.75 A (Bourns MF-R075)",
+      "spec": "PTC polyfuse, 0.75 A hold, radial leads. One in each ESP32's 5 V feed from the battery backup",
+      "kit": "included",
+      "buy": [
+        {"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B0BQMFTFJ6", "price": 6.4, "pack": 5, "checked": "2026-12-15", "note": "MF-R075, 5-pack; sent by the seller, not Amazon, about 22 Dec"}
+      ]
     },
     "cell-18650": {
       "name": "18650 cell",
       "spec": "EVE 35V 3500 mAh, flat top, unprotected, 65 mm long. Buy all three together from one batch. Protected cells are too long for the holders",
       "kit": "never",
-      "buy": [{"shop": "Battery101", "url": "https://battery101.co.uk/products/eve-35v-3500mah-18650-flat-top-cell", "price": 4.50, "pack": 1, "checked": "2026-12-11", "note": "price per cell, plus postage"}]
+      "buy": [{"shop": "Battery101", "url": "https://battery101.co.uk/products/eve-35v-3500mah-18650-flat-top-cell", "price": 4.50, "pack": 1, "checked": "2026-12-15", "note": "price per cell, plus postage"}]
     },
     "wire-22awg": {
       "name": "22 AWG silicone wire",
-      "spec": "6 colours x 4 m; signal leads and sensor wiring",
+      "spec": "6 colours x 4 m; signal leads, sensor wiring and the battery backup's leads",
       "kit": "included",
-      "buy": [{"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B0C7T9KYND", "price": 10.69, "pack": 1, "checked": "2026-12-11"}]
+      "buy": [{"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B0C7T9KYND", "price": 10.69, "pack": 1, "checked": "2026-12-15"}]
+    },
+    "wire-22awg-small": {
+      "name": "22 AWG silicone wire, small pack",
+      "spec": "2.5 m red and 2.5 m black; the HIVE MIND's signal leads, for builds with no sensors and no battery backup",
+      "kit": "included",
+      "buy": [{"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B0FR3PJHF1", "price": 3.99, "pack": 1, "checked": "2026-12-15", "note": "Gareschten 2 x 2.5 m, dispatched by Amazon"}]
     },
     "wire-18awg": {
       "name": "18 AWG silicone wire",
       "spec": "2.5 m red and 2.5 m black; 12 V and ground between the cups",
       "kit": "included",
-      "buy": [{"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B0G2SL4NGQ", "price": 4.99, "pack": 1, "checked": "2026-12-11"}]
+      "buy": [{"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B0G2SL4NGQ", "price": 4.99, "pack": 1, "checked": "2026-12-15"}]
     },
     "heat-shrink": {
       "name": "Heat-shrink tubing kit",
       "spec": "164 pieces, 8 sizes",
       "kit": "included",
-      "buy": [{"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B0F6JSDLSZ", "price": 3.49, "pack": 1, "checked": "2026-12-11"}]
+      "buy": [{"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B0F6JSDLSZ", "price": 3.49, "pack": 1, "checked": "2026-12-15"}]
     },
     "dupont-leads": {
       "name": "Dupont jumper leads, female to female",
       "spec": "30 cm; plug-on signal leads between the cups",
       "kit": "included",
-      "buy": [{"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B018TH6BEY", "price": 5.99, "pack": 40, "checked": "2026-12-11"}]
+      "buy": [{"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B018TH6BEY", "price": 6.39, "pack": 40, "checked": "2026-12-15"}]
     },
-    "resistor-kit": {
-      "name": "Resistor kit, 1% metal film",
-      "spec": "Has the 1 kohm for the stepper's UART lead and a 4.7 kohm for the temperature probe",
+    "resistor-1k": {
+      "name": "1 kohm resistor, 1% metal film",
+      "spec": "1/4 W; for the stepper's UART lead. The temperature probe's adapter board has its own pull-up",
       "kit": "included",
-      "buy": [{"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B0GCZC6LNH", "price": 6.39, "pack": 1, "checked": "2026-12-11"}]
+      "buy": [
+        {"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B0CL6XM7RD", "price": 5.69, "pack": 100, "checked": "2026-12-15", "note": "Innfeeltech 100 x 1 kohm, dispatched by Amazon (11 left)"},
+        {"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B0GCZC6LNH", "price": 6.99, "pack": 600, "checked": "2026-12-15", "note": "600-piece kit with the 1 kohm and a 4.7 kohm, if you pick a bare temperature probe"}
+      ]
     }
   },
 
   "materials": {
     "petg": {
       "name": "PETG filament, 1 kg",
-      "spec": "Bambu PETG Basic or any PETG; black for the cups, green for the face lettering",
-      "buy": [{"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B0GS568LQ1", "price": 17.99, "pack": 1, "checked": "2026-12-11"}],
+      "spec": "Any PETG; black for the cups, green for the face lettering",
+      "buy": [
+        {"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B07TJDTJZD", "price": 12.99, "pack": 1, "checked": "2026-12-15", "note": "Sunlu PETG, black, dispatched by Amazon"},
+        {"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B0GS568LQ1", "price": 17.99, "pack": 1, "checked": "2026-12-15", "note": "Bambu PETG Basic"}
+      ],
       "grams_per_pack": 1000
     }
   },
@@ -263,7 +298,7 @@
     "hub-tub": {"name": "Hub cup (three hexes)", "material": "petg", "colour": "black", "grams_estimate": 144, "status": "in-test"},
     "hub-face": {"name": "Hub face plate", "material": "petg", "colour": "black", "grams_estimate": 53, "status": "in-test", "inlay": "green"},
     "hub-insert-m1s": {"name": "Hub insert for an ODROID-M1S", "material": "petg", "colour": "black", "grams_estimate": 28, "status": "in-test", "note": "Print it once you have the host; other hosts need their own insert"},
-    "wall-tile": {"name": "Wall board tile", "material": "petg", "colour": "black", "grams_estimate": 48, "status": "in-test"},
+    "wall-tile": {"name": "Wall board tile", "material": "petg", "colour": "black", "grams_estimate": 48, "grams_per": "100 x 75 mm test tile", "status": "in-test", "note": "A wall takes several tiles, so the wall isn't in the filament total until the tile set is drawn"},
     "joining-sleeve": {"name": "Joining sleeve", "material": "petg", "colour": "black", "grams_estimate": 1, "status": "tested"},
     "port-cover": {"name": "Port cover", "material": "petg", "colour": "black", "grams_estimate": 1, "status": "tested"},
     "edge-plug": {"name": "Edge plug", "material": "petg", "colour": "black", "grams_estimate": 1, "status": "tested"}
@@ -278,15 +313,18 @@
       "capacity": {"standard-pump": 3, "stepper-pump": 1},
       "parts": [
         {"part": "esp32-s3-zero", "qty": 1},
-        {"part": "usb-c-charger", "qty": 1},
-        {"part": "usb-c-cable", "qty": 1},
+        {"part": "usb-c-charger", "qty": 1, "without": ["battery-backup"]},
+        {"part": "usb-c-cable", "qty": 1, "without": ["battery-backup"]},
+        {"part": "polyfuse-mfr075", "qty": 1, "with": ["battery-backup"], "note": "In the 5 V feed from the battery cup"},
+        {"part": "flyback-diode", "qty": 1, "with": ["battery-backup"], "note": "In the 5 V feed from the battery cup, band to the ESP32"},
         {"part": "psu-12v-3a", "qty": 1},
         {"part": "fuse-holder", "qty": 1},
         {"part": "fuse-t3a15", "qty": 1},
         {"part": "dc-socket", "qty": 1},
         {"part": "wago-221-pocket-pack", "uses": {"5-way": 2}},
         {"part": "wire-18awg", "shared": true},
-        {"part": "wire-22awg", "shared": true},
+        {"part": "wire-22awg", "shared": true, "with": ["sensor-node", "battery-backup"]},
+        {"part": "wire-22awg-small", "shared": true, "without": ["sensor-node", "battery-backup"]},
         {"part": "heat-shrink", "shared": true}
       ],
       "prints": [
@@ -304,7 +342,7 @@
       "parts": [
         {"part": "kamoer-kphm100-brushed", "qty": 1},
         {"part": "d4184-module", "qty": 1},
-        {"part": "flyback-diode", "qty": 1},
+        {"part": "flyback-diode", "qty": 1, "note": "Across the pump's tabs, band to motor positive"},
         {"part": "screw-m3x8", "qty": 4},
         {"part": "wago-221-pocket-pack", "uses": {"5-way": 1, "3-way": 2}},
         {"part": "dupont-leads", "shared": true}
@@ -326,7 +364,7 @@
         {"part": "tmc2209", "qty": 1},
         {"part": "screw-m3x8", "qty": 4},
         {"part": "wago-221-pocket-pack", "uses": {"3-way": 2}},
-        {"part": "resistor-kit", "shared": true},
+        {"part": "resistor-1k", "shared": true},
         {"part": "dupont-leads", "shared": true}
       ],
       "prints": [
@@ -342,9 +380,12 @@
       "needs": [],
       "parts": [
         {"part": "esp32-s3-zero", "qty": 1},
-        {"part": "usb-c-charger", "qty": 1},
-        {"part": "usb-c-cable", "qty": 1},
+        {"part": "usb-c-charger", "qty": 1, "without": ["battery-backup"]},
+        {"part": "usb-c-cable", "qty": 1, "without": ["battery-backup"]},
+        {"part": "polyfuse-mfr075", "qty": 1, "with": ["battery-backup"], "note": "In the 5 V feed from the battery cup"},
+        {"part": "flyback-diode", "qty": 1, "with": ["battery-backup"], "note": "In the 5 V feed from the battery cup, band to the ESP32"},
         {"part": "wire-22awg", "shared": true},
+        {"part": "wire-22awg", "shared": true, "with": ["battery-backup"], "note": "2 cores x 0.45 m: the 5 V lead from the battery cup. The fit through the cups is still to be checked in CAD; a 24 AWG 2-core cable is the fallback"},
         {"part": "heat-shrink", "shared": true}
       ],
       "prints": [
@@ -359,17 +400,16 @@
       "role": "pick",
       "needs": ["sensor-node"],
       "parts": [
-        {"part": "ds18b20", "qty": 1},
-        {"part": "resistor-kit", "shared": true}
+        {"part": "ds18b20", "qty": 1}
       ],
       "prints": []
     },
     "sensor-board": {
       "name": "Sensor board",
-      "summary": "Holds one isolated circuit per probe; comes with the first probe",
+      "summary": "One isolated circuit per probe. Until OpenReef's own board exists, each probe brings an Atlas isolated carrier",
       "role": "pulled-in",
       "needs": ["sensor-node"],
-      "parts": [{"part": "sensor-board", "qty": 1}],
+      "parts": [],
       "prints": []
     },
     "ph": {
@@ -377,7 +417,7 @@
       "summary": "A pH probe and its circuit",
       "role": "pick",
       "needs": ["sensor-board"],
-      "parts": [{"part": "ezo-ph", "qty": 1}, {"part": "probe-ph", "qty": 1}],
+      "parts": [{"part": "ezo-ph", "qty": 1}, {"part": "sensor-board", "qty": 1}, {"part": "probe-ph", "qty": 1}],
       "prints": []
     },
     "orp": {
@@ -385,7 +425,7 @@
       "summary": "An ORP probe and its circuit",
       "role": "pick",
       "needs": ["sensor-board"],
-      "parts": [{"part": "ezo-orp", "qty": 1}, {"part": "probe-orp", "qty": 1}],
+      "parts": [{"part": "ezo-orp", "qty": 1}, {"part": "sensor-board", "qty": 1}, {"part": "probe-orp", "qty": 1}],
       "prints": []
     },
     "salinity": {
@@ -393,7 +433,7 @@
       "summary": "A conductivity probe and its circuit, read as salinity",
       "role": "pick",
       "needs": ["sensor-board"],
-      "parts": [{"part": "ezo-ec", "qty": 1}, {"part": "probe-ec", "qty": 1}],
+      "parts": [{"part": "ezo-ec", "qty": 1}, {"part": "sensor-board", "qty": 1}, {"part": "probe-ec", "qty": 1}],
       "prints": []
     },
     "co2": {
@@ -406,15 +446,16 @@
     },
     "battery-backup": {
       "name": "Battery backup",
-      "summary": "Keeps the controller and sensors on in a power cut and reports the battery level; the pumps stop until the power is back",
+      "summary": "Keeps the controller and sensors on in a power cut and reports the battery level; the pumps stop until the power is back. Its 5 V feeds every ESP32, so they need no USB-C chargers",
       "role": "pick",
       "needs": ["hive-mind"],
       "parts": [
         {"part": "ups-3s", "qty": 1},
         {"part": "cell-18650", "qty": 3},
         {"part": "screw-m3x12", "qty": 4},
+        {"part": "usb-c-cable", "qty": 1, "note": "To flash the ESP32s; the battery powers them, so they need no chargers"},
         {"part": "dupont-leads", "shared": true},
-        {"part": "wire-22awg", "shared": true}
+        {"part": "wire-22awg", "shared": true, "note": "4 cores x 0.33 m: the battery-level lead. The fit through the cups is still to be checked in CAD; a 24 AWG 4-core cable is the fallback"}
       ],
       "prints": [
         {"print": "battery-tub", "qty": 1},
@@ -428,7 +469,7 @@
       "summary": "A cup that holds a small Home Assistant host in the hive, beside the other cups. The host isn't included.",
       "role": "pick",
       "needs": [],
-      "parts": [],
+      "parts": [{"part": "screw-m3x8", "qty": 4, "note": "For the hub insert"}],
       "prints": [
         {"print": "hub-tub", "qty": 1},
         {"print": "hub-face", "qty": 1},
@@ -463,6 +504,7 @@
     {"id": "shared-parts", "text": "Parts marked shared are bought once per build, however many modules use them."},
     {"id": "wago-packs", "text": "Wago use is counted by size. Buy enough pocket packs to cover the size that runs out first."},
     {"id": "kits-leave-out", "text": "Kits never include parts marked kit: never (18650 cells and probes). The planner lists them under \"you still need\"."},
+    {"id": "battery-5v", "text": "With battery backup, the UPS's 5 V feeds every ESP32 through its own 0.75 A polyfuse and 1N5819 diode, so the build drops the USB-C chargers and keeps one USB-C cable for flashing."},
     {"id": "layout-counts", "text": "Prints marked from_layout are counted by the planner from the wall layout: one sleeve per join, a cover or edge plug for every unused port, and enough wall tiles behind the cups."}
   ]
 }

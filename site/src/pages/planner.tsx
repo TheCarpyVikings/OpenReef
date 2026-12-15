@@ -299,6 +299,10 @@ function needText(b: BuyLine): string {
     return `Need ${sizes} · buy ${b.packs} pack${b.packs === 1 ? "" : "s"}`;
   }
   if (b.units === null) return `One for the whole build · buy ${b.packs}`;
+  if (b.purchases.length > 1) {
+    const mix = b.purchases.map((p) => (p.entry.pack === 1 ? `${p.packs} single` : `${p.packs} pack of ${p.entry.pack}`)).join(" + ");
+    return `Need ${b.units} · buy ${mix}`;
+  }
   if (pack === 1) return `Need ${b.units} · buy ${b.packs}`;
   return `Need ${b.units} · buy ${b.packs} pack${b.packs === 1 ? "" : "s"} of ${pack}`;
 }
@@ -340,7 +344,14 @@ function BuyList({ plan, owned, toggleOwned }: { plan: Plan; owned: Record<strin
               </div>
               <p className="pl-spec">{b.spec}</p>
               {g.id === "shared" && <p className="pl-used">For {b.usedBy.map(moduleName).join(", ")}</p>}
-              {b.pick ? (
+              {b.notes.map((n) => (
+                <p key={n} className="pl-used">
+                  {n}
+                </p>
+              ))}
+              {b.purchases.length > 1 ? (
+                b.purchases.map((p) => <Listing key={p.entry.url} e={p.entry} cost={{ amount: Math.round(p.entry.price * p.packs * 100) / 100, currency: p.entry.currency ?? cat.currency }} />)
+              ) : b.pick ? (
                 <Listing e={b.pick} cost={b.cost} />
               ) : (
                 <p className="pl-unpriced">Not priced yet: no part chosen. Left out of the totals.</p>
@@ -375,7 +386,12 @@ function PrintList({ plan }: { plan: Plan }) {
             <span className="pl-print-n">{p.count === null ? "—" : `${p.count} ×`}</span>
             <span className="pl-print-name">
               {p.name}
-              {p.count === null && <small>The planner will count this from your wall layout later.</small>}
+              {p.count === null && (
+                <small>
+                  The planner will count this from your wall layout later
+                  {p.gramsPer ? ` (${p.gramsEach} g per ${p.gramsPer})` : ""}.
+                </small>
+              )}
               {p.note && <small>{p.note}</small>}
             </span>
             <span className={`pl-badge pl-badge-${p.status}`}>{STATUS[p.status] ?? p.status}</span>

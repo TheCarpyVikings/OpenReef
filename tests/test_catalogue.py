@@ -59,6 +59,18 @@ class CatalogueShape(unittest.TestCase):
                                 "a part needs a dated price or to_price: true")
                 self.check_buy(pid, buy)
 
+    def test_cheapest_mix_parts_compare_like_with_like(self):
+        """cheapest_mix lets the planner mix pack sizes, so the listings must be
+        one part in one currency, and there must be more than one to mix."""
+        for pid, part in self.cat["parts"].items():
+            if "cheapest_mix" not in part:
+                continue
+            with self.subTest(part=pid):
+                self.assertIs(part["cheapest_mix"], True)
+                self.assertGreater(len(part["buy"]), 1)
+                self.assertNotIn("contains", part, "a mixed-size pack is counted with uses, not mixed")
+                self.assertEqual(len({e.get("currency", self.cat["currency"]) for e in part["buy"]}), 1)
+
     def test_materials(self):
         for mid, material in self.cat["materials"].items():
             self.assertGreater(material.get("grams_per_pack", 0), 0, mid)
@@ -72,6 +84,9 @@ class CatalogueShape(unittest.TestCase):
                 self.assertIn(item.get("status"), PRINT_STATUS)
                 grams = item.get("grams_estimate")
                 self.assertTrue(grams is None or grams >= 0)
+                if "grams_per" in item:
+                    self.assertIsInstance(item["grams_per"], str)
+                    self.assertTrue(item["grams_per"])
 
 
 class CatalogueReferences(unittest.TestCase):
@@ -97,6 +112,17 @@ class CatalogueReferences(unittest.TestCase):
                         self.assertLessEqual(set(line["uses"]), set(part.get("contains", {})))
                     if "shared" in line:
                         self.assertIs(line["shared"], True)
+                    for cond in ("with", "without"):
+                        if cond in line:
+                            self.assertIsInstance(line[cond], list)
+                            self.assertTrue(line[cond], f"{line['part']}: an empty {cond} list means nothing")
+                            for other in line[cond]:
+                                self.assertIn(other, self.modules, f"{line['part']}: {cond} {other}")
+                    self.assertFalse(set(line.get("with", [])) & set(line.get("without", [])),
+                                     f"{line['part']}: with and without the same module never counts")
+                    if "note" in line:
+                        self.assertIsInstance(line["note"], str)
+                        self.assertTrue(line["note"])
                 for line in module["prints"]:
                     self.assertIn(line["print"], self.cat["prints"])
                     self.assertTrue(("qty" in line) != ("from_layout" in line),
@@ -124,6 +150,23 @@ class CatalogueReferences(unittest.TestCase):
         used_prints = {line["print"] for m in self.modules.values() for line in m["prints"]}
         self.assertEqual(set(self.cat["parts"]) - used_parts, set())
         self.assertEqual(set(self.cat["prints"]) - used_prints, set())
+
+    def test_battery_backup_replaces_the_chargers(self):
+        """With battery backup the UPS's 5 V feeds every ESP32: each module with an
+        ESP32 drops its charger and cable then, and gets a polyfuse and a diode."""
+        for mid, module in self.modules.items():
+            lines = module["parts"]
+            if not any(l["part"] == "esp32-s3-zero" for l in lines):
+                continue
+            with self.subTest(module=mid):
+                by_part = {l["part"]: l for l in lines if l["part"] in ("usb-c-charger", "usb-c-cable", "polyfuse-mfr075")}
+                self.assertEqual(by_part["usb-c-charger"].get("without"), ["battery-backup"])
+                self.assertEqual(by_part["usb-c-cable"].get("without"), ["battery-backup"])
+                self.assertEqual(by_part["polyfuse-mfr075"].get("with"), ["battery-backup"])
+                self.assertIn({"part": "flyback-diode", "with": ["battery-backup"]},
+                              [{k: l[k] for k in ("part", "with") if k in l} for l in lines])
+        cable = [l for l in self.modules["battery-backup"]["parts"] if l["part"] == "usb-c-cable"]
+        self.assertEqual([l.get("qty") for l in cable], [1], "one cable stays, for flashing")
 
     def test_rule_ids_are_unique(self):
         ids = [r["id"] for r in self.cat["rules"]]
