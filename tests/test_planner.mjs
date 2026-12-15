@@ -84,7 +84,7 @@ test('reference build: part lines', () => {
 
 test('reference build: totals by currency, the sensor board priced as a Whitebox T1', () => {
   const plan = buildPlan(cat, REFERENCE);
-  assert.deepEqual(plan.totals, { GBP: 390.47, USD: 45.99, EUR: 39.95 });
+  assert.deepEqual(plan.totals, { GBP: 398.45, USD: 45.99, EUR: 39.95 });
   assert.deepEqual(plan.unpriced, []);
   assert.deepEqual(line(plan, 'sensor-board').cost, { amount: 39.95, currency: 'EUR' });
   assert.match(line(plan, 'sensor-board').pick.note, /TEN-T1/);
@@ -162,14 +162,29 @@ test('pH, ORP and salinity: one sensor board, not three', () => {
   assert.equal(plan.totals.USD, Math.round((45.99 * 2 + 67.99 + 91.99 + 151.99) * 100) / 100);
 });
 
+test('pH, ORP and salinity: an SMA-to-BNC bulkhead lead per probe', () => {
+  const plan = buildPlan(cat, answers({ readings: ['ph', 'orp', 'salinity'] }));
+  const lead = line(plan, 'sma-bnc-lead');
+  assert.equal(lead.units, 3);
+  assert.deepEqual(lead.usedBy, ['ph', 'orp', 'salinity']);
+  assert.equal(lead.group, 'shared');
+  assert.equal(lead.pick.pack, 2);
+  assert.equal(lead.packs, 2);
+  assert.equal(lead.cost.amount, 15.96);
+  assert.match(cat.parts['sma-bnc-lead'].spec, /no separate adapter/);
+  // pH alone: one lead, one 2-pack. Temperature needs none.
+  assert.equal(line(buildPlan(cat, answers({ readings: ['ph'] })), 'sma-bnc-lead').packs, 1);
+  assert.equal(line(buildPlan(cat, answers({ readings: ['temperature'] })), 'sma-bnc-lead'), undefined);
+});
+
 test('"I already have this" lowers the totals by that line', () => {
   const before = buildPlan(cat, REFERENCE);
   const after = buildPlan(cat, REFERENCE, ['scd30', 'ezo-ph']);
-  assert.equal(after.totals.GBP, 330.47);
+  assert.equal(after.totals.GBP, 338.45);
   assert.equal(after.totals.USD ?? 0, 0);
   assert.equal(after.totals.EUR, 39.95);
   assert.equal(line(after, 'scd30').cost.amount, 60, 'the line still shows its price');
-  assert.equal(before.totals.GBP, 390.47);
+  assert.equal(before.totals.GBP, 398.45);
 });
 
 test('battery is dropped when nothing is dosed', () => {
@@ -197,7 +212,7 @@ test('hub cup: not picked, the reference build is unchanged', () => {
   const plan = buildPlan(cat, REFERENCE);
   assert.equal(counts(plan)['hub-cup'], undefined);
   assert.equal(plan.prints.some((p) => p.id.startsWith('hub-')), false);
-  assert.deepEqual(plan.totals, { GBP: 390.47, USD: 45.99, EUR: 39.95 });
+  assert.deepEqual(plan.totals, { GBP: 398.45, USD: 45.99, EUR: 39.95 });
   assert.equal(plan.filament[0].grams, 1119);
 });
 
@@ -328,8 +343,8 @@ test('example builds: costs worked out by the planner', () => {
   );
   assert.deepEqual(got, {
     doser: [161.26, 0, 0, 12.99, []],
-    monitor: [330.47, 45.99, 39.95, 25.98, []],
-    everything: [390.47, 403.95, 39.95, 25.98, []],
+    monitor: [338.45, 45.99, 39.95, 25.98, []],
+    everything: [406.43, 403.95, 39.95, 25.98, []],
   });
   // A catalogue compared with itself has no changed lines.
   const plan = buildPlan(cat, EXAMPLE_BUILDS.everything.answers);

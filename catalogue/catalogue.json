@@ -178,6 +178,14 @@
         {"shop": "Atlas Scientific", "url": "https://atlas-scientific.com/ezo-conductivity-circuit/", "price": 67.99, "pack": 1, "checked": "2026-12-15", "currency": "USD", "note": "Ships from the US; UK import VAT and postage on top"}
       ]
     },
+    "sma-bnc-lead": {
+      "name": "SMA-to-BNC bulkhead lead",
+      "spec": "RG316 (2.5 mm), about 15-20 cm, SMA male to a rear-mounted BNC female bulkhead with its nut. The SMA end plugs into the sensor board; the BNC socket fits the sensors cup's floor through a D-shaped hole (12.4 mm thread, 11.7 mm across the flat), flange and O-ring inside, nut outside. A probe with a BNC plug then plugs straight into the cup, with no separate adapter",
+      "kit": "included",
+      "buy": [
+        {"shop": "Amazon UK", "url": "https://www.amazon.co.uk/dp/B0B5X99DQN", "price": 7.98, "pack": 2, "checked": "2026-12-15", "note": "urcianow, 2 x 15 cm RG316, SMA male to BNC female bulkhead; dispatched by Amazon, 3.8 from 13 ratings. The listing doesn't give the thread or nut size: check the thread is 12.4 mm with an 11.7 mm flat before you fit it"}
+      ]
+    },
     "probe-ph": {
       "name": "pH probe",
       "spec": "Lab grade, BNC plug",
@@ -417,7 +425,7 @@
       "summary": "A pH probe and its circuit",
       "role": "pick",
       "needs": ["sensor-board"],
-      "parts": [{"part": "ezo-ph", "qty": 1}, {"part": "probe-ph", "qty": 1}],
+      "parts": [{"part": "ezo-ph", "qty": 1}, {"part": "sma-bnc-lead", "qty": 1}, {"part": "probe-ph", "qty": 1}],
       "prints": []
     },
     "orp": {
@@ -425,7 +433,7 @@
       "summary": "An ORP probe and its circuit",
       "role": "pick",
       "needs": ["sensor-board"],
-      "parts": [{"part": "ezo-orp", "qty": 1}, {"part": "probe-orp", "qty": 1}],
+      "parts": [{"part": "ezo-orp", "qty": 1}, {"part": "sma-bnc-lead", "qty": 1}, {"part": "probe-orp", "qty": 1}],
       "prints": []
     },
     "salinity": {
@@ -433,7 +441,7 @@
       "summary": "A conductivity probe and its circuit, read as salinity",
       "role": "pick",
       "needs": ["sensor-board"],
-      "parts": [{"part": "ezo-ec", "qty": 1}, {"part": "probe-ec", "qty": 1}],
+      "parts": [{"part": "ezo-ec", "qty": 1}, {"part": "sma-bnc-lead", "qty": 1}, {"part": "probe-ec", "qty": 1}],
       "prints": []
     },
     "co2": {
