@@ -25,11 +25,9 @@
 
 ## Prices
 
-Each price has the shop, the pack size and the date it was read. Prices are read signed out, so they don't show Prime prices or delivery dates. A part with `to_price: true` has no checked price yet. Prices are in pounds unless the entry gives a `currency` (some parts only sell from US shops, with UK import VAT and postage on top). When a part has more than one listing, the first is the pick.
+Each price has the shop, the pack size and the date it was read. Prices are read signed out, so they don't show Prime prices or delivery dates. A part with `to_price: true` has no checked price yet. Prices are in pounds unless the entry gives a `currency` (some parts only sell from US or EU shops, with UK import VAT and postage on top). When a part has more than one listing, the first is the pick.
 
 `cheapest_mix: true` on a part says its listings are the same part in different pack sizes, so the planner buys the cheapest mix that covers the count (one ESP32 board on its own, two as a 2-pack, three as both). The listings must share a currency. Without it, the planner buys only the first listing.
-
-A `status: stand-in` part is priced from an off-the-shelf part until OpenReef's own one exists; its listing note says which.
 
 UK only for now.
 

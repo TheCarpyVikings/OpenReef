@@ -82,12 +82,17 @@ test('reference build: part lines', () => {
   assert.equal(line(plan, 'probe-ph').pick.shop, 'Amazon UK');
 });
 
-test('reference build: totals by currency, the sensor board priced as a stand-in', () => {
+test('reference build: totals by currency, the sensor board priced as a Whitebox T1', () => {
   const plan = buildPlan(cat, REFERENCE);
-  assert.deepEqual(plan.totals, { GBP: 390.47, USD: 78.98 });
+  assert.deepEqual(plan.totals, { GBP: 390.47, USD: 45.99, EUR: 39.95 });
   assert.deepEqual(plan.unpriced, []);
-  assert.deepEqual(line(plan, 'sensor-board').cost, { amount: 32.99, currency: 'USD' });
-  assert.match(line(plan, 'sensor-board').pick.note, /Stand-in until OpenReef's own board exists/);
+  assert.deepEqual(line(plan, 'sensor-board').cost, { amount: 39.95, currency: 'EUR' });
+  assert.match(line(plan, 'sensor-board').pick.note, /TEN-T1/);
+  assert.match(line(plan, 'sensor-board').pick.note, /old stock/);
+  assert.match(line(plan, 'sensor-board').pick.note, /Assumed/);
+  // The fallback: an Atlas isolated carrier per probe.
+  assert.deepEqual(line(plan, 'sensor-board').alternatives.map((e) => [e.price, e.currency]), [[32.99, 'USD']]);
+  assert.match(line(plan, 'sensor-board').alternatives[0].note, /per probe/);
   assert.deepEqual(line(plan, 'ezo-ph').cost, { amount: 45.99, currency: 'USD' });
 });
 
@@ -148,19 +153,21 @@ test('temperature only: a sensor node, no HIVE MIND, no sensor board', () => {
   assert.equal(c['sensor-board'], undefined);
 });
 
-test('pH and ORP: one sensor-board module, an isolated carrier per probe', () => {
-  const plan = buildPlan(cat, answers({ readings: ['ph', 'orp'] }));
+test('pH, ORP and salinity: one sensor board, not three', () => {
+  const plan = buildPlan(cat, answers({ readings: ['ph', 'orp', 'salinity'] }));
   assert.equal(counts(plan)['sensor-board'], 1);
-  assert.equal(line(plan, 'sensor-board').units, 2);
-  assert.deepEqual(line(plan, 'sensor-board').usedBy, ['ph', 'orp']);
-  assert.equal(plan.totals.USD, Math.round((45.99 * 2 + 91.99 + 32.99 * 2) * 100) / 100);
+  assert.equal(line(plan, 'sensor-board').units, 1);
+  assert.equal(line(plan, 'sensor-board').packs, 1);
+  assert.equal(plan.totals.EUR, 39.95);
+  assert.equal(plan.totals.USD, Math.round((45.99 * 2 + 67.99 + 91.99 + 151.99) * 100) / 100);
 });
 
 test('"I already have this" lowers the totals by that line', () => {
   const before = buildPlan(cat, REFERENCE);
   const after = buildPlan(cat, REFERENCE, ['scd30', 'ezo-ph']);
   assert.equal(after.totals.GBP, 330.47);
-  assert.equal(after.totals.USD, 32.99);
+  assert.equal(after.totals.USD ?? 0, 0);
+  assert.equal(after.totals.EUR, 39.95);
   assert.equal(line(after, 'scd30').cost.amount, 60, 'the line still shows its price');
   assert.equal(before.totals.GBP, 390.47);
 });
@@ -190,7 +197,7 @@ test('hub cup: not picked, the reference build is unchanged', () => {
   const plan = buildPlan(cat, REFERENCE);
   assert.equal(counts(plan)['hub-cup'], undefined);
   assert.equal(plan.prints.some((p) => p.id.startsWith('hub-')), false);
-  assert.deepEqual(plan.totals, { GBP: 390.47, USD: 78.98 });
+  assert.deepEqual(plan.totals, { GBP: 390.47, USD: 45.99, EUR: 39.95 });
   assert.equal(plan.filament[0].grams, 1119);
 });
 
@@ -316,13 +323,13 @@ test('example builds: costs worked out by the planner', () => {
   const got = Object.fromEntries(
     Object.entries(EXAMPLE_BUILDS).map(([id, b]) => {
       const c = buildCosts(cat, b.answers);
-      return [id, [c.gbp, c.usd, c.filament, c.unpriced]];
+      return [id, [c.gbp, c.usd, c.eur, c.filament, c.unpriced]];
     }),
   );
   assert.deepEqual(got, {
-    doser: [161.26, 0, 12.99, []],
-    monitor: [330.47, 78.98, 25.98, []],
-    everything: [390.47, 502.92, 25.98, []],
+    doser: [161.26, 0, 0, 12.99, []],
+    monitor: [330.47, 45.99, 39.95, 25.98, []],
+    everything: [390.47, 403.95, 39.95, 25.98, []],
   });
   // A catalogue compared with itself has no changed lines.
   const plan = buildPlan(cat, EXAMPLE_BUILDS.everything.answers);

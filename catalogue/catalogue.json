@@ -147,11 +147,11 @@
     },
     "sensor-board": {
       "name": "Isolated sensor board",
-      "spec": "One isolated circuit per probe, I2C to the sensor node. OpenReef's own board is planned; until it exists, each probe's EZO circuit sits on its own Atlas isolated carrier",
+      "spec": "Whitebox T1: 4 isolated EZO ports and 1 non-isolated, I2C only. One board takes up to four probes, and the sensors cup is drawn around it",
       "kit": "included",
-      "status": "stand-in",
       "buy": [
-        {"shop": "Atlas Scientific", "url": "https://atlas-scientific.com/carrier-boards/electrically-isolated-ezo-carrier-board-gen-2/", "price": 32.99, "pack": 1, "checked": "2026-12-15", "currency": "USD", "note": "Stand-in until OpenReef's own board exists: Atlas Electrically Isolated EZO Carrier Board (ISCCB-2), one per probe. Its probe socket is SMA. Ships from the US; UK import VAT and postage on top"}
+        {"shop": "Sensors & Probes (NL)", "url": "https://sensorsandprobes.com/products/whitebox-t1-for-arduino", "price": 39.95, "pack": 1, "checked": "2026-12-15", "currency": "EUR", "note": "Whitebox T1 for Arduino (TEN-T1), old stock: 71 left on 15 Dec. An Atlas distributor in the Netherlands. Assumed: the price is before UK import VAT, and shipping is on top (the shop calculates it at checkout)"},
+        {"shop": "Atlas Scientific", "url": "https://atlas-scientific.com/carrier-boards/electrically-isolated-ezo-carrier-board-gen-2/", "price": 32.99, "pack": 1, "checked": "2026-12-15", "currency": "USD", "note": "Fallback if the T1 sells out: one Atlas Electrically Isolated EZO Carrier Board (ISCCB-2) per probe, not one per build. Its probe socket is SMA. Ships from the US; UK import VAT and postage on top"}
       ]
     },
     "ezo-ph": {
@@ -406,10 +406,10 @@
     },
     "sensor-board": {
       "name": "Sensor board",
-      "summary": "One isolated circuit per probe. Until OpenReef's own board exists, each probe brings an Atlas isolated carrier",
+      "summary": "One board isolates every probe's circuit; comes with the first probe",
       "role": "pulled-in",
       "needs": ["sensor-node"],
-      "parts": [],
+      "parts": [{"part": "sensor-board", "qty": 1}],
       "prints": []
     },
     "ph": {
@@ -417,7 +417,7 @@
       "summary": "A pH probe and its circuit",
       "role": "pick",
       "needs": ["sensor-board"],
-      "parts": [{"part": "ezo-ph", "qty": 1}, {"part": "sensor-board", "qty": 1}, {"part": "probe-ph", "qty": 1}],
+      "parts": [{"part": "ezo-ph", "qty": 1}, {"part": "probe-ph", "qty": 1}],
       "prints": []
     },
     "orp": {
@@ -425,7 +425,7 @@
       "summary": "An ORP probe and its circuit",
       "role": "pick",
       "needs": ["sensor-board"],
-      "parts": [{"part": "ezo-orp", "qty": 1}, {"part": "sensor-board", "qty": 1}, {"part": "probe-orp", "qty": 1}],
+      "parts": [{"part": "ezo-orp", "qty": 1}, {"part": "probe-orp", "qty": 1}],
       "prints": []
     },
     "salinity": {
@@ -433,7 +433,7 @@
       "summary": "A conductivity probe and its circuit, read as salinity",
       "role": "pick",
       "needs": ["sensor-board"],
-      "parts": [{"part": "ezo-ec", "qty": 1}, {"part": "sensor-board", "qty": 1}, {"part": "probe-ec", "qty": 1}],
+      "parts": [{"part": "ezo-ec", "qty": 1}, {"part": "probe-ec", "qty": 1}],
       "prints": []
     },
     "co2": {

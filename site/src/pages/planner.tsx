@@ -88,6 +88,7 @@ function niceDate(iso: string): string {
 function money(m: Money): string {
   if (m.currency === "GBP") return `£${m.amount.toFixed(2)}`;
   if (m.currency === "USD") return `US$${m.amount.toFixed(2)}`;
+  if (m.currency === "EUR") return `€${m.amount.toFixed(2)}`;
   return `${m.amount.toFixed(2)} ${m.currency}`;
 }
 
@@ -277,6 +278,13 @@ function Totals({ plan, owned }: { plan: Plan; owned: Record<string, boolean> })
           <small>plus UK import VAT and postage</small>
         </div>
       )}
+      {plan.buy.some((b) => b.cost?.currency === "EUR") && (
+        <div className="pl-total">
+          <span>Parts from the EU</span>
+          <strong>{money({ amount: plan.totals.EUR ?? 0, currency: "EUR" })}</strong>
+          <small>plus UK import VAT and postage</small>
+        </div>
+      )}
       <ul className="pl-total-notes">
         {plan.unpriced.length > 0 && (
           <li>
@@ -312,7 +320,7 @@ function Listing({ e, cost }: { e: BuyEntry; cost: Money | null }) {
     <div className="pl-listing">
       <div className="pl-price">
         {cost ? <strong>{money(cost)}</strong> : <strong>{money({ amount: e.price, currency: e.currency ?? cat.currency })}</strong>}
-        {(e.currency ?? cat.currency) === "USD" && <span className="pl-vat"> plus UK import VAT and postage</span>}
+        {(e.currency ?? cat.currency) !== "GBP" && <span className="pl-vat"> plus UK import VAT and postage</span>}
         <a href={e.url} target="_blank" rel="noopener noreferrer">
           {e.shop} ↗
         </a>

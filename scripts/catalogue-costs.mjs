@@ -13,8 +13,13 @@ import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { buildPlan, EMPTY_ANSWERS } from '../site/src/planner/plan.ts';
 
-/** US dollars in pounds: the Wise mid-market rate read on 15 Dec 2026. Used only for the rough "about" column. */
+/**
+ * Pounds per dollar and per euro, used only for the rough "about" column: the Wise
+ * mid-market rate and the ECB reference rate, both read on 15 Dec 2026.
+ */
 export const USD_GBP = 0.7787;
+export const EUR_GBP = 0.83685;
+const toGbp = (m) => (m.currency === 'USD' ? m.amount * USD_GBP : m.currency === 'EUR' ? m.amount * EUR_GBP : m.amount);
 
 export const EXAMPLE_BUILDS = {
   doser: {
@@ -46,14 +51,16 @@ export function buildCosts(cat, answers) {
   const plan = buildPlan(cat, answers);
   const gbp = plan.totals.GBP ?? 0;
   const usd = plan.totals.USD ?? 0;
+  const eur = plan.totals.EUR ?? 0;
   const filament = round2(plan.filament.reduce((s, f) => s + (f.cost?.amount ?? 0), 0));
   return {
     plan,
     gbp,
     usd,
+    eur,
     filament,
     filamentGrams: plan.filament.reduce((s, f) => s + f.grams, 0),
-    about: round2(gbp + filament + usd * USD_GBP),
+    about: round2(gbp + filament + usd * USD_GBP + eur * EUR_GBP),
     unpriced: plan.unpriced,
   };
 }
@@ -64,7 +71,7 @@ export function newlyPriced(before, after) {
   return round2(
     after.plan.buy
       .filter((b) => unpriced.has(b.id) && b.cost)
-      .reduce((s, b) => s + (b.cost.currency === 'USD' ? b.cost.amount * USD_GBP : b.cost.amount), 0),
+      .reduce((s, b) => s + toGbp(b.cost), 0),
   );
 }
 
@@ -91,7 +98,9 @@ export function lineChanges(before, after) {
 
 function money(m) {
   if (!m) return '–';
-  return m.currency === 'USD' ? `US$${m.amount.toFixed(2)}` : `£${m.amount.toFixed(2)}`;
+  if (m.currency === 'USD') return `US$${m.amount.toFixed(2)}`;
+  if (m.currency === 'EUR') return `€${m.amount.toFixed(2)}`;
+  return `£${m.amount.toFixed(2)}`;
 }
 
 function catalogueAt(ref) {
@@ -100,19 +109,19 @@ function catalogueAt(ref) {
 
 function report(before, after) {
   const out = [];
-  out.push('| Build | Before: parts £ | US$ | filament £ | ≈ total £ | After: parts £ | US$ | filament £ | ≈ total £ | Change ≈ £ | Like for like ≈ £ |');
-  out.push('|---|---|---|---|---|---|---|---|---|---|---|');
+  out.push('| Build | Before: parts £ | US$ | filament £ | ≈ total £ | After: parts £ | US$ | € | filament £ | ≈ total £ | Change ≈ £ | Like for like ≈ £ |');
+  out.push('|---|---|---|---|---|---|---|---|---|---|---|---|');
   for (const b of Object.values(EXAMPLE_BUILDS)) {
     const x = buildCosts(before, b.answers);
     const y = buildCosts(after, b.answers);
     out.push(
       `| ${b.name} | ${x.gbp.toFixed(2)} | ${x.usd.toFixed(2)} | ${x.filament.toFixed(2)} | **${x.about.toFixed(2)}** | ` +
-        `${y.gbp.toFixed(2)} | ${y.usd.toFixed(2)} | ${y.filament.toFixed(2)} | **${y.about.toFixed(2)}** | ${(y.about - x.about).toFixed(2)} | ` +
+        `${y.gbp.toFixed(2)} | ${y.usd.toFixed(2)} | ${y.eur.toFixed(2)} | ${y.filament.toFixed(2)} | **${y.about.toFixed(2)}** | ${(y.about - x.about).toFixed(2)} | ` +
         `**${(y.about - x.about - newlyPriced(x, y)).toFixed(2)}** |`,
     );
   }
   out.push('');
-  out.push(`≈ total: pounds + filament (whole reels) + dollars at ${USD_GBP} £/US$, before UK import VAT and postage on the US parts. Like for like leaves out parts that had no price before.`);
+  out.push(`≈ total: pounds + filament (whole reels) + dollars at ${USD_GBP} £/US$ + euros at ${EUR_GBP} £/€, before UK import VAT and postage on the US and EU parts. For the EU shop both are assumed on top: it doesn't say whether its prices include VAT for UK buyers, and it works out shipping at checkout. Like for like leaves out parts that had no price before.`);
   for (const b of Object.values(EXAMPLE_BUILDS)) {
     const x = buildCosts(before, b.answers);
     const y = buildCosts(after, b.answers);
