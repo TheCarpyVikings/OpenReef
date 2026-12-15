@@ -6,7 +6,7 @@
  * erasable TypeScript: no enums, no namespaces, no parameter properties.
  */
 
-import type { BuyEntry, Catalogue, Part } from "./catalogue.ts";
+import type { BuyEntry, Catalogue, Part, PartLine } from "./catalogue.ts";
 
 export const READINGS = ["temperature", "ph", "orp", "salinity"] as const;
 export type Reading = (typeof READINGS)[number];
@@ -125,6 +125,12 @@ export interface Money {
   currency: string;
 }
 
+/** One listing bought, and how many packs of it. */
+export interface Purchase {
+  entry: BuyEntry;
+  packs: number;
+}
+
 export interface BuyLine {
   id: string;
   name: string;
@@ -138,12 +144,21 @@ export interface BuyLine {
   sizes: Record<string, number> | null;
   /** True when one pack covers the whole build. */
   shared: boolean;
+  /** Packs to buy, over every listing bought. */
   packs: number;
+  /** The first listing bought. */
   pick: BuyEntry | null;
-  /** packs × price in the pick's currency; null when not priced yet. */
+  /**
+   * What to buy. One listing, except for a part marked cheapest_mix, which can
+   * mix pack sizes, e.g. a 2-pack and a single for three boards.
+   */
+  purchases: Purchase[];
+  /** The cost of the purchases, in the pick's currency; null when not priced yet. */
   cost: Money | null;
-  /** Other listings in the catalogue, for reference. */
+  /** Listings not bought, for reference. */
   alternatives: BuyEntry[];
+  /** What the modules use the part for, from the catalogue's line notes. */
+  notes: string[];
 }
 
 export interface PrintLineOut {
@@ -158,6 +173,10 @@ export interface PrintLineOut {
   count: number | null;
   /** count × grams_estimate; null for layout-counted prints. */
   grams: number | null;
+  /** The catalogue's grams_estimate for one piece. */
+  gramsEach: number;
+  /** What gramsEach weighs when it isn't the whole print, e.g. "100 x 75 mm test tile". */
+  gramsPer: string | null;
 }
 
 export interface Filament {
@@ -261,18 +280,25 @@ export function buildPlan(cat: Catalogue, answers: Answers, owned: Iterable<stri
     };
   });
 
-  // Part lines.
+  // Part lines. A line with `with` or `without` counts only when the build has
+  // (or hasn't) one of those modules, e.g. chargers only without battery backup.
   interface Acc {
     units: number;
     shared: boolean;
     sizes: Record<string, number> | null;
     usedBy: string[];
+    notes: string[];
   }
+  const inBuild = (ids: string[] | undefined) => (ids ?? []).some((m) => counts.has(m));
+  const applies = (line: PartLine) =>
+    (line.with === undefined || inBuild(line.with)) && (line.without === undefined || !inBuild(line.without));
   const acc = new Map<string, Acc>();
   for (const { id, count } of modules) {
     for (const line of cat.modules[id].parts) {
-      const a2 = acc.get(line.part) ?? { units: 0, shared: false, sizes: null, usedBy: [] };
+      if (!applies(line)) continue;
+      const a2 = acc.get(line.part) ?? { units: 0, shared: false, sizes: null, usedBy: [], notes: [] };
       if (!a2.usedBy.includes(id)) a2.usedBy.push(id);
+      if (line.note) a2.notes.push(`${cat.modules[id].name}: ${line.note}`);
       if (line.qty !== undefined) a2.units += line.qty * count;
       if (line.shared) a2.shared = true;
       if (line.uses) {
@@ -291,11 +317,13 @@ export function buildPlan(cat: Catalogue, answers: Answers, owned: Iterable<stri
   for (const [id, x] of acc) {
     const part: Part | undefined = cat.parts[id];
     if (!part) throw new Error(`catalogue has no part "${id}"`);
-    const pick = part.buy[0] ?? null;
-    const packs = packsFor(part, pick, x);
+    const purchases = purchasesFor(part, x);
+    const pick = purchases[0]?.entry ?? null;
+    const packs = purchases.reduce((n, p) => n + p.packs, 0);
     let cost: Money | null = null;
     if (pick && !part.to_price) {
-      cost = { amount: round2(pick.price * packs), currency: pick.currency ?? cat.currency };
+      const amount = purchases.reduce((sum, p) => sum + p.entry.price * p.packs, 0);
+      cost = { amount: round2(amount), currency: pick.currency ?? cat.currency };
     } else {
       unpriced.push(id);
     }
@@ -313,8 +341,10 @@ export function buildPlan(cat: Catalogue, answers: Answers, owned: Iterable<stri
       shared: x.shared && !x.units && !x.sizes,
       packs,
       pick,
+      purchases,
       cost,
-      alternatives: part.buy.slice(1),
+      alternatives: part.buy.filter((e) => !purchases.some((p) => p.entry === e)),
+      notes: x.notes,
     });
   }
 
@@ -342,6 +372,8 @@ export function buildPlan(cat: Catalogue, answers: Answers, owned: Iterable<stri
       usedBy: p.usedBy,
       count: p.count,
       grams: p.count === null ? null : p.count * pr.grams_estimate,
+      gramsEach: pr.grams_estimate,
+      gramsPer: pr.grams_per ?? null,
     };
   });
 
@@ -371,8 +403,43 @@ export function buildPlan(cat: Catalogue, answers: Answers, owned: Iterable<stri
   return { answers: a, modules, buy, prints, filament, totals, unpriced };
 }
 
+type Need = { units: number; shared: boolean; sizes: Record<string, number> | null };
+
+/**
+ * What to buy for a part. Normally whole packs of the first listing. A part
+ * marked cheapest_mix lists one part in different pack sizes, so for a counted
+ * need the planner buys the cheapest mix of them that covers it.
+ */
+function purchasesFor(part: Part, x: Need): Purchase[] {
+  const first = part.buy[0];
+  if (!first) return [];
+  if (part.cheapest_mix && part.buy.length > 1 && !x.sizes) {
+    const mix = cheapestMix(part.buy, Math.max(x.units, x.shared ? 1 : 0));
+    if (mix.length) return mix;
+  }
+  return [{ entry: first, packs: packsFor(part, first, x) }];
+}
+
+/** The cheapest packs that cover `units`; ties go to the listing given first. */
+function cheapestMix(listings: BuyEntry[], units: number): Purchase[] {
+  if (units < 1) return [];
+  // best[n]: cheapest cost for at least n units, and the listing bought last.
+  const best: { cost: number; last: number }[] = [{ cost: 0, last: -1 }];
+  for (let n = 1; n <= units; n++) {
+    let b = { cost: Infinity, last: -1 };
+    listings.forEach((e, i) => {
+      const c = best[Math.max(0, n - e.pack)].cost + e.price;
+      if (c < b.cost - 1e-9) b = { cost: c, last: i };
+    });
+    best.push(b);
+  }
+  const packs = listings.map(() => 0);
+  for (let n = units; n > 0; n = Math.max(0, n - listings[best[n].last].pack)) packs[best[n].last]++;
+  return listings.map((entry, i) => ({ entry, packs: packs[i] })).filter((p) => p.packs > 0);
+}
+
 /** Whole packs: enough units, or for a mixed pack the size that runs out first. */
-function packsFor(part: Part, pick: BuyEntry | null, x: { units: number; shared: boolean; sizes: Record<string, number> | null }): number {
+function packsFor(part: Part, pick: BuyEntry | null, x: Need): number {
   const perPack = pick?.pack ?? 1;
   let packs = x.units ? Math.ceil(x.units / perPack) : 0;
   if (x.sizes) {

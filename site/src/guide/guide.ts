@@ -107,6 +107,9 @@ export function unitWord(cat: Catalogue, moduleId: string): string {
  */
 export function guideFor(cat: Catalogue, plan: Plan, files: GuideFile[]): GuideChapter[] {
   const counts = moduleCounts(plan);
+  // A part the plan doesn't buy, such as a USB-C charger in a build with
+  // battery backup, isn't needed, so the chapter doesn't list it.
+  const bought = new Set(plan.buy.map((b) => b.id));
   const all = files.flatMap((f) => f.chapters);
   const out: GuideChapter[] = [];
   for (const ch of all) {
@@ -128,7 +131,7 @@ export function guideFor(cat: Catalogue, plan: Plan, files: GuideFile[]): GuideC
       units,
       // One unit needs no number: a single HIVE MIND ticks "Done", like any other chapter.
       unitLabels: units > 1 ? Array.from({ length: units }, (_, i) => `${word} ${i + 1}`) : ["Done"],
-      needs: ch.you_need.map((n) => needLine(cat, n, units)),
+      needs: ch.you_need.filter((n) => !n.part || bought.has(n.part)).map((n) => needLine(cat, n, units)),
       steps,
     });
   }

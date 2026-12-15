@@ -276,6 +276,18 @@ test('fixture pack: "you need" uses catalogue names, multiplied by the units', (
   assert.deepEqual(hub.needs.map((n) => n.name), ['Hub cup (three hexes)', 'Hub insert for an ODROID-M1S']);
 });
 
+test('hardware pack: "you need" leaves out parts the plan does not buy', () => {
+  // With battery backup the 5 V route powers the ESP32s, so the plan buys no charger.
+  const withBattery = guide(REFERENCE_ANSWERS, [hardware]);
+  for (const id of ['hive-mind', 'sensors']) {
+    const ids = withBattery.find((c) => c.id === id).needs.map((n) => n.id);
+    assert(!ids.includes('usb-c-charger'), id);
+    assert(ids.includes('esp32-s3-zero'), id);
+  }
+  const noBattery = guide({ ...REFERENCE_ANSWERS, battery: false }, [hardware]);
+  assert(noBattery.find((c) => c.id === 'hive-mind').needs.some((n) => n.id === 'usb-c-charger'));
+});
+
 test('fixture pack: a step shows only for its own modules', () => {
   const ref = stepIds(guide(REFERENCE_ANSWERS, [fixture]));
   assert(ref.includes('fx-hm-02'), 'battery lead step with a battery');

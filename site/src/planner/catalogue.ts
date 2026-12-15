@@ -21,6 +21,8 @@ export interface Part {
   contains?: Record<string, number>;
   to_price?: boolean;
   status?: string;
+  /** The listings are the same part in different packs: buy the cheapest mix. */
+  cheapest_mix?: boolean;
 }
 
 export interface Material {
@@ -35,6 +37,8 @@ export interface Print {
   material: string;
   colour: string;
   grams_estimate: number;
+  /** What grams_estimate weighs when it isn't the whole print, e.g. one test tile. */
+  grams_per?: string;
   status: string;
   inlay?: string;
   note?: string;
@@ -45,6 +49,12 @@ export interface PartLine {
   qty?: number;
   shared?: boolean;
   uses?: Record<string, number>;
+  /** Counts only when the build has at least one of these modules. */
+  with?: string[];
+  /** Counts only when the build has none of these modules. */
+  without?: string[];
+  /** What this module uses the part for, shown on the buy line. */
+  note?: string;
 }
 
 export interface PrintLine {
