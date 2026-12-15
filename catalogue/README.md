@@ -27,6 +27,11 @@
 
 Each price has the shop, the pack size and the date it was read. Prices are read signed out, so they don't show Prime prices or delivery dates. A part with `to_price: true` has no checked price yet. Prices are in pounds unless the entry gives a `currency` (some parts only sell from US or EU shops, with UK import VAT and postage on top). When a part has more than one listing, the first is the pick.
 
+The planner's totals leave postage out. Two shops' postage is worth knowing:
+
+- **Sensors & Probes (Netherlands):** about €36 per order to the UK. This is known from a real order delivered in January 2026, so put every part from this shop in one order. Its invoice showed no VAT, so UK import VAT is assumed to be due on delivery or to the carrier.
+- **Atlas Scientific (US):** doesn't publish its postage. UK import VAT is due on delivery.
+
 `cheapest_mix: true` on a part says its listings are the same part in different pack sizes, so the planner buys the cheapest mix that covers the count (one ESP32 board on its own, two as a 2-pack, three as both). The listings must share a currency. Without it, the planner buys only the first listing.
 
 UK only for now.

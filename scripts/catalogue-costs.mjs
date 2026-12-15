@@ -121,7 +121,7 @@ function report(before, after) {
     );
   }
   out.push('');
-  out.push(`≈ total: pounds + filament (whole reels) + dollars at ${USD_GBP} £/US$ + euros at ${EUR_GBP} £/€, before UK import VAT and postage on the US and EU parts. For the EU shop both are assumed on top: it doesn't say whether its prices include VAT for UK buyers, and it works out shipping at checkout. Like for like leaves out parts that had no price before.`);
+  out.push(`≈ total: pounds + filament (whole reels) + dollars at ${USD_GBP} £/US$ + euros at ${EUR_GBP} £/€, before UK import VAT and postage on the US and EU parts. The EU shop's shipping is about €36 per order to the UK (known from a real order); its UK import VAT is assumed due on delivery. Like for like leaves out parts that had no price before.`);
   for (const b of Object.values(EXAMPLE_BUILDS)) {
     const x = buildCosts(before, b.answers);
     const y = buildCosts(after, b.answers);
