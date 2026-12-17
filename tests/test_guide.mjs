@@ -135,7 +135,7 @@ test('hardware pack: the real guide.hardware.json passes the validator on its ow
   assert.equal(hardware.schema, 1);
   assert.deepEqual(validateGuide([hardware], cat, imageExists), []);
   assert.equal(hardware.chapters.length, 14);
-  assert.equal(hardware.chapters.flatMap((c) => c.steps).length, 85);
+  assert.equal(hardware.chapters.flatMap((c) => c.steps).length, 94);
 });
 
 test('hardware pack: every image it names is in site/public/guide/img/, and every file there is used', () => {

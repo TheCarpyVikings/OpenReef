@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1210" height="1060" viewBox="0 0 1210 1060">
+<title>OpenReef wiring: The battery&#x27;s 5 V leads at the UPS</title>
+<rect x="0" y="0" width="1210" height="1060" rx="0" fill="#ffffff" stroke="none" stroke-width="2"/>
+<rect x="0" y="0" width="1210" height="96" rx="0" fill="#0b1726" stroke="none" stroke-width="2"/>
+<text x="40" y="38" font-family="Oxanium, sans-serif" font-size="15" font-weight="600" fill="#35e0c2" text-anchor="start" letter-spacing="3">OPENREEF WIRING</text>
+<text x="40" y="78" font-family="Oxanium, sans-serif" font-size="32" font-weight="700" fill="#ffffff" text-anchor="start">The battery&#x27;s 5 V leads at the UPS</text>
+<text x="1170" y="78" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="17" font-weight="400" fill="#c9d6e6" text-anchor="end">which plug goes on which pin, and the polyfuse and diode</text>
+<text x="40" y="1038" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="14" font-weight="400" fill="#5b6678" text-anchor="start">Wire with the power off.  Lines that cross without a dot don&#x27;t connect.</text>
+<path d="M40.0,996.0 L74.0,996.0" fill="none" stroke="#e8590c" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="82" y="1001" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="14.5" font-weight="400" fill="#5b6678" text-anchor="start">5 V</text>
+<path d="M132.0,996.0 L166.0,996.0" fill="none" stroke="#1f2633" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="174.0" y="1001" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="14.5" font-weight="400" fill="#5b6678" text-anchor="start">ground</text>
+<path d="M248.0,996.0 L282.0,996.0" fill="none" stroke="#7a5af8" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="290.0" y="1001" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="14.5" font-weight="400" fill="#5b6678" text-anchor="start">I²C SCL</text>
+<path d="M372.0,996.0 L406.0,996.0" fill="none" stroke="#1c64f2" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="414.0" y="1001" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="14.5" font-weight="400" fill="#5b6678" text-anchor="start">I²C SDA</text>
+<rect x="105" y="290" width="330" height="160" rx="10" fill="#25344a" stroke="#0f1a29" stroke-width="2"/>
+<text x="470" y="326" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="15" font-weight="700" fill="#1d2433" text-anchor="start">UPS 3S header, 2 × 4, at the top of the board</text>
+<text x="470" y="350" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="13.5" font-weight="400" fill="#5b6678" text-anchor="start">odd pins along one row, even pins along the other</text>
+<text x="470" y="372" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="13.5" font-weight="400" fill="#5b6678" text-anchor="start">pin 1 is the one you marked</text>
+<text x="470" y="404" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="14" font-weight="600" fill="#c4320a" text-anchor="start">pins 5 and 6 are 3.3 V: leave them empty</text>
+<circle cx="150" cy="330" r="17" fill="#e2b33c" stroke="#6b5310" stroke-width="1.5"/>
+<text x="150" y="336" font-family="Oxanium, sans-serif" font-size="16" font-weight="700" fill="#17181c" text-anchor="middle">1</text>
+<circle cx="230" cy="330" r="17" fill="#e2b33c" stroke="#6b5310" stroke-width="1.5"/>
+<text x="230" y="336" font-family="Oxanium, sans-serif" font-size="16" font-weight="700" fill="#17181c" text-anchor="middle">3</text>
+<circle cx="310" cy="330" r="17" fill="#e2b33c" stroke="#6b5310" stroke-width="1.5"/>
+<text x="310" y="336" font-family="Oxanium, sans-serif" font-size="16" font-weight="700" fill="#17181c" text-anchor="middle">5</text>
+<circle cx="390" cy="330" r="17" fill="#e2b33c" stroke="#6b5310" stroke-width="1.5"/>
+<text x="390" y="336" font-family="Oxanium, sans-serif" font-size="16" font-weight="700" fill="#17181c" text-anchor="middle">7</text>
+<circle cx="150" cy="410" r="17" fill="#e2b33c" stroke="#6b5310" stroke-width="1.5"/>
+<text x="150" y="416" font-family="Oxanium, sans-serif" font-size="16" font-weight="700" fill="#17181c" text-anchor="middle">2</text>
+<circle cx="230" cy="410" r="17" fill="#e2b33c" stroke="#6b5310" stroke-width="1.5"/>
+<text x="230" y="416" font-family="Oxanium, sans-serif" font-size="16" font-weight="700" fill="#17181c" text-anchor="middle">4</text>
+<circle cx="310" cy="410" r="17" fill="#e2b33c" stroke="#6b5310" stroke-width="1.5"/>
+<text x="310" y="416" font-family="Oxanium, sans-serif" font-size="16" font-weight="700" fill="#17181c" text-anchor="middle">6</text>
+<circle cx="390" cy="410" r="17" fill="#e2b33c" stroke="#6b5310" stroke-width="1.5"/>
+<text x="390" y="416" font-family="Oxanium, sans-serif" font-size="16" font-weight="700" fill="#17181c" text-anchor="middle">8</text>
+<text x="310" y="376.0" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="20" font-weight="400" fill="#9fb1c7" text-anchor="middle">×</text>
+<text x="310" y="376.0" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="20" font-weight="400" fill="#9fb1c7" text-anchor="middle">×</text>
+<path d="M150.0,313.0 L150.0,150.0 L1160.0,150.0" fill="none" stroke="#ffffff" stroke-width="11" stroke-linejoin="round"/>
+<path d="M150.0,313.0 L150.0,150.0 L1160.0,150.0" fill="none" stroke="#e8590c" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="560" y="138" width="92" height="24" rx="12" fill="#fff4d6" stroke="#9a7212" stroke-width="1.5"/>
+<text x="606" y="155" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="700" fill="#1d2433" text-anchor="middle">PTC 0.75 A</text>
+<rect x="688.0" y="141" width="44" height="18" rx="4" fill="#2b2f36" stroke="none" stroke-width="2"/>
+<rect x="722.0" y="141" width="6" height="18" rx="0" fill="#d9dde3" stroke="none" stroke-width="2"/>
+<text x="710.0" y="180" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="13.5" font-weight="400" fill="#5b6678" text-anchor="middle"></text>
+<rect x="794" y="141.7" width="371" height="20.3" rx="9.799999999999999" fill="#ffffff" stroke="#e8590c" stroke-width="1.5"/>
+<text x="805" y="156" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="14" font-weight="600" fill="#e8590c" text-anchor="start">lead 1 to the HIVE MIND: the ESP32&#x27;s 5V pin</text>
+<path d="M230.0,313.0 L230.0,190.0 L1160.0,190.0" fill="none" stroke="#ffffff" stroke-width="11" stroke-linejoin="round"/>
+<path d="M230.0,313.0 L230.0,190.0 L1160.0,190.0" fill="none" stroke="#1f2633" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="806" y="181.7" width="359" height="20.3" rx="9.799999999999999" fill="#ffffff" stroke="#1f2633" stroke-width="1.5"/>
+<text x="817" y="196" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="14" font-weight="600" fill="#1f2633" text-anchor="start">lead 1 to the HIVE MIND: the ground Wago</text>
+<path d="M390.0,313.0 L390.0,230.0 L1160.0,230.0" fill="none" stroke="#ffffff" stroke-width="11" stroke-linejoin="round"/>
+<path d="M390.0,313.0 L390.0,230.0 L1160.0,230.0" fill="none" stroke="#7a5af8" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="847" y="221.7" width="318" height="20.3" rx="9.799999999999999" fill="#ffffff" stroke="#7a5af8" stroke-width="1.5"/>
+<text x="858" y="236" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="14" font-weight="600" fill="#7a5af8" text-anchor="start">lead 1 to the HIVE MIND: GPIO8 (SCL)</text>
+<path d="M150.0,427.0 L150.0,640.0 L1160.0,640.0" fill="none" stroke="#ffffff" stroke-width="11" stroke-linejoin="round"/>
+<path d="M150.0,427.0 L150.0,640.0 L1160.0,640.0" fill="none" stroke="#e8590c" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="560" y="628" width="92" height="24" rx="12" fill="#fff4d6" stroke="#9a7212" stroke-width="1.5"/>
+<text x="606" y="645" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="700" fill="#1d2433" text-anchor="middle">PTC 0.75 A</text>
+<rect x="688.0" y="631" width="44" height="18" rx="4" fill="#2b2f36" stroke="none" stroke-width="2"/>
+<rect x="722.0" y="631" width="6" height="18" rx="0" fill="#d9dde3" stroke="none" stroke-width="2"/>
+<text x="710.0" y="670" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="13.5" font-weight="400" fill="#5b6678" text-anchor="middle"></text>
+<rect x="818" y="631.7" width="347" height="20.3" rx="9.799999999999999" fill="#ffffff" stroke="#e8590c" stroke-width="1.5"/>
+<text x="829" y="646" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="14" font-weight="600" fill="#e8590c" text-anchor="start">lead 2 to the sensors: the ESP32&#x27;s 5V pin</text>
+<path d="M230.0,427.0 L230.0,600.0 L1160.0,600.0" fill="none" stroke="#ffffff" stroke-width="11" stroke-linejoin="round"/>
+<path d="M230.0,427.0 L230.0,600.0 L1160.0,600.0" fill="none" stroke="#1f2633" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="833" y="591.7" width="332" height="20.3" rx="9.799999999999999" fill="#ffffff" stroke="#1f2633" stroke-width="1.5"/>
+<text x="844" y="606" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="14" font-weight="600" fill="#1f2633" text-anchor="start">lead 2 to the sensors: the ESP32&#x27;s GND</text>
+<path d="M390.0,427.0 L390.0,560.0 L1160.0,560.0" fill="none" stroke="#ffffff" stroke-width="11" stroke-linejoin="round"/>
+<path d="M390.0,427.0 L390.0,560.0 L1160.0,560.0" fill="none" stroke="#1c64f2" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="844" y="551.7" width="321" height="20.3" rx="9.799999999999999" fill="#ffffff" stroke="#1c64f2" stroke-width="1.5"/>
+<text x="855" y="566" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="14" font-weight="600" fill="#1c64f2" text-anchor="start">lead 1 to the HIVE MIND: GPIO7 (SDA)</text>
+<text x="655" y="118" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="13.5" font-weight="400" fill="#5b6678" text-anchor="middle">polyfuse, then diode with its stripe towards the ESP32</text>
+<text x="40" y="730" font-family="Oxanium, sans-serif" font-size="19" font-weight="700" fill="#1d2433" text-anchor="start">One 5 V core, close up (both leads the same)</text>
+<rect x="60" y="808" width="70" height="44" rx="4" fill="#17181c" stroke="none" stroke-width="2"/>
+<text x="95" y="898" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="14" font-weight="600" fill="#1d2433" text-anchor="middle">Dupont socket</text>
+<text x="95" y="916" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="13" font-weight="400" fill="#5b6678" text-anchor="middle">onto pin 1 or 2</text>
+<path d="M130.0,830.0 L250.0,830.0" fill="none" stroke="#ffffff" stroke-width="12" stroke-linejoin="round"/>
+<path d="M130.0,830.0 L250.0,830.0" fill="none" stroke="#e8590c" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="190" y="812" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="13" font-weight="400" fill="#5b6678" text-anchor="middle">short tail</text>
+<rect x="250" y="790" width="110" height="80" rx="30" fill="#f2c94c" stroke="#9a7212" stroke-width="2"/>
+<text x="305" y="836" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="15" font-weight="700" fill="#1d2433" text-anchor="middle">polyfuse</text>
+<text x="305" y="916" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="13" font-weight="400" fill="#5b6678" text-anchor="middle">0.75 A hold</text>
+<path d="M360.0,830.0 L420.0,830.0" fill="none" stroke="#ffffff" stroke-width="12" stroke-linejoin="round"/>
+<path d="M360.0,830.0 L420.0,830.0" fill="none" stroke="#e8590c" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="420" y="812" width="110" height="36" rx="6" fill="#2b2f36" stroke="none" stroke-width="2"/>
+<rect x="505" y="812" width="12" height="36" rx="0" fill="#d9dde3" stroke="none" stroke-width="2"/>
+<text x="475" y="898" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="14" font-weight="600" fill="#1d2433" text-anchor="middle">1N5819 diode</text>
+<text x="475" y="916" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="13" font-weight="600" fill="#c4320a" text-anchor="middle">stripe this end</text>
+<path d="M530.0,830.0 L900.0,830.0" fill="none" stroke="#ffffff" stroke-width="12" stroke-linejoin="round"/>
+<path d="M530.0,830.0 L900.0,830.0" fill="none" stroke="#e8590c" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="900.0,818.0 900.0,842.0 922.0,830.0" fill="#e8590c" stroke="none" stroke-width="2" stroke-linejoin="round"/>
+<text x="940" y="836" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="15" font-weight="600" fill="#1d2433" text-anchor="start">to the ESP32&#x27;s 5V pin</text>
+<text x="715" y="812" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="13" font-weight="400" fill="#5b6678" text-anchor="middle">the 5 V core, on to the ESP32</text>
+<rect x="240" y="778" width="300" height="98" rx="14" fill="none" stroke="#5b6678" stroke-width="1.5" stroke-dasharray="7 6"/>
+<text x="390" y="762" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="13" font-weight="400" fill="#5b6678" text-anchor="middle">one piece of heat-shrink over both, about 28 mm</text>
+<text x="40" y="965" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="14" font-weight="400" fill="#1d2433" text-anchor="start">Meter on diode test, red probe on the Dupont socket, black on the ESP32 end: about 0.2 V. Probes the other way round: no reading (OL).</text>
+</svg>

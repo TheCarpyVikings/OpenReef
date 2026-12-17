@@ -1,10 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1210" height="1060" viewBox="0 0 1210 1060">
-<title>OpenReef wiring: HIVE MIND</title>
+<title>OpenReef wiring: HIVE MIND with the battery backup</title>
 <rect x="0" y="0" width="1210" height="1060" rx="0" fill="#ffffff" stroke="none" stroke-width="2"/>
 <rect x="0" y="0" width="1210" height="96" rx="0" fill="#0b1726" stroke="none" stroke-width="2"/>
 <text x="40" y="38" font-family="Oxanium, sans-serif" font-size="15" font-weight="600" fill="#35e0c2" text-anchor="start" letter-spacing="3">OPENREEF WIRING</text>
-<text x="40" y="78" font-family="Oxanium, sans-serif" font-size="32" font-weight="700" fill="#ffffff" text-anchor="start">HIVE MIND</text>
-<text x="1170" y="78" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="17" font-weight="400" fill="#c9d6e6" text-anchor="end">the middle cup: power in, the ESP32, a lead to each pump, the battery&#x27;s I²C lead</text>
+<text x="40" y="78" font-family="Oxanium, sans-serif" font-size="32" font-weight="700" fill="#ffffff" text-anchor="start">HIVE MIND with the battery backup</text>
+<text x="1170" y="78" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="17" font-weight="400" fill="#c9d6e6" text-anchor="end">the battery&#x27;s two leads, power in and the pump leads</text>
 <text x="40" y="1038" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="14" font-weight="400" fill="#5b6678" text-anchor="start">Wire with the power off.  Lines that cross without a dot don&#x27;t connect.</text>
 <path d="M40.0,996.0 L74.0,996.0" fill="none" stroke="#d92d20" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
 <text x="82" y="1001" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="14.5" font-weight="400" fill="#5b6678" text-anchor="start">12 V</text>
@@ -58,10 +58,21 @@
 <text x="754.0" y="427.0" font-family="Oxanium, sans-serif" font-size="19" font-weight="700" fill="#ffffff" text-anchor="middle">ESP32-S3 Zero</text>
 <text x="754.0" y="447.0" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="400" fill="#b9cbe6" text-anchor="middle">top side up</text>
 <rect x="250" y="395" width="200" height="70" rx="10" fill="#eef1f5" stroke="#1d2433" stroke-width="2"/>
-<text x="350.0" y="427.0" font-family="Oxanium, sans-serif" font-size="17" font-weight="700" fill="#1d2433" text-anchor="middle">USB-C charger</text>
-<text x="350.0" y="448.0" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="13.5" font-weight="400" fill="#5b6678" text-anchor="middle">5 V</text>
-<path d="M450.0,430.0 L534.0,425.0" fill="none" stroke="#ffffff" stroke-width="13" stroke-linejoin="round"/>
-<path d="M450.0,430.0 L534.0,425.0" fill="none" stroke="#e8590c" stroke-width="6" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="350.0" y="427.0" font-family="Oxanium, sans-serif" font-size="17" font-weight="700" fill="#1d2433" text-anchor="middle">USB-C</text>
+<text x="350.0" y="448.0" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="13.5" font-weight="400" fill="#5b6678" text-anchor="middle">for flashing only</text>
+<path d="M450.0,430.0 L534.0,425.0" fill="none" stroke="#ffffff" stroke-width="11" stroke-linejoin="round"/>
+<path d="M450.0,430.0 L534.0,425.0" fill="none" stroke="#e8590c" stroke-width="4" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="9 7"/>
+<rect x="40" y="560" width="190" height="62" rx="10" fill="#ffffff" stroke="#e8590c" stroke-width="2"/>
+<text x="135.0" y="588.0" font-family="Oxanium, sans-serif" font-size="17" font-weight="700" fill="#1d2433" text-anchor="middle">UPS 3S · pin 1</text>
+<text x="135.0" y="609.0" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="13.5" font-weight="400" fill="#5b6678" text-anchor="middle">5 V, on the battery lead</text>
+<path d="M600.0,520.0 L600.0,591.0 L230.0,591.0" fill="none" stroke="#ffffff" stroke-width="11" stroke-linejoin="round"/>
+<path d="M600.0,520.0 L600.0,591.0 L230.0,591.0" fill="none" stroke="#e8590c" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="262" y="579" width="92" height="24" rx="12" fill="#fff4d6" stroke="#9a7212" stroke-width="1.5"/>
+<text x="308" y="596" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="700" fill="#1d2433" text-anchor="middle">PTC 0.75 A</text>
+<rect x="403.0" y="582" width="44" height="18" rx="4" fill="#2b2f36" stroke="none" stroke-width="2"/>
+<rect x="437.0" y="582" width="6" height="18" rx="0" fill="#d9dde3" stroke="none" stroke-width="2"/>
+<text x="425.0" y="621" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="13.5" font-weight="400" fill="#5b6678" text-anchor="middle">1N5819, stripe to the Zero</text>
+<text x="350" y="557" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="13" font-weight="400" fill="#5b6678" text-anchor="middle">both in the battery cup, heat-shrunk</text>
 <rect x="40" y="680" width="160" height="110" rx="10" fill="#eef1f5" stroke="#1d2433" stroke-width="2"/>
 <text x="120.0" y="732.0" font-family="Oxanium, sans-serif" font-size="17" font-weight="700" fill="#1d2433" text-anchor="middle">12 V in</text>
 <text x="120.0" y="753.0" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="13.5" font-weight="400" fill="#5b6678" text-anchor="middle">5.5 × 2.1 socket</text>
@@ -158,13 +169,13 @@
 <text x="1095" y="128" font-family="Oxanium, sans-serif" font-size="16" font-weight="700" fill="#ffffff" text-anchor="middle">UPS 3S</text>
 <text x="1095" y="145" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="12" font-weight="400" fill="#35e0c2" text-anchor="middle">battery cup, 2×4 header</text>
 <circle cx="1012" cy="158" r="5" fill="#e2b33c" stroke="#6b5310" stroke-width="1.2"/>
-<text x="1024" y="162.5" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="12" font-weight="400" fill="#8fa9cc" text-anchor="start">pin 1  5V</text>
+<text x="1024" y="162.5" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="12" font-weight="700" fill="#ffffff" text-anchor="start">pin 1  5V → Zero 5V</text>
 <circle cx="1012" cy="172" r="5" fill="#e2b33c" stroke="#6b5310" stroke-width="1.2"/>
-<text x="1024" y="176.5" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="12" font-weight="400" fill="#8fa9cc" text-anchor="start">pin 2  5V</text>
+<text x="1024" y="176.5" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="12" font-weight="700" fill="#ffffff" text-anchor="start">pin 2  5V → sensors</text>
 <circle cx="1012" cy="186" r="5" fill="#e2b33c" stroke="#6b5310" stroke-width="1.2"/>
 <text x="1024" y="190.5" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="12" font-weight="700" fill="#ffffff" text-anchor="start">pin 3  GND</text>
 <circle cx="1012" cy="200" r="5" fill="#e2b33c" stroke="#6b5310" stroke-width="1.2"/>
-<text x="1024" y="204.5" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="12" font-weight="400" fill="#8fa9cc" text-anchor="start">pin 4  GND</text>
+<text x="1024" y="204.5" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="12" font-weight="700" fill="#ffffff" text-anchor="start">pin 4  GND → sensors</text>
 <circle cx="1012" cy="214" r="5" fill="#e2b33c" stroke="#6b5310" stroke-width="1.2"/>
 <text x="1024" y="218.5" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="12" font-weight="400" fill="#8fa9cc" text-anchor="start">pin 5  3V3</text>
 <circle cx="1012" cy="228" r="5" fill="#e2b33c" stroke="#6b5310" stroke-width="1.2"/>
@@ -186,6 +197,7 @@
 <circle cx="648" cy="840" r="6.5" fill="#1f2633" stroke="#ffffff" stroke-width="2"/>
 <rect x="684" y="806.65" width="149" height="18.849999999999998" rx="9.1" fill="#ffffff" stroke="#1f2633" stroke-width="1.5"/>
 <text x="695" y="820" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="13" font-weight="600" fill="#1f2633" text-anchor="start">battery lead GND</text>
-<text x="1095" y="290" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="400" fill="#5b6678" text-anchor="middle">4-core lead, ~330 mm, via Pump 3</text>
-<text x="1095" y="306" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="600" fill="#c4320a" text-anchor="middle">leave pins 1, 2, 5, 6 empty</text>
+<text x="1095" y="290" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="400" fill="#5b6678" text-anchor="middle">4 cores, 330 mm, through</text>
+<text x="1095" y="306" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="400" fill="#5b6678" text-anchor="middle">Pump 3 (reference wall)</text>
+<text x="1095" y="322" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="600" fill="#c4320a" text-anchor="middle">leave pins 5, 6 empty</text>
 </svg>
