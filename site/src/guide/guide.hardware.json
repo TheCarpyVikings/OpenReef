@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updated": "2026-12-14",
+  "updated": "2026-12-17",
   "chapters": [
     {
       "id": "before-you-start",
@@ -23,7 +23,7 @@
         {
           "id": "before-you-start-01",
           "title": "See what you're building",
-          "text": "Every cup is the same six-sided shape. Each one bolts to a printed wall board, and a face plate clicks onto the front. A few cups are joined into bigger shapes for the parts that need more room.\n\n- **HIVE MIND:** the pump controller. Power comes in here, through a fuse, and one HIVE MIND runs up to three standard pumps and one stepper pump.\n- **Pump cups:** one pump each, with its own switch board inside.\n- **Sensors:** a joined cup with its own ESP32, kept apart from the pumps.\n- **Battery backup:** is meant to keep the HIVE MIND, the sensors and the hub running in a power cut, while the pumps stop until the power is back. The leads that carry the battery's 5 V to each cup are still being designed. Until then, each ESP32 runs from its own USB-C charger.\n- **Hub:** a joined cup with room for a small computer to run OpenReef, which runs in Home Assistant.\n\nYour build may have fewer cups. The guide shows only the chapters for the parts in your plan.",
+          "text": "Every cup is the same six-sided shape. Each one bolts to a printed wall board, and a face plate clicks onto the front. A few cups are joined into bigger shapes for the parts that need more room.\n\n- **HIVE MIND:** the pump controller. Power comes in here, through a fuse, and one HIVE MIND runs up to three standard pumps and one stepper pump.\n- **Pump cups:** one pump each, with its own switch board inside.\n- **Sensors:** a joined cup with its own ESP32, kept apart from the pumps.\n- **Battery backup:** keeps the HIVE MIND and the sensors running in a power cut, while the pumps stop until the power is back. Two leads carry its 5 V to their ESP32s, so a build with the battery backup needs no USB-C chargers. The hub's computer can join it later.\n- **Hub:** a joined cup with room for a small computer to run OpenReef, which runs in Home Assistant.\n\nYour build may have fewer cups. The guide shows only the chapters for the parts in your plan.",
           "image": "wall-finished.webp",
           "alt": "A finished hive on the wall: a top row of four pump cups with the HIVE MIND in the middle, and the sensors, hub and battery cups below.",
           "caption": "The reference wall. Your plan may have fewer cups."
@@ -31,8 +31,8 @@
         {
           "id": "before-you-start-02",
           "title": "Work safely",
-          "text": "- The pumps run on **12 V, and only from a plug-in mains adaptor**. Nothing in the hive is wired to the mains.\n- **Wire with the power off.** Unplug the 12 V adaptor and every USB-C charger before you touch a wire.\n- **Keep water away.** Mount the hive where drips and splashes can't reach it, and give every lead a drip loop so water runs off before it reaches a cup.\n- **Test each new pump with its tubing out of the tank.** Run it into a jug first, so a wrong setting can't dose your tank.",
-          "warning": "Never wire anything with the 12 V adaptor or a USB-C charger plugged in."
+          "text": "- The pumps run on **12 V, and only from a plug-in mains adaptor**. Nothing in the hive is wired to the mains.\n- **Wire with the power off.** Unplug the 12 V adaptor and every USB-C charger, and switch the battery backup off, before you touch a wire.\n- **Keep water away.** Mount the hive where drips and splashes can't reach it, and give every lead a drip loop so water runs off before it reaches a cup.\n- **Test each new pump with its tubing out of the tank.** Run it into a jug first, so a wrong setting can't dose your tank.",
+          "warning": "Never wire anything with the 12 V adaptor or a USB-C charger plugged in, or with the battery backup switched on."
         },
         {
           "id": "before-you-start-03",
@@ -122,7 +122,7 @@
         {
           "id": "plan-your-wall-03",
           "title": "Count the small parts",
-          "text": "The reference wall needs 6 sleeves, 43 port covers and 7 edge plugs. Another 6 ports need nothing, because the cup next door closes them.\n\nWith another layout, count them from your plan picture:\n- **One sleeve** wherever two cups share a lead.\n- **A port cover** on every other inside port.\n- **An edge plug** on an outside port where no cover fits."
+          "text": "The reference wall needs 7 sleeves, 41 port covers and 7 edge plugs. Another 6 ports need nothing, because the cup next door closes them.\n\nWith another layout, count them from your plan picture:\n- **One sleeve** wherever two cups share a lead.\n- **A port cover** on every other inside port.\n- **An edge plug** on an outside port where no cover fits."
         }
       ]
     },
@@ -619,13 +619,14 @@
       ],
       "repeat_for": null,
       "status": "in-test",
-      "intro": "The battery cup holds a three-cell UPS board standing on end. It is meant to keep the HIVE MIND, the sensors and the hub running on 5 V in a power cut, while the pumps stop. The leads that carry its 5 V to each cup are still being designed.",
+      "intro": "The battery cup holds a three-cell UPS board standing on end. It keeps the HIVE MIND and the sensors running on 5 V in a power cut, while the pumps stop. Two leads carry its 5 V to their ESP32s, so they need no USB-C chargers.",
       "time_minutes": null,
       "tools": [
         "Multimeter",
+        "Soldering iron",
+        "Wire strippers",
         "Small screwdriver",
-        "Side cutters",
-        "Crimp tool for Dupont plugs"
+        "Side cutters"
       ],
       "you_need": [
         {
@@ -655,6 +656,26 @@
         {
           "part": "screw-m3x12",
           "qty": 4
+        },
+        {
+          "part": "polyfuse-mfr075",
+          "qty": 2
+        },
+        {
+          "part": "flyback-diode",
+          "qty": 2
+        },
+        {
+          "part": "wire-22awg",
+          "qty": 1
+        },
+        {
+          "part": "dupont-leads",
+          "qty": 1
+        },
+        {
+          "part": "heat-shrink",
+          "qty": 1
         }
       ],
       "steps": [
@@ -688,10 +709,31 @@
         {
           "id": "battery-backup-05",
           "title": "Fit the sockets in the floor",
-          "text": "The DC charge socket from the UPS box goes into the round hole on the flat land in the bottom hex's floor. If its thread is thinner than the hole, fit the printed sleeve first. The slot beside it is for the battery's 5 V lead to the other cups. Zip-tie the charge lead to the anchor.",
+          "text": "The DC charge socket from the UPS box goes into the round hole on the flat land in the bottom hex's floor. If its thread is thinner than the hole, fit the printed sleeve first. Zip-tie the charge lead to the anchor.\n\nThe slot beside it is for the UPS's own USB-C lead. Nothing uses it yet: later it can power the hub's computer, through a short USB-C extension under the wall.",
           "image": "battery-underneath.webp",
-          "alt": "The battery cup from below: the DC socket's hole and the USB-C slot in the floor of the bottom hex.",
-          "warning": "Don't connect the UPS's 5 V output to any cup yet. The leads that carry the battery's 5 V to each cup are still being designed. Until then, each ESP32 runs from its own USB-C charger."
+          "alt": "The battery cup from below: the DC socket's hole and the USB-C slot in the floor of the bottom hex."
+        },
+        {
+          "id": "battery-backup-08",
+          "title": "Cut the battery's two leads",
+          "text": "Cut these from the 22 AWG silicone wire. Give each wire one colour and keep to it; this guide uses red for 5 V and black for ground.\n\n- **Battery-level lead,** to the HIVE MIND: four wires of 330 mm. Red (5 V), black (ground), and two other colours for SCL and SDA. Twist red with SCL and black with SDA, then twist the two pairs loosely together.\n- **Sensors' 5 V lead:** a red and a black wire of 450 mm, twisted together. It's cut long on purpose, and you trim it to fit later. Leave it out if your build has no sensors cup.\n\nStrip 5 mm off every end. These lengths are for the reference wall: it's the only layout this route has been checked on.",
+          "check": "On the meter, each wire reads under 1 Ω from end to end, and no two wires connect."
+        },
+        {
+          "id": "battery-backup-09",
+          "title": "Fit a polyfuse and a diode in each 5 V wire",
+          "text": "Cut female-to-female Dupont leads about 30 mm from a plug, to make short plug tails. Build the UPS end of each **red** wire in this order:\n\n- a Dupont plug on its short tail,\n- a 0.75 A polyfuse,\n- a 1N5819 diode, with its **stripe away from the plug**,\n- the red wire.\n\nSolder each joint, keep the legs short, and cover the polyfuse and the diode with one piece of heat-shrink, about 28 mm long. On every other wire, solder a plug tail straight onto the UPS end and heat-shrink the joint. Leave the far ends bare for now.",
+          "image": "ups-header-5v.svg",
+          "alt": "Diagram of the UPS's 2 × 4 header: pin 1 to the HIVE MIND's 5V pin and pin 2 to the sensors' 5V pin, each through a 0.75 A polyfuse and a diode; pin 3 and pin 4 to ground; pin 7 SCL and pin 8 SDA to the HIVE MIND; pins 5 and 6 empty. Below, one 5 V wire close up: plug, polyfuse, then the diode with its stripe towards the ESP32.",
+          "caption": "Tap to enlarge.",
+          "warning": "The diode's stripe points along the wire towards the ESP32. Backwards, the ESP32 gets no power. Never leave the diode out: the ESP32's USB-C socket is wired straight to its 5V pin, and the diode is what keeps a USB-C cable plugged in for flashing from feeding back into the battery backup.",
+          "check": "Set the meter to diode test. Red probe on the red wire's plug, black probe on its bare far end: about 0.1 to 0.35 V. With the probes swapped it reads OL. A reading both ways means a short; OL both ways means an open joint."
+        },
+        {
+          "id": "battery-backup-10",
+          "title": "Mark each plug with its pin",
+          "text": "Mark each plug at the UPS end with the header pin it goes on:\n\n- **Battery-level lead:** red on pin 1, black on pin 3, SCL on pin 7, SDA on pin 8.\n- **Sensors' 5 V lead:** red on pin 2, black on pin 4.\n- **Pins 5 and 6** stay empty: they carry 3.3 V.\n\nDon't plug them on yet. They go on in the wiring chapter, after the leads have gone through the cups.",
+          "check": "On the meter, every pair of plugs at the UPS end reads OL: nothing is shorted."
         },
         {
           "id": "battery-backup-06",
@@ -849,7 +891,7 @@
         {
           "id": "hang-the-cups-08",
           "title": "Hang the battery cup",
-          "text": "Fit the **lowest bolt (M4 × 12) through the cup alone**. Then put the insert in, with the UPS on it, and fit the **top two bolts** through its pads. Later, undoing the top two lifts the insert out with the UPS.",
+          "text": "Fit the **lowest bolt (M4 × 12) through the cup alone**. Then put the insert in, with the UPS on it, and fit the **top two bolts** through its pads. To take the UPS out later, switch it off, unplug the leads from its header, and undo the top two bolts: the insert lifts out with it.",
           "show_for": [
             "battery-backup"
           ]
@@ -903,10 +945,20 @@
         {
           "id": "join-the-cups-04",
           "title": "Fit the sleeve from the battery",
-          "text": "Fit the sleeve from the **battery cup into Pump 3**. The battery-level lead runs through it.",
+          "text": "Fit the sleeve from the **battery cup into Pump 3**. The battery's two leads run through it.",
           "show_for": [
             "battery-backup"
           ]
+        },
+        {
+          "id": "join-the-cups-09",
+          "title": "Fit the sleeve from the HIVE MIND into the sensors cup",
+          "text": "Fit a sleeve from inside the **HIVE MIND**, through its lower left wall into the sensors cup's top right hex. It's a close fit past the HIVE MIND's insert, so angle it in. The sensors' 5 V lead from the battery runs through it.\n\nSkip it if your build has no sensors cup.",
+          "show_for": [
+            "battery-backup"
+          ],
+          "warning": "This sleeve's place has been checked in CAD, but it hasn't been fitted on a real wall yet.",
+          "check": "The tabs click into the sensors cup, and the sleeve holds firm."
         },
         {
           "id": "join-the-cups-05",
@@ -938,7 +990,7 @@
       "show_for": [],
       "repeat_for": null,
       "status": "in-test",
-      "intro": "12 V and ground hop from cup to cup, Wago to Wago. Each pump also gets a signal lead from the HIVE MIND.",
+      "intro": "12 V and ground hop from cup to cup, Wago to Wago. Each pump also gets a signal lead from the HIVE MIND. With the battery backup, two more leads bring its 5 V to the ESP32s.",
       "time_minutes": null,
       "tools": [
         "Wire strippers",
@@ -970,7 +1022,7 @@
           "image": "wiring-overview.svg",
           "alt": "Diagram of the whole wall: the 12 V supply into the HIVE MIND, 12 V and ground hopping to Pump 1, Pump 2, Pump 3 and the stepper, a signal lead to each pump, and the sensors cup with its own ESP32.",
           "caption": "Tap to enlarge.",
-          "warning": "Unplug the 12 V adaptor and every USB-C charger before you start."
+          "warning": "Unplug the 12 V adaptor and every USB-C charger, and switch the battery backup off, before you start."
         },
         {
           "id": "wiring-02",
@@ -996,16 +1048,7 @@
         {
           "id": "wiring-05",
           "title": "Power each ESP32",
-          "text": "The HIVE MIND's ESP32 and the sensors cup's ESP32 each take 5 V from their own USB-C charger and cable."
-        },
-        {
-          "id": "wiring-08",
-          "title": "Leave the battery's 5 V unconnected",
-          "text": "The leads that carry the battery's 5 V to each cup are still being designed. Until then, each ESP32 runs from its own USB-C charger. The battery-level lead below only reads the battery; it doesn't carry power.",
-          "show_for": [
-            "battery-backup"
-          ],
-          "warning": "Don't wire the battery's 5 V output to an ESP32 or into any cup's wiring yet."
+          "text": "- **Without the battery backup,** the HIVE MIND's ESP32 and the sensors cup's ESP32 each take 5 V from their own USB-C charger and cable.\n- **With the battery backup,** they need no chargers: two leads from the battery bring their 5 V, in the steps below. Keep one USB-C cable to flash them."
         },
         {
           "id": "wiring-06",
@@ -1016,16 +1059,81 @@
           ]
         },
         {
-          "id": "wiring-07",
-          "title": "Make the battery-level lead",
-          "text": "Make a 4-core lead from the UPS to the HIVE MIND. On the reference wall it runs through the battery–Pump 3 sleeve, over Pump 3's motor and through the Pump 3–HIVE MIND sleeve. Cut it to length when the cups are up.\n\n- **UPS end**, a 2 × 4 plug: pin 3 GND, pin 7 SCL, pin 8 SDA. Leave pins 1, 2, 5 and 6 empty.\n- **HIVE MIND end:** SDA to **GPIO7**, SCL to **GPIO8**, and GND to the ground Wago.\n\nUse 24 AWG 4-core cable, twisted as two pairs.",
-          "image": "wiring-battery-lead.svg",
-          "alt": "Wiring diagram of the HIVE MIND with the battery-level lead: UPS header pins 3, 7 and 8 to the ground Wago, GPIO8 and GPIO7.",
+          "id": "wiring-09",
+          "title": "See the battery's 5 V route",
+          "text": "Two leads leave the UPS's header in the battery cup:\n\n- **The battery-level lead** (4 wires) runs to the HIVE MIND. It reads the battery, and its red wire brings the HIVE MIND's ESP32 its 5 V.\n- **The sensors' 5 V lead** (2 wires) runs beside it as far as the HIVE MIND, then through its own sleeve into the sensors cup.\n\nBoth go through the sleeve from the battery into Pump 3, over Pump 3's motor and through the sleeve into the HIVE MIND. This route has been checked on the reference wall only.",
+          "image": "plan-5v-route.svg",
+          "alt": "Plan of the reference wall from the front: the battery-level lead from the UPS header in the battery cup, through Pump 3 and into the HIVE MIND's ESP32, and the sensors' 5 V lead beside it, then on through the HIVE MIND's lower left wall to the sensors cup's ESP32. A dot in the battery cup marks each polyfuse and diode.",
           "caption": "Tap to enlarge.",
           "show_for": [
             "battery-backup"
           ],
-          "warning": "This lead hasn't been built and tested yet."
+          "warning": "Nobody has built this route yet. It has been checked in CAD, on the reference wall only."
+        },
+        {
+          "id": "wiring-10",
+          "title": "Run both leads to the HIVE MIND",
+          "text": "With the battery cup's face plate off, feed the bare far ends of both leads from the battery cup through the sleeve into Pump 3. Take them **over the top of Pump 3's motor**, not under it, where the MOSFET board is in the way. Then go through the sleeve into the HIVE MIND. Keep the sensors' 5 V lead beside the battery-level lead, on its front side, all the way.\n\nLeave the plugs at the UPS end unplugged in the battery cup.",
+          "show_for": [
+            "battery-backup"
+          ],
+          "check": "Both leads pass each sleeve without forcing. On the meter, no wire of either lead connects to Pump 3's 12 V Wago (OL)."
+        },
+        {
+          "id": "wiring-11",
+          "title": "Run the sensors' 5 V lead into the sensors cup",
+          "text": "Inside the HIVE MIND, take the sensors' 5 V lead across to the sleeve in the lower left wall and through it into the sensors cup's top right hex, where its ESP32 sits. Trim the lead so about 30 mm of wire reaches past the ESP32's 5V pin, then strip 5 mm off each wire.\n\nSkip this step if your build has no sensors cup.",
+          "show_for": [
+            "battery-backup"
+          ],
+          "check": "On diode test, red probe on the red wire's plug at the UPS end and black probe on its new far end: about 0.1 to 0.35 V again, and OL with the probes swapped."
+        },
+        {
+          "id": "wiring-12",
+          "title": "Connect the battery-level lead in the HIVE MIND",
+          "text": "Untwist the last 60 mm of the lead, beside the ESP32. Cut more Dupont plug tails as before, solder them on, and heat-shrink each joint:\n\n- **SDA** gets a plug for **GPIO7**, and **SCL** a plug for **GPIO8**.\n- **Red** (5 V) gets a plug for the ESP32's **5V** pin.\n- **Black** goes into a free slot of the **ground Wago**, with no plug.\n\nDon't push the plugs onto the ESP32 yet.",
+          "image": "wiring-hive-mind-5v.svg",
+          "alt": "Wiring diagram of the HIVE MIND with the battery backup: UPS header pin 1 through a 0.75 A polyfuse and a 1N5819 diode to the ESP32's 5V pin, pin 3 to the ground Wago, pin 7 to GPIO8 and pin 8 to GPIO7; USB-C for flashing only; the 12 V socket, fuse and Wagos; the pump leads.",
+          "caption": "Tap to enlarge.",
+          "show_for": [
+            "battery-backup"
+          ],
+          "check": "With the UPS end still unplugged: on diode test, from the red wire's plug at the UPS end to its plug here reads about 0.1 to 0.35 V. The black wire's plug at the UPS end reads under 1 Ω to the ground Wago."
+        },
+        {
+          "id": "wiring-13",
+          "title": "Connect the sensors' 5 V lead in the sensors cup",
+          "text": "In the top right hex:\n\n- **Red** (5 V) gets a Dupont plug tail for the ESP32's **5V** pin. Don't push it on yet.\n- **Black** joins the wire on the ESP32's **GND** plug, the same way as the cup's other joins: solder and heat-shrink.\n\nSkip this step if your build has no sensors cup.",
+          "image": "wiring-sensors-5v.svg",
+          "alt": "Wiring diagram of the sensors cup with the battery backup: UPS header pins 2 and 4 on the sensors' lead, pin 2 through a 0.75 A polyfuse and a 1N5819 diode to the ESP32's 5V pin, pin 4 joining the ESP32's GND; USB-C for flashing only; the sensor board, the SCD30 and the temperature probe.",
+          "caption": "Tap to enlarge.",
+          "show_for": [
+            "battery-backup"
+          ],
+          "check": "On the meter, the black wire's plug at the UPS end reads under 1 Ω to the ESP32's GND plug."
+        },
+        {
+          "id": "wiring-14",
+          "title": "Plug the leads onto the UPS and check the 5 V",
+          "text": "With the UPS switched off, push each marked plug onto its pin of the UPS's 2 × 4 header: red 1, black 3, SCL 7 and SDA 8 for the battery-level lead; red 2 and black 4 for the sensors' 5 V lead. Pins 5 and 6 stay empty. Keep the red plugs at the far ends clear of everything.\n\nSwitch the UPS on and measure, black probe on ground:\n\n- the HIVE MIND's red plug to the ground Wago: **4.8 to 5.2 V**;\n- the sensors' red plug to the ESP32's GND plug: **4.8 to 5.2 V**;\n- the SDA plug at GPIO7 to the ground Wago: **about 3.3 V**.\n\nThen switch the UPS off again. A red plug at 0 V has its diode backwards or an open joint. At about 3.3 V, its UPS plug is on pin 5 or 6.",
+          "image": "ups-header-5v.svg",
+          "alt": "Diagram of the UPS's 2 × 4 header showing which plug goes on which pin: 1 and 2 the two 5 V wires, 3 and 4 the two grounds, 7 SCL, 8 SDA, and 5 and 6 empty.",
+          "caption": "Tap to enlarge.",
+          "show_for": [
+            "battery-backup"
+          ],
+          "warning": "Never plug anything on or off at the UPS header or an ESP32 with the UPS switched on. Check pin 1 before you push the plugs on: a black wire on pin 1 or 2 shorts the battery's 5 V.",
+          "check": "Both red plugs read 4.8 to 5.2 V, and SDA reads about 3.3 V, never 5 V."
+        },
+        {
+          "id": "wiring-15",
+          "title": "Plug the 5 V onto each ESP32",
+          "text": "With the UPS switched off, push the HIVE MIND's red plug onto its ESP32's **5V** pin, and the SDA and SCL plugs onto **GPIO7** and **GPIO8**. In the sensors cup, push the red plug onto that ESP32's **5V** pin. Switch the UPS on: both ESP32s start.\n\nTo flash an ESP32, plug a USB-C cable into it as usual. The diode keeps the cable's 5 V and the battery's apart.\n\nThe hub's computer can run from the battery later, through the UPS's own USB-C lead and a short extension. That route is still being tested, so it has no steps yet.",
+          "show_for": [
+            "battery-backup"
+          ],
+          "warning": "Switch the UPS off before you plug anything onto an ESP32.",
+          "check": "Across each ESP32's 5V and GND pins, the meter reads a steady 4.4 to 4.9 V while it runs. Below 4.3 V, look for a poor joint."
         }
       ]
     },
