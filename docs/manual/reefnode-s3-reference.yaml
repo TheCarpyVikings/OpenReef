@@ -129,6 +129,15 @@ api:
 ota:
   - platform: esphome
     encryption:
+    # The main loop stops during an upload, and the max-runtime watchdogs and
+    # sensor cutoffs stop with it. So every pump goes off before it starts.
+    # This is the full trip and not kill_all_pumps, which leaves the kalk stepper
+    # and a half-run feed alone. The restart after a good upload clears the latch.
+    # After a failed one, use Reefnode Clear Lock.
+    on_begin:
+      then:
+        - script.execute: trip_lock
+
 wifi:
   ssid: !secret wifi_ssid
   password: !secret wifi_password

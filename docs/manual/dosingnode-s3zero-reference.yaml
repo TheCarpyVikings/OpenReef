@@ -150,6 +150,14 @@ api:
 ota:
   - platform: esphome
     encryption:
+    # The main loop stops during an upload, and the max-runtime watchdogs and
+    # sensor cutoffs stop with it. So every pump goes off before it starts.
+    # The kalk driver would otherwise keep turning at its last speed. A dose cut
+    # short here latches the node, as any interrupted dose does.
+    on_begin:
+      then:
+        - script.execute: kill_all_pumps
+
 wifi:
   ssid: !secret wifi_ssid
   password: !secret wifi_password

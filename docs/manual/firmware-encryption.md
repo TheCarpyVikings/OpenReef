@@ -23,6 +23,17 @@ devices, and never commit real keys.
   require encrypted OTA where supported), or install the new configuration over USB.
   Don't strip encryption from the final config just to make an upload succeed.
 
+## Updating over Wi-Fi
+
+An ESPHome node stops its main loop while an upload arrives. Every pump time limit, float and
+leak cutoff runs on that loop, so none of them works until the upload ends. The reference files
+turn every pump off as an upload starts.
+
+- **That step runs in the firmware already on the node.** The first update from an older copy isn't
+  covered, so check that every pump is off and nothing is due before you start it.
+- **If an upload fails,** the pumps stay off until they are next told to run. The reef node, and a
+  dosing node that was part-way through a dose, stay locked until you use their Clear Lock switch.
+
 ## Before compiling or flashing
 
 - Validate the actual file with `esphome config`.
