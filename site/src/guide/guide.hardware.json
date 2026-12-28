@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updated": "2026-12-17",
+  "updated": "2026-12-28",
   "chapters": [
     {
       "id": "before-you-start",
@@ -246,7 +246,7 @@
           "text": "The 12 V lead plugs in at the top left, and the fuse cap is at the top right. Both sit outside the cup, so you can change a fuse without taking the face plate off.",
           "image": "hive-mind-finished.webp",
           "alt": "The finished HIVE MIND cup with its face plate on: green OpenReef lettering and light ring, the 12 V socket on the upper left wall and the fuse holder's cap on the upper right.",
-          "warning": "The 12 V socket and fuse holder holes haven't been checked against the real parts yet. They are sized from the parts' listings."
+          "warning": "The fuse holder's hole has been checked with the real part, and it fits. The 12 V socket's hole hasn't yet: it is sized from the part's listing. Try the socket in its hole before you solder its wires."
         },
         {
           "id": "hive-mind-02",
@@ -254,9 +254,17 @@
           "text": "The ESP32-S3 Zero comes without pins. Solder its header pins so they point down, out of the underside. The board then sits top side up in its holder, and the Dupont plugs push onto the pins from below."
         },
         {
+          "id": "hive-mind-07",
+          "title": "Find the end the wires go in",
+          "text": "A Wago's wires go in at the end where its orange levers are **rounded**. Which way that end points depends on the cup:\n\n- **HIVE MIND:** into the cup, away from you.\n- **Pump cups:** out of the cup, towards you.",
+          "image": "wago-ends.svg",
+          "alt": "Two cups seen from above. In the HIVE MIND, the rounded ends of the Wago's levers point into the cup, towards the wall. In a pump cup they point towards the face plate and you. The wires go in at the rounded ends.",
+          "caption": "Tap to enlarge."
+        },
+        {
           "id": "hive-mind-03",
           "title": "Fit the Wagos",
-          "text": "Slide each 5-way Wago into its channel from the front until it clicks: **ground on the upper left, 12 V on the upper right**. Their wire holes face the back.",
+          "text": "Slide each 5-way Wago into its channel from the front until it clicks: **ground on the upper left, 12 V on the upper right**. The rounded ends of the levers point **into the cup, away from you**.\n\nIt's easier to put a Wago's wires in first. They lie in the open side of the channel while it slides in. The next step says which wires go where.",
           "image": "hive-mind-inside.webp",
           "alt": "The HIVE MIND from the front with the face plate off: the ground Wago on the upper left wall, the 12 V Wago on the upper right, the 12 V socket and the fuse holder behind them, and the ESP32 on the left.",
           "check": "Hold the insert with the Wagos underneath and shake it: they stay in."
@@ -264,7 +272,7 @@
         {
           "id": "hive-mind-04",
           "title": "Wire the power",
-          "text": "- 12 V socket **+** to one end of the fuse holder.\n- The fuse holder's other end to the **12 V Wago**.\n- 12 V socket **−** to the **ground Wago**.\n- ESP32 **GND** to the **ground Wago**, with 22–24 AWG wire.\n\nUse the red and black 18 AWG wire for the 12 V and ground leads. Leave the leads long enough to reach the socket and the fuse holder in the cup's upper walls.",
+          "text": "Put the insert in the cup first, because it can't pass the fuse holder or the socket. Both of those push in from **outside**, and their nuts go on **inside**. One red lead joins them, so work in this order:\n\n- **Fuse holder:** out of the cup, solder a red lead to each end, and check its nut slides over the joins. Push it through the hole in the **upper right** wall and tighten its nut. One lead goes to the **12 V Wago**.\n- **12 V socket:** put its nut over the fuse holder's other lead and a black lead, inside the cup, then bring both leads out through the hole in the **upper left** wall. Solder the red one to the socket's **+** and the black one to its **−**. The black lead goes to the **ground Wago**.\n- **ESP32:** its **GND** goes to the **ground Wago**, with 22–24 AWG wire.\n\nUse the red and black 18 AWG wire for the 12 V and ground leads. **Leave the socket hanging outside its hole for now.** Fitted, it sits right in front of a bolt, so it goes in once the cup is on the wall.",
           "image": "wiring-hive-mind.svg",
           "alt": "Wiring diagram of the HIVE MIND: 12 V socket through a T3.15A fuse to the 12 V Wago, socket minus and ESP32 GND to the ground Wago, and the ESP32 pins for each pump's signal lead.",
           "caption": "Tap to enlarge."
@@ -277,8 +285,8 @@
         },
         {
           "id": "hive-mind-06",
-          "title": "Fit the 12 V socket and fuse holder",
-          "text": "Push the 12 V socket through the hole in the cup's **upper left** wall and tighten its nut inside. Fit the fuse holder through the **upper right** wall the same way, **after the cup is bolted to the wall**: it sits close to a bolt. Then put a T3.15A fuse in it.",
+          "title": "Fit the 12 V socket and the fuse",
+          "text": "Do this **after the cup is bolted to the wall**. Push the 12 V socket into its hole in the **upper left** wall from outside and tighten its nut inside. Then put a T3.15A fuse in the fuse holder.",
           "image": "hive-mind-power-holes.webp",
           "alt": "The HIVE MIND cup from above: the 12 V socket in the upper left wall and the fuse holder fitted in the upper right wall.",
           "warning": "Use a T3.15A slow-blow fuse (5 × 20 mm), never a bigger one."
@@ -355,7 +363,7 @@
         {
           "id": "standard-pump-04",
           "title": "Fit the Wagos",
-          "text": "Slide each Wago into its channel from the front until it clicks:\n\n- **12 V:** a 5-way, upper left.\n- **Ground:** a 3-way, upper right.\n- **Pump −:** a 3-way, lower right.",
+          "text": "Slide each Wago into its channel from the front until it clicks:\n\n- **12 V:** a 5-way, upper left.\n- **Ground:** a 3-way, upper right.\n- **Pump −:** a 3-way, lower right.\n\nThe rounded ends of the levers, where the wires go in, face **you**.",
           "image": "standard-pump-inside.webp",
           "alt": "A standard pump cup from the front with the face plate off: the 12 V Wago on the upper left, the ground Wago on the upper right, the pump minus Wago on the lower right and the MOSFET board on the lower left.",
           "check": "Hold the insert upside down and shake it: the Wagos stay in."
@@ -456,7 +464,7 @@
         {
           "id": "stepper-pump-04",
           "title": "Fit the driver and Wagos",
-          "text": "- **Driver:** in its cradle on the upper right wall, plugs to the front, heatsink to the back with its fins against the bar. A 2.5 mm zip tie goes over the cradle's ends and holds it.\n- **12 V:** a 3-way Wago, upper left.\n- **Ground:** a 3-way Wago, lower right.",
+          "text": "- **Driver:** in its cradle on the upper right wall, plugs to the front, heatsink to the back with its fins against the bar. A 2.5 mm zip tie goes over the cradle's ends and holds it.\n- **12 V:** a 3-way Wago, upper left.\n- **Ground:** a 3-way Wago, lower right.\n\nThe rounded ends of the Wagos' levers, where the wires go in, face **you**.",
           "image": "stepper-pump-inside.webp",
           "alt": "The stepper pump cup from the front with the face plate off: the 12 V Wago on the upper left, the driver on the upper right and the ground Wago on the lower right, around the motor.",
           "check": "With every plug on, INDEX too, the driver stays in its cradle while you push plugs on and off."
@@ -875,7 +883,7 @@
         {
           "id": "hang-the-cups-06",
           "title": "Hang the HIVE MIND",
-          "text": "Put the wired insert in the cup and fit the **two diagonal bolts**. Then fit the fuse holder through the upper right wall: it sits close to a bolt, so it goes in after the bolts.",
+          "text": "Its insert is already in the cup. With the 12 V socket hanging outside its hole, hold the cup on the board and fit the **two diagonal bolts**. Then push the socket in and tighten its nut inside.",
           "show_for": [
             "hive-mind"
           ]
