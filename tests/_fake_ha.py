@@ -109,6 +109,7 @@ class _FakeConfig:
     def __init__(self, config_dir):
         self._dir = config_dir
         self.allowlist_external_dirs = set()
+        self.components = set()
 
     def path(self, *parts):
         return os.path.join(self._dir, *parts)
@@ -117,6 +118,14 @@ class _FakeConfig:
 class _FakeConfigEntries:
     def __init__(self, entries):
         self._entries = list(entries)
+        self.platforms = []  # forwarded and not yet unloaded
+
+    async def async_forward_entry_setups(self, entry, platforms):
+        self.platforms.extend(platforms)
+
+    async def async_unload_platforms(self, entry, platforms):
+        self.platforms = [name for name in self.platforms if name not in platforms]
+        return True
 
     def async_entries(self, domain=None):
         return list(self._entries)
@@ -149,6 +158,14 @@ class FakeEntry:
     def __init__(self, options=None, entry_id="test_entry"):
         self.entry_id = entry_id
         self.options = dict(options or {})
+        self.update_listeners = []
+
+    def add_update_listener(self, listener):
+        self.update_listeners.append(listener)
+        return lambda: self.update_listeners.remove(listener)
+
+    def async_create_background_task(self, hass, coro, name):
+        return asyncio.get_running_loop().create_task(coro, name=name)
 
 
 class FakeHass:

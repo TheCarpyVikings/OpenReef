@@ -1,94 +1,17 @@
 /**
- * Reef Report, Stage A (0.7.197): the panel stamps the day's Reef Health into
- * the backend's score log — once per local day, refreshed every six hours,
- * never from a demo, retried after a failed call.
+ * Reef Report: the viewer, and the day's Reef Health staying the integration's to write.
  *
  * Run standalone:  node tests/test_panel_reports.mjs
  */
 
 import { assert, assertEqual, freezeTime, makePanel, runTests, test } from "./_panel_harness.mjs";
 
-function health(score = 78) {
-  return { score, categories: { chemistry: { score: 90 }, life: { score: 100 }, confidence: { score: "n/a" } } };
-}
-
-async function stampingPanel(calls, fail = false) {
-  const panel = await makePanel({ reports: { weekStart: 0, scoreLog: [], events: [] } });
-  panel._hass = { callWS: async (payload) => { calls.push(payload); if (fail) throw new Error("no"); return {}; } };
-  panel._reportStampedDate = "";
-  panel._reportStampedAt = 0;
-  return panel;
-}
-
-test("test_stamps_once_per_local_day_with_rounded_parts", async () => {
-  const restore = freezeTime(new Date(2026, 8, 16, 9, 0, 0).toISOString());
-  try {
-    const calls = [];
-    const panel = await stampingPanel(calls);
-    assert(panel._reportMaybeStamp(health(77.6)));
-    assert(!panel._reportMaybeStamp(health(77.6)), "the second render of the day does not stamp again");
-    assertEqual(calls.length, 1);
-    assertEqual(calls[0].type, "openreef/report_score_stamp");
-    assertEqual(calls[0].date, "2026-09-16");
-    assertEqual(calls[0].total, 78);
-    assertEqual(JSON.stringify(calls[0].parts), JSON.stringify({ chemistry: 90, life: 100 }), "unscored categories are left out");
-  } finally {
-    restore();
-  }
-});
-
-test("test_refreshes_after_six_hours_and_on_a_new_day", async () => {
+test("test_the_panel_leaves_the_days_score_to_the_integration", async () => {
   const calls = [];
-  let restore = freezeTime(new Date(2026, 8, 16, 9, 0, 0).toISOString());
-  const panel = await stampingPanel(calls);
-  panel._reportMaybeStamp(health());
-  restore();
-  restore = freezeTime(new Date(2026, 8, 16, 14, 0, 0).toISOString());
-  assert(!panel._reportMaybeStamp(health()), "five hours on: still today's stamp");
-  restore();
-  restore = freezeTime(new Date(2026, 8, 16, 15, 30, 0).toISOString());
-  assert(panel._reportMaybeStamp(health()), "past six hours the day's row is refreshed");
-  restore();
-  restore = freezeTime(new Date(2026, 8, 17, 0, 10, 0).toISOString());
-  assert(panel._reportMaybeStamp(health()), "a new local day stamps again");
-  assertEqual(calls.map((c) => c.date).join(","), "2026-09-16,2026-09-16,2026-09-17");
-  restore();
-});
-
-test("test_a_fresh_stamp_already_on_the_ledger_counts_and_a_failed_call_retries", async () => {
-  const restore = freezeTime(new Date(2026, 8, 16, 9, 0, 0).toISOString());
-  try {
-    const calls = [];
-    const panel = await stampingPanel(calls);
-    panel._config.reports.scoreLog = [{ date: "2026-09-16", at: new Date(Date.now() - 3600000).toISOString(), total: 70, parts: {} }];
-    assert(!panel._reportMaybeStamp(health()), "another device stamped an hour ago");
-    assertEqual(calls.length, 0);
-    const failing = await stampingPanel(calls, true);
-    assert(failing._reportMaybeStamp(health()));
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    assertEqual(failing._reportStampedAt, 0, "a refused stamp is forgotten so the next render tries again");
-    assert(failing._reportMaybeStamp(health()));
-    assertEqual(calls.length, 2);
-  } finally {
-    restore();
-  }
-});
-
-test("test_never_stamps_without_hass_or_from_a_demo", async () => {
-  const restore = freezeTime(new Date(2026, 8, 16, 9, 0, 0).toISOString());
-  try {
-    const calls = [];
-    const panel = await stampingPanel(calls);
-    panel._nps = { demo: true };
-    assert(!panel._reportMaybeStamp(health()), "a demo's score is staged, not the tank's");
-    panel._nps = { demo: false };
-    panel._hass = null;
-    assert(!panel._reportMaybeStamp(health()));
-    assert(!(await stampingPanel(calls))._reportMaybeStamp({ score: NaN }));
-    assertEqual(calls.length, 0);
-  } finally {
-    restore();
-  }
+  const panel = await makePanel({ sensors: {}, equipment: {}, energy: {}, reports: { weekStart: 0, scoreLog: [], events: [] } });
+  panel._hass = { states: {}, callWS: async (payload) => { calls.push(payload.type); return {}; } };
+  panel._systemCheck();
+  assert(!calls.includes("openreef/report_score_stamp"), "the integration keeps the ledger since 0.7.246");
 });
 
 // --- Stage C (0.7.199): the viewer ------------------------------------------
@@ -117,7 +40,7 @@ function fixtureReport() {
     happened: { count: 2, byType: { warning: 1, control: 1 }, rows: [{ at: day(2), message: "Return pump off", type: "control" }, { at: day(1), message: "Alk drifting", type: "warning" }] },
     next: { count: 2, days: [{ day: "now", label: "Already due", items: [{ id: "kalk", label: "Refill kalk", dueAt: day(6, 22), status: "warning", source: null }] },
       { day: "2026-09-15", label: "Tuesday", items: [{ id: "brine_hatch_start", label: "Start hatch", dueAt: day(8, 22), status: "ok", source: "hatchery" }] }] },
-    notes: ["Not tested this period: Salinity.", "Reef Health was stamped on 3 of 7 days — the panel was closed on the rest."],
+    notes: ["Not tested this period: Salinity.", "Reef Health was stamped on 3 of 7 days — OpenReef had no score for the rest."],
   };
 }
 
@@ -155,7 +78,7 @@ test("test_dialog_renders_every_section_and_links_rows_to_tasks", async () => {
   assert(html.includes('class="wizard trend-dialog report-dialog"'), "a distinctive dialog class (scroll restore)");
   assert(html.includes("7–13 September 2026") && html.includes("80<span>/100</span>") && html.includes("up 9 on the period before"));
   assert(html.includes("6 chores ticked off, 80 % on time, water steady."));
-  assert(html.includes("Stamped on 3 of 7 days — 4 days the panel stayed closed."));
+  assert(html.includes("Stamped on 3 of 7 days — no score for 4 days."));
   assert(html.includes('src="/openreef_captures/thumbs/x.jpg?authSig=test"') && !html.includes("thumbs/y.jpg"), "the authenticated photo of the week is from the week");
   for (const heading of ["What you did", "Water", "Living reef", "What happened", "Next week", "Notes"]) assert(html.includes(heading), heading);
   assert(html.includes('data-action="report-task" data-id="water"') && html.includes('data-action="report-task" data-id="brine_hatch_start"'));

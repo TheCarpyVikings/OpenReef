@@ -2,9 +2,9 @@
  * Reef Health scoring: the 0-100 headline on Mission Control.
  *
  * This number is the whole promise of the "intelligence layer" — it is the one
- * thing a user reads before deciding whether the tank needs them. It is also
- * panel-only: there is no backend counterpart to drift from, so nothing else
- * catches it when the arithmetic changes.
+ * thing a user reads before deciding whether the tank needs them. The
+ * integration works the same number out in health.py; tests/test_health.py
+ * holds the two together.
  *
  * What is pinned here is the SHAPE of the judgement, not the exact tuning:
  * profile weights are a complete, normalised set; a critical reading costs more

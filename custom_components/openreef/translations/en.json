@@ -28,6 +28,13 @@
       }
     }
   },
+  "entity": {
+    "sensor": {
+      "reef_health": {
+        "name": "Reef Health"
+      }
+    }
+  },
   "issues": {
     "missing_entities": {
       "title": "OpenReef has missing mapped entities",

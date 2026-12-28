@@ -130,6 +130,7 @@ from .const import (
     MAINTENANCE_SOURCE_MIXING,
     MAINTENANCE_SOURCE_DOSING,
     MAINTENANCE_DRIP_FLUSH_TASK_PREFIX,
+    HEALTH_RECORD_HOURS,
     REPORT_EVENT_REPEAT_HOURS,
     REPORT_EVENT_TYPES,
     REPORT_EVENTS_MAX,
@@ -238,6 +239,8 @@ from . import cultures as cultures_engine
 from . import livestock as livestock_engine
 from . import report as report_engine
 from . import cooling as cooling_engine
+from . import health as health_engine
+from . import health_monitor
 from . import heater_health as heater_engine
 from . import heater_monitor
 from . import nps as nps_engine
@@ -296,6 +299,7 @@ from .const import (
 )
 
 type OpenReefConfigEntry = ConfigEntry
+PLATFORMS = ["sensor"]
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -4523,6 +4527,8 @@ def _search_entities(
     candidates: dict[str, dict[str, Any]] = {}
 
     for registry_entry in entity_registry.entities.values():
+        if registry_entry.platform == DOMAIN:
+            continue            # Reef Health is worked out from the tank's sensors; it is not one of them
         candidate = _entity_search_candidate(
             hass, area_registry, registry_entry.entity_id, registry_entry, target
         )
@@ -5537,6 +5543,24 @@ def _maintenance_fire_new_completions(hass: Any, stored: Any, incoming: dict[str
                         _maintenance_done_payload(entry_id, task_id, tasks.get(task_id), entry, "panel"))
 
 
+def _maintenance_status(config: dict[str, Any], task_id: str, task: dict[str, Any],
+                        last_done: datetime | None, now: datetime) -> tuple[str, str]:
+    """(status, whose clock said so). Cultures, the food shelf and the hatchery run
+    their own clocks; every other job, and a hatchery with nothing in play, goes
+    by its cadence ("")."""
+    if task_id.startswith(MAINTENANCE_CULTURE_TASK_PREFIX):
+        clock = _cultures_task_clock(config, task_id, now)
+        severity = "critical" if clock.get("reason") in ("sign", "slow") else "warning"
+        return (severity if clock.get("due") else "ok"), "culture"
+    if task_id.startswith(MAINTENANCE_SHELF_TASK_PREFIX):
+        return _nps_shelf_task_clock(config, task_id, now)["severity"], "shelf"
+    if task_id.startswith((MAINTENANCE_HATCH_START_TASK_ID, MAINTENANCE_HATCH_HARVEST_TASK_ID)):
+        clock = _nps_hatch_task_clock(config, task_id, now)
+        if clock:
+            return (str(clock.get("severity") or "ok") if clock.get("due") else "ok"), "hatchery"
+    return _maintenance_task_state(task, last_done, now), ""
+
+
 def _maintenance_due_items(
     config: dict[str, Any], now: datetime | None = None
 ) -> list[dict[str, str]]:
@@ -5560,20 +5584,9 @@ def _maintenance_due_items(
         snoozed = _parse_datetime(task.get("snoozedUntil"))
         if snoozed is not None and snoozed > now:
             continue
-        last_done = _maintenance_last_done(completions.get(task_id))
-        state = _maintenance_task_state(task, last_done, now)
-        if str(task_id).startswith(MAINTENANCE_CULTURE_TASK_PREFIX):
-            clock = _cultures_task_clock(config, task_id, now)
-            state = ("critical" if clock.get("reason") in ("sign", "slow") else "warning") if clock.get("due") else "ok"
-        elif str(task_id).startswith(MAINTENANCE_SHELF_TASK_PREFIX):
-            clock = _nps_shelf_task_clock(config, str(task_id), now)
-            state = clock["severity"]
-        elif str(task_id).startswith(MAINTENANCE_HATCH_START_TASK_ID) or str(task_id).startswith(MAINTENANCE_HATCH_HARVEST_TASK_ID):
-            # The hatchery's own clock when it has one (0.7.195); the cadence
-            # above stays the answer when nothing is in play.
-            hatch_clock = _nps_hatch_task_clock(config, str(task_id), now)
-            if hatch_clock:
-                state = str(hatch_clock.get("severity") or "ok") if hatch_clock.get("due") else "ok"
+        state, _clock = _maintenance_status(
+            config, str(task_id), task, _maintenance_last_done(completions.get(task_id)), now
+        )
         if state not in ("warning", "critical"):
             continue
         label = str(task.get("label") or task_id)
@@ -5596,6 +5609,43 @@ def _maintenance_due_items(
             }
         )
     return items
+
+
+def _health_jobs(config: dict[str, Any], now_local: datetime) -> list[dict[str, str]]:
+    """Every tracked maintenance job as Reef Health counts it."""
+    maintenance = config.get("maintenance") or {}
+    if not maintenance.get("enabled", True):
+        return []
+    jobs = []
+    for task_id, task in (maintenance.get("tasks") or {}).items():
+        if not isinstance(task, dict) or not task.get("enabled"):
+            continue
+        task = {**task, "label": str(task.get("label") or task_id)}
+        last_done = _maintenance_last_done((maintenance.get("completions") or {}).get(task_id))
+        snoozed = _parse_datetime(task.get("snoozedUntil"))
+        status, clock = (("ok", "") if snoozed is not None and snoozed > now_local
+                         else _maintenance_status(config, str(task_id), task, last_done, now_local))
+        scheduled = (_maintenance_scheduled_dates(task, now_local.date())
+                     if task.get("scheduleMode") == "fixed" else (None, None))
+        jobs.append({"label": task["label"],
+                     **health_engine.job_state(task, status, last_done, now_local, clock, scheduled)})
+    return jobs
+
+
+def _health_answer(hass: HomeAssistant, config: dict[str, Any], trends: dict[str, dict[str, Any]],
+                   now_local: datetime) -> dict[str, Any]:
+    """Reef Health right now, from live states and the trends already judged."""
+    sensors = config.get("sensors") or {}
+    mapped = {item.get("entity_id") for item in sensors.values()}
+    mapped |= {item.get("switch_entity_id") for item in (config.get("equipment") or {}).values()}
+    states = {entity: state.state for entity in mapped if entity and (state := hass.states.get(entity))}
+    checks = _validate_config(hass, config)
+    return health_engine.evaluate(
+        config, states, now=now_local, trends=trends, jobs=_health_jobs(config, now_local),
+        missing=len(checks["missing_entities"]), unavailable=checks["armed_unavailable"],
+        low_expected={sensor_id for sensor_id, sensor in sensors.items()
+                      if _sensor_low_suppressed(config, sensor, now_local)},
+    )
 
 
 async def _async_sync_alert_notifications(
@@ -7379,7 +7429,7 @@ def _normalise_reports(config: dict[str, Any]) -> None:
 def _reports_preserve_runtime(stored: Any, incoming: dict[str, Any]) -> None:
     """Carry the report ledgers through a whole-config save, in place on
     ``incoming``: the score log and the event ledger are written only by the
-    backend (the stamp WS, the activity choke point), so the client's copy is
+    backend (``_health_record``, the activity choke point), so the client's copy is
     at best a snapshot and at worst a stale one. weekStart is the keeper's
     setting and stays the client's."""
     if not isinstance(stored, dict) or not isinstance(incoming, dict):
@@ -7392,6 +7442,26 @@ def _reports_preserve_runtime(stored: Any, incoming: dict[str, Any]) -> None:
         target = {}
         incoming["reports"] = target
     _copy_runtime_fields(stored_reports, target, ("scoreLog", "events", "snoozedRecs", "items"))
+
+
+def _health_record(hass: HomeAssistant, entry: OpenReefConfigEntry, answer: dict[str, Any],
+                   now_local: datetime) -> None:
+    """Keep the day's Reef Health in the report's ledger: one row for each local
+    day, refreshed every six hours. Decided from what is stored, so a restart
+    or a lost row puts itself right."""
+    today = now_local.date().isoformat()
+    stored = (entry.options.get(CONF_SETTINGS) or {}).get("reports") or {}
+    log = [row for row in stored.get("scoreLog") or [] if isinstance(row, dict)]
+    written = next((_parse_datetime(row.get("at")) for row in log if row.get("date") == today), None)
+    if written is not None and now_local - written < timedelta(hours=HEALTH_RECORD_HOURS):
+        return
+    config = _config_from_entry(entry)
+    _reports_block(config)["scoreLog"] = [
+        {"date": today, "at": now_local.astimezone(timezone.utc).isoformat(), "total": answer["score"],
+         "parts": dict(answer["categories"])},
+        *(row for row in log if row.get("date") != today),
+    ]
+    _persist_entry_config(hass, entry, config)
 
 
 def _mode_label(config: dict[str, Any], mode_id: str) -> str:
@@ -12187,34 +12257,15 @@ async def websocket_report_rec_snooze(
 async def websocket_report_score_stamp(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
-    """The day's Reef Health, stamped by the panel (Stage A, 0.7.197). The
-    score is panel maths over live HA state, so the panel is the one that
-    can say it; the backend keeps the ledger — one row per local day, the
-    latest stamp wins, a day the panel never opened stays an honest gap."""
+    """Kept for a panel still open from before 0.7.246, which stamped the day's
+    Reef Health itself. The integration writes the ledger now (``_health_record``),
+    so this answers with the ledger and changes nothing."""
     entry = _first_entry(hass)
     if entry is None:
         connection.send_error(msg["id"], "not_configured", "OpenReef is not configured")
         return
-    date = str(msg.get("date") or "")
-    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
-        connection.send_error(msg["id"], "invalid_date", "date must be YYYY-MM-DD")
-        return
-    total = msg.get("total")
-    if not isinstance(total, (int, float)) or isinstance(total, bool) or not 0 <= float(total) <= 100:
-        connection.send_error(msg["id"], "invalid_total", "total must be 0–100")
-        return
-    config = _config_from_entry(entry)
-    reports = _reports_block(config)
-    parts_raw = msg.get("parts") if isinstance(msg.get("parts"), dict) else {}
-    row = {"date": date, "at": datetime.now(timezone.utc).isoformat(), "total": int(round(float(total))),
-           "parts": {str(k)[:24]: int(round(_awc_num(v, 0, 0, 100))) for k, v in parts_raw.items()
-                     if isinstance(v, (int, float)) and not isinstance(v, bool)}}
-    log = [r for r in (reports.get("scoreLog") or []) if isinstance(r, dict) and r.get("date") != date]
-    log.insert(0, row)
-    reports["scoreLog"] = log
-    _normalise_reports(config)
-    config = await _async_save_config(hass, entry, config)
-    connection.send_result(msg["id"], {"scoreLog": (config.get("reports") or {}).get("scoreLog", [])[:14]})
+    reports = _config_from_entry(entry).get("reports") or {}
+    connection.send_result(msg["id"], {"scoreLog": reports.get("scoreLog", [])[:14]})
 
 
 @websocket_api.websocket_command({
@@ -27626,6 +27677,12 @@ async def _async_schedule_cooling_tick(
     _arm()
 
 
+def _start_health_monitor(hass: HomeAssistant, entry: OpenReefConfigEntry) -> None:
+    health_monitor.start(
+        hass, entry, CONF_SETTINGS, lambda: _config_from_entry(entry),
+        functools.partial(_health_answer, hass), functools.partial(_health_record, hass, entry))
+
+
 async def _async_setup_heater_monitor(hass: HomeAssistant, entry: OpenReefConfigEntry) -> None:
     async def notify(config, notification_id, title, message):
         await _async_send_mode_notification(hass, config, notification_id, title, message)
@@ -29266,6 +29323,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: OpenReefConfigEntry) -> 
     await _async_finalize_orphaned_feed_sessions(hass, entry)
     await _async_setup_vision(hass, entry, normalised)
     await beta_feedback.async_start(hass, entry)  # BETA-FEEDBACK: remove after beta
+    _start_health_monitor(hass, entry)
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
 
 
@@ -29399,6 +29458,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: OpenReefConfigEntry) ->
         # Preserve stop timers and recovery stamps. New starts stay blocked by
         # the unloading marker until a later successful unload/setup cycle.
         return False
+    if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+        return False
+    health_monitor.stop(hass)
     _clear_mode_timer(hass)
     _clear_equipment_timers(hass)
     _clear_max_off_timers(hass)
