@@ -35,6 +35,12 @@ api:
 ota:
   - platform: esphome
     encryption:
+    # The main loop stops during an upload, and ato_max_run and the float and leak
+    # cutoffs stop with it. So the ATO pump goes off before it starts.
+    on_begin:
+      then:
+        - script.stop: ato_timed_run
+        - switch.turn_off: ato_pump_relay
 
 wifi:
   ssid: !secret wifi_ssid
