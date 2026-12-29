@@ -38807,6 +38807,7 @@ ${parts.buttons}
             -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
           }
           .tabs::-webkit-scrollbar { display: none; }
+          .maint-notice { top: 70px; }
           .subnav { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin: 0 calc(-1 * var(--or-page-pad, 12px)) 12px; padding: 0 var(--or-page-pad, 12px); }
           .subnav::-webkit-scrollbar { display: none; }
           .subnav button { flex: 0 0 auto; white-space: nowrap; }
