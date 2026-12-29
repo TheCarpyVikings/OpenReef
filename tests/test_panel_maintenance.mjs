@@ -661,4 +661,51 @@ test("test_the_demo_view_never_calls_home", async () => {
   assertEqual(panel._maintenanceCompletions("subject").length, 0);
 });
 
+// --- "Unsaved changes" after a job is logged --------------------------------
+// Each of these saves by itself. What the page says is whatever the last
+// render drew, so the last render has to come after the save has landed.
+
+async function savingPanel(task = {}) {
+  const panel = await takeBackPanel({ completions: [] });
+  panel._config.maintenance.tasks.subject = { ...panel._config.maintenance.tasks.subject, ...task };
+  delete panel._setDirty;
+  panel.drawn = [];
+  panel._render = () => { panel.drawn.push(panel._dirtySaveNotice()); };
+  return panel;
+}
+
+function lastDrawn(panel) {
+  return panel.drawn[panel.drawn.length - 1];
+}
+
+test("test_done_leaves_no_unsaved_changes_bar", async () => {
+  const panel = await savingPanel();
+  await panel._completeTask("subject");
+  assertEqual(panel.calls.filter((msg) => msg.type === "openreef/save_config").length, 1, "it saved");
+  assertEqual(lastDrawn(panel), "", "the page was drawn after the save landed");
+});
+
+for (const [name, press] of [
+  ["skip", (panel) => panel._skipTask("subject")],
+  ["snooze", (panel) => panel._snoozeTask("subject", 3)],
+  ["resume", (panel) => panel._resumeTask("subject")],
+  ["add_task", (panel) => panel._addMaintenanceTask("Scrub the overflow")],
+  ["remove_task", (panel) => panel._removeMaintenanceTask("subject")],
+  ["suggested_tasks", (panel) => panel._loadSuggestedTasks()],
+]) {
+  test(`test_${name}_leaves_no_unsaved_changes_bar`, async () => {
+    const panel = await savingPanel({ snoozedUntil: "2099-01-01T00:00:00+00:00" });
+    await press(panel);
+    assertEqual(panel.calls.filter((msg) => msg.type === "openreef/save_config").length, 1, "it saved");
+    assertEqual(lastDrawn(panel), "", "the page was drawn after the save landed");
+  });
+}
+
+test("test_a_save_that_fails_keeps_the_unsaved_changes_bar", async () => {
+  const panel = await savingPanel();
+  panel._callWS = async () => { throw new Error("offline"); };
+  await panel._skipTask("subject").catch(() => {});
+  assert(lastDrawn(panel).includes("Unsaved changes"), "still true, so still said");
+});
+
 await runTests();

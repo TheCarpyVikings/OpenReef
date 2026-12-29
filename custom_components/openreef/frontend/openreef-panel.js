@@ -14942,6 +14942,13 @@ const rigSteps = [
     } catch (err) {
       this._cultures.error = (err && err.message) || "That didn't work — try again.";
     }
+    // A press on the NPS page's shelf or strip is answered on that page; the
+    // Cultures tab's own notice is somewhere the keeper is not looking.
+    if (this._activeTab === "nps" && this._nps) {
+      this._nps.error = this._cultures.error;
+      this._nps.message = this._cultures.message;
+      this._nps.noticeScope = "";
+    }
     this._culturesLoadSummary(true);
     return succeeded;
   }
@@ -17630,6 +17637,7 @@ const rigSteps = [
           <p class="eyebrow" style="margin:0;">Food pumps</p>
           <button class="secondary compact-button" data-action="tab" data-id="settings" data-section="nps" data-scroll="or-section-nps">Add / configure</button>
         </div>
+        ${pumpCards && this._doserMessage ? `<div class="setting-card subtle-card"><small>${this._escape(this._doserMessage)}</small></div>` : ""}
         ${pumpCards ? `<div class="dosing-grid">${pumpCards}</div>`
           : `<p class="hint">No food pumps yet — add one in Settings → Automated NPS system. Hand-feeding? The shelf below still tracks every bottle.</p>`}
       </article>`;
@@ -17805,8 +17813,12 @@ const rigSteps = [
     const safe = (fn, fallback) => { try { return fn() ?? fallback; } catch { return fallback; } };
     const cards = group.pages.map(([id, label]) => {
       if (id === "awc") {
-        const text = safe(() => this._awcSummary?.summary?.scheduleText, "");
-        return this._hubCard(id, label, text ? "scheduled" : "manual", text || "drain, fill, log — the tank's turnover", "ok");
+        // The saved schedule decides the word; the summary only adds its
+        // plain-English line once something has fetched it.
+        const awc = this._config?.automaticWaterChange;
+        const scheduled = Boolean(awc?.enabled && awc?.schedule?.enabled);
+        const text = scheduled ? safe(() => this._awcSummary?.summary?.scheduleText, "") : "";
+        return this._hubCard(id, label, scheduled ? "scheduled" : "manual", text || "drain, fill, log — the tank's turnover", "ok");
       }
       if (id === "dosing") {
         const count = safe(() => Object.values(this._doserChannels()).filter((c) => c?.enabled).length, 0);
@@ -27942,7 +27954,6 @@ const rigSteps = [
     const mappedSensors = sensors.filter(([, sensor]) => sensor.entity_id).length;
     const armedEquipment = equipment.filter(([, item]) => item.armed).length;
     const mappedEnergy = this._energyTotalMappings().filter(([, energyKey]) => this._config.energy[energyKey]).length;
-    const noEnabledSensors = !sensors.length;
     const health = this._reefHealthScore(sensors, equipment, sensorAlerts, interlocks);
     // The headline, the counter and the list are ONE answer, so they are derived from
     // the list itself. They used to be computed in parallel from the raw inputs, and
@@ -27958,6 +27969,12 @@ const rigSteps = [
     const attentionCount = issueRows.filter((row) => row.severity === "critical" || row.severity === "warning").length;
     const attentionStatus = issueCritical ? "critical" : "warning";
     const status = issueCritical ? "Action needed" : attentionCount ? "Watch closely" : "All systems nominal";
+    // The sentence under the headline names six counts. Rows of any other kind
+    // (a job due, a bottle low, a stopped display wavemaker, an unmapped sensor)
+    // turn the headline too, so they are counted beside them: each sensor alert
+    // and interlock is one row, missing mappings share one, armed devices share one.
+    const namedRows = sensorAlerts.length + interlocks.length + (missing.length ? 1 : 0) + (armedUnavailable.length ? 1 : 0);
+    const otherRows = Math.max(0, attentionCount - namedRows);
     const cards = this._missionCards();
     const trust = this._trustCheckData();
     const dosing = this._dosingEnabled() ? this._dosingMissionState() : null;
@@ -28000,11 +28017,11 @@ const rigSteps = [
 
     return `
       <section class="stack">
-        <div class="hero ${sensorSummary.criticalCount || armedUnavailable.length ? "danger-border" : sensorSummary.warningCount || sensorSummary.contextCount || missing.length || noEnabledSensors || interlocks.length ? "warning-border" : "ok-border"}">
+        <div class="hero ${issueCritical ? "danger-border" : attentionCount ? "warning-border" : "ok-border"}">
           <div>
             <p class="eyebrow">Mission Control</p>
             <h2>${status}</h2>
-            <p>${sensorSummary.criticalCount} critical alert(s), ${sensorSummary.warningCount} warning(s), ${sensorSummary.contextCount} context warning(s), ${interlocks.length} interlock warning(s), ${missing.length} missing mapping(s), ${armedUnavailable.length} armed device issue(s).</p>
+            <p>${sensorSummary.criticalCount} critical alert(s), ${sensorSummary.warningCount} warning(s), ${sensorSummary.contextCount} context warning(s), ${interlocks.length} interlock warning(s), ${missing.length} missing mapping(s), ${armedUnavailable.length} armed device issue(s)${otherRows ? `, ${otherRows} more to check below` : ""}.</p>
           </div>
           <div class="actions">
             ${this._pulseEnabled() ? `<button class="secondary" data-action="open-pulse" title="Full-screen presentation mode">✨ Present</button>` : ""}
@@ -28472,10 +28489,13 @@ const rigSteps = [
     }
     const states = st?.summary?.shelf?.products || {};
     const products = this._config?.consumables?.products || {};
+    // The hatchery's and the rack's own entries are not saved products: the
+    // summary carries their names.
+    const live = st?.summary?.shelf?.live || {};
     const rows = [];
     Object.entries(states).forEach(([pid, s]) => {
       if (!s || typeof s !== "object") return;
-      const name = products[pid]?.name || pid;
+      const name = products[pid]?.name || live[pid]?.name || pid;
       if (s.empty) rows.push(["critical", `${name} is empty`, "Refill or replace the bottle before its next dose.", "nps"]);
       else if (s.expiry?.status === "expired") rows.push(["critical", `${name} has expired`, "Past its opened shelf life — replace it before the next dose.", "nps"]);
       else if (s.low) rows.push(["warning", `${name} running low`, `${s.percent != null ? `${Math.round(s.percent)}% left` : "Nearly out"}${s.daysUntilEmpty != null ? ` · ≈${s.daysUntilEmpty} days at the current rate` : ""} — time to reorder.`, "nps"]);
@@ -34812,6 +34832,13 @@ const rigSteps = [
     return `<div class="notice info-notice feed-overview-head maint-notice" role="status"><span>${this._escape(notice.text)}</span><div class="button-row">${notice.undo ? `<button class="secondary compact-button" data-action="take-back-completion" data-entry="${this._escape(notice.undo)}">Undo</button>` : ""}<button class="secondary compact-button" data-action="maintenance-notice-dismiss">Dismiss</button></div></div>`;
   }
 
+  // These taps save themselves. Draw the page again once the save has landed,
+  // or it goes on saying "Unsaved changes" until something else redraws it.
+  async _persistAndRedraw() {
+    await this._persistConfigSilently();
+    this._render();
+  }
+
   // Skip this occurrence: log a (non-counting) skip entry + snooze past the next
   // occurrence, so it stops nagging this cycle without resetting the cadence.
   async _skipTask(id) {
@@ -34836,7 +34863,7 @@ const rigSteps = [
     this._setDirty(true);
     this._recordActivity(`Maintenance skipped: ${task.label}`, "warning");
     this._render();
-    await this._persistConfigSilently();
+    await this._persistAndRedraw();
   }
 
   async _snoozeTask(id, days) {
@@ -34847,7 +34874,7 @@ const rigSteps = [
     this._setDirty(true);
     this._recordActivity(`Maintenance snoozed ${span}d: ${task.label}`);
     this._render();
-    await this._persistConfigSilently();
+    await this._persistAndRedraw();
   }
 
   async _resumeTask(id) {
@@ -34857,7 +34884,7 @@ const rigSteps = [
     this._setDirty(true);
     this._recordActivity(`Maintenance resumed: ${task.label}`);
     this._render();
-    await this._persistConfigSilently();
+    await this._persistAndRedraw();
   }
 
   // Delete and Undo. The integration takes the job out and returns its litres;
@@ -34894,7 +34921,7 @@ const rigSteps = [
     this._setDirty(true);
     this._recordActivity(`Added maintenance task: ${label || "Task"}`);
     this._render();
-    await this._persistConfigSilently();
+    await this._persistAndRedraw();
   }
 
   async _removeMaintenanceTask(id) {
@@ -34907,7 +34934,7 @@ const rigSteps = [
     this._setDirty(true);
     this._recordActivity(`Removed maintenance task: ${label}`, "warning");
     this._render();
-    await this._persistConfigSilently();
+    await this._persistAndRedraw();
   }
 
   async _loadSuggestedTasks() {
@@ -34931,7 +34958,7 @@ const rigSteps = [
     this._setDirty(true);
     this._recordActivity(added ? `Loaded ${added} suggested maintenance task(s)` : "Suggested maintenance tasks already present");
     this._render();
-    await this._persistConfigSilently();
+    await this._persistAndRedraw();
   }
 
   _pulseSettings(forceOpen = false) {

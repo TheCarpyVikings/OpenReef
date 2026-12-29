@@ -929,6 +929,34 @@ def _lamp_minutes_today(state: dict[str, Any], now_local: datetime) -> float:
     return max(0.0, minutes)
 
 
+def _light_in_last_window(jar: dict[str, Any], window: dict[str, Any], now_local: datetime,
+                          delivered_today: float, lamp_h_today: float) -> tuple[float | None, str]:
+    """The light the last finished window delivered, and the words for when.
+
+    The card's count restarts at local midnight. A window that opened yesterday
+    is read from yesterday's count (the daily row the tick wrote at the roll,
+    or the counters still in state just before it) plus the lamp's hours since
+    midnight. ``None`` when yesterday left no record: nothing is said."""
+    opened = _parse_iso(window["onAt"]).astimezone(now_local.tzinfo)
+    if opened.date() == now_local.date():
+        return delivered_today, "today"
+    midnight = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
+    state = jar.get("state") if isinstance(jar.get("state"), dict) else {}
+    yesterday = None
+    if str(state.get("lightDay") or "") == opened.date().isoformat():
+        yesterday = (_lamp_minutes_today(state, midnight - timedelta(microseconds=1)) / 60.0
+                     + (delivered_today - lamp_h_today))
+    else:
+        for at, row in reversed(_chronological(jar.get("history"))):
+            if row.get("event") == "light" and at.astimezone(now_local.tzinfo).date() == opened.date():
+                yesterday = _f(row.get("lightH"))
+                break
+    if yesterday is None:
+        return None, ""
+    closed = _parse_iso(window["offAt"]).astimezone(now_local.tzinfo)
+    return round(yesterday + lamp_h_today, 1), "yesterday" if closed <= midnight else "in its last window"
+
+
 def light_state(jar: dict[str, Any], cad: dict[str, float], now_local: datetime, sun: Any = None,
                 plug_state: Any = None) -> dict[str, Any]:
     """The vessel's light as the card says it (doc §5.6): the mode, today's
@@ -974,9 +1002,11 @@ def light_state(jar: dict[str, Any], cad: dict[str, float], now_local: datetime,
             status = "watch"
             what = "unavailable" if str(plug_state or "") in ("unavailable", "unknown", "") else "off"
             line = f"lamp {what} {hours_in:g} h into its window"
-        elif window.get("over") and delivered is not None and delivered < LIGHT_LOST_DAY_H:
-            status = "act"
-            line = f"{delivered:g} h of light today — the culture lost a day of light; expect the split to slip"
+        elif window.get("over") and delivered is not None:
+            got, when = _light_in_last_window(jar, window, now_local, delivered, lamp_h)
+            if got is not None and got < LIGHT_LOST_DAY_H:
+                status = "act"
+                line = f"{got:g} h of light {when} — the culture lost a day of light; expect the split to slip"
         if mode == "sun+lamp":
             if daylight is None:
                 sun_words = "no sun entity — the lamp runs on its on-at time instead"

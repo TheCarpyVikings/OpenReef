@@ -3013,4 +3013,50 @@ test("auto-bind leaves ambiguous pumps for explicit selection", async () => {
   assert(panel._doserMessage.includes("multiple matching devices"), "explain manual selection");
 });
 
+// --- A press on the NPS page is answered on the NPS page ---------------------
+// The food pumps and the rack's bottle have their own tabs, and their answers
+// used to be kept for those tabs only.
+
+test("test_a_refused_food_pump_press_is_shown_beside_the_food_pumps", async () => {
+  const panel = await npsPanel();
+  panel._doserMessage = "Dose blocked: the pump is not calibrated.";
+  const html = panel._npsTab();
+  const pumps = html.slice(html.indexOf('<p class="eyebrow" style="margin:0;">Food pumps</p>'));
+  assert(pumps.includes("Dose blocked: the pump is not calibrated."), "the refusal is nowhere on the page");
+  assert((html.match(/Dose blocked/g) || []).length === 1, "said once");
+  panel._doserMessage = "";
+  assert(!panel._npsTab().includes("subtle-card"), "and nothing is drawn when there is nothing to say");
+});
+
+async function rackPress(tab, reply) {
+  const panel = await npsPanel();
+  panel._activeTab = tab;
+  panel._nps.noticeScope = "hatchery";
+  panel._cultures = { summary: { bottle: { doseMl: 25 }, jars: [] }, at: 0, loading: false, error: "", message: "", demo: false };
+  panel._render = () => {};
+  panel._npsLoadSummary = () => {};
+  panel._culturesLoadSummary = () => {};
+  panel._callWS = async () => { if (reply instanceof Error) throw reply; return reply; };
+  await panel._culturesCall({ type: "openreef/cultures_bottle", action: "fed", ml: 25 }, "Fed 25 ml of rotifers.");
+  return panel;
+}
+
+test("test_a_refused_rotifer_feed_from_the_nps_page_is_shown_on_it", async () => {
+  const panel = await rackPress("nps", new Error("The rotifer bottle only holds 10 ml."));
+  const html = panel._npsTab();
+  assert(html.includes("The rotifer bottle only holds 10 ml."), "the refusal is nowhere on the page");
+  assert(html.indexOf("The rotifer bottle only holds 10 ml.") < html.indexOf("nps-specialist-station"), "in the page's own banner");
+});
+
+test("test_a_rotifer_feed_from_the_nps_page_says_it_worked", async () => {
+  const panel = await rackPress("nps", {});
+  assert(panel._npsTab().includes("Fed 25 ml of rotifers."), "the press looks as if it did nothing");
+});
+
+test("test_a_press_on_the_cultures_tab_leaves_the_nps_page_alone", async () => {
+  const panel = await rackPress("cultures", new Error("The rotifer bottle only holds 10 ml."));
+  assert(panel._nps.error === "" && panel._nps.noticeScope === "hatchery", JSON.stringify(panel._nps.error));
+  assert(panel._cultures.error === "The rotifer bottle only holds 10 ml.", panel._cultures.error);
+});
+
 runTests();
