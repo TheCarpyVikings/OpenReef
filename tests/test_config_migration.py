@@ -825,6 +825,58 @@ def test_livestock_migrates_the_nps_tick_list_once_and_derives_it_after():
     assert normalise(third)["nps"]["species"] == []
 
 
+# --- test results: a full history lets the oldest go, never the newest ---------
+
+def _results(count, start="2026-01-01"):
+    from datetime import date, timedelta
+    first = date.fromisoformat(start)
+    return [{"id": f"r{n}", "timestamp": f"{(first + timedelta(days=n)).isoformat()}T09:00:00+00:00",
+             "value": 8.0} for n in range(count)]
+
+
+def _kept_ids(readings):
+    kept = normalise({"manualReadings": {"alkalinity": readings}})["manualReadings"]["alkalinity"]
+    return [entry["id"] for entry in kept]
+
+
+def test_a_new_result_is_kept_when_the_history_is_full():
+    # The panel and the record_manual_reading service both add the new result
+    # at the end. The first 250 were kept, so the 251st was thrown away.
+    new = {"id": "new", "timestamp": "2027-06-01T09:00:00+00:00", "value": 8.4}
+    full = _results(250)
+    kept = _kept_ids([*full, new])
+    assert len(kept) == 250 and "new" in kept
+    assert "r0" not in kept and "r1" in kept                    # the oldest one went
+    # The panel saves its own list newest first, then adds the new one.
+    kept = _kept_ids([*reversed(full), new])
+    assert len(kept) == 250 and "new" in kept and "r0" not in kept
+
+
+def test_results_under_the_limit_keep_their_order():
+    rows = _results(3)
+    assert _kept_ids([rows[2], rows[0], rows[1]]) == ["r2", "r0", "r1"]
+
+
+def test_full_history_sorts_by_time_not_by_text():
+    # A bare date, a Z stamp and an offset stamp are all real inputs, and an
+    # unreadable one must be the first to go rather than stop the load.
+    full = _results(248)
+    odd = [{"id": "date", "timestamp": "2027-06-01", "value": 8.0},
+           {"id": "zulu", "timestamp": "2027-06-02T09:00:00Z", "value": 8.0},
+           {"id": "junk", "timestamp": "zzz", "value": 8.0},
+           {"id": "edge", "timestamp": "0001-01-01T00:00:00+05:00", "value": 8.0}]
+    kept = _kept_ids([*odd, *full])
+    assert len(kept) == 250
+    assert "date" in kept and "zulu" in kept
+    assert "junk" not in kept and "edge" not in kept
+
+
+def test_a_result_that_cannot_be_read_takes_no_place():
+    full = _results(250)
+    assert _kept_ids([{"id": "bad", "timestamp": "2027-01-01", "value": "?"}, *full]) == [
+        entry["id"] for entry in full]
+
+
 # --- tiny standalone runner (so this works without pytest installed) ---
 
 def _main() -> int:

@@ -53,7 +53,7 @@ CORAL_SPECIES = (
 )
 CORAL_COLOURS = ("purple", "pink", "green", "teal", "orange", "red", "gold", "blue")
 CORAL_SCAPES = ("island", "twinpeaks", "slope", "arch", "pillars", "peninsula", "valley")
-INTEGRATION_VERSION = "0.7.246"
+INTEGRATION_VERSION = "0.7.247"
 
 # Legacy key: the removed Guardian avatar stored its API keys here, outside the
 # CONF_SETTINGS blob. Kept only so setup can strip the stale secrets on load.
@@ -125,6 +125,7 @@ VISION_NOTIFY_COOLDOWN_S = 6 * 3600         # per-alert-key cooldown between pus
 # Parameters the advisory Dosing & Consumption Advisor tracks. These are the
 # consumable chemistry parameters a doser/Trident owner replenishes daily.
 DOSING_PARAMETERS = ("alkalinity", "calcium", "magnesium")
+MANUAL_READINGS_MAX = 250  # results kept per test; past this the oldest goes
 MANUAL_TEST_PARAMETERS = (
     "alkalinity",
     "calcium",
@@ -1802,6 +1803,7 @@ DEFAULT_CORE_CONFIG = {
             "exchangeBaselineNetMl": 0,             # SIGNED drained−filled at exchange-leg start (resume band)
             "pausedReason": "",
             "atoSuspendedUntil": "",
+            "atoTurnedOff": [],                     # ATO equipment this change switched off, owed a turn-on
         },
         "history": [],                              # [{completedAt, drainedL, filledL, method, partial, notes}]
         "todayLitres": 0,

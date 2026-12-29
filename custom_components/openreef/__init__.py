@@ -126,6 +126,7 @@ from .const import (
     EQUIPMENT_MAX_OFF_MAX_SECONDS,
     ICP_REPORTS_MAX,
     MANUAL_TEST_CADENCE_PRESETS,
+    MANUAL_READINGS_MAX,
     MANUAL_TEST_PARAMETERS,
     MAINTENANCE_MIXING_RETEST_TASK_ID,
     MAINTENANCE_SOURCE_MIXING,
@@ -2339,6 +2340,7 @@ def _normalise_awc_config(config: dict[str, Any]) -> None:
         "exchangeBaselineNetMl": baseline_net,
         "pausedReason": _awc_str(raw_state.get("pausedReason"), 200),
         "atoSuspendedUntil": _awc_str(raw_state.get("atoSuspendedUntil"), 40),
+        "atoTurnedOff": _awc_ato_turned_off(raw_state),
         "anomalyWarned": bool(raw_state.get("anomalyWarned", False)),
         "scheduleArmedAt": _awc_str(raw_state.get("scheduleArmedAt"), 40),
         "blockedSlotKey": _awc_str(raw_state.get("blockedSlotKey"), 40),
@@ -3608,7 +3610,7 @@ def _normalise_core_config(settings: Any) -> dict[str, Any]:
             if not isinstance(entries, list):
                 continue
             safe_entries: list[dict[str, Any]] = []
-            for index, item in enumerate(entries[:250]):
+            for index, item in enumerate(entries):
                 if not isinstance(item, dict):
                     continue
                 try:
@@ -3654,7 +3656,7 @@ def _normalise_core_config(settings: Any) -> dict[str, Any]:
                 if display_unit:
                     entry["displayUnit"] = display_unit
                 safe_entries.append(entry)
-            normalised_readings[parameter] = safe_entries
+            normalised_readings[parameter] = _newest_readings(safe_entries)
         config["manualReadings"] = normalised_readings
 
     # ICP test importer — re-validate every stored report authoritatively (recompute
@@ -4561,6 +4563,26 @@ def _parse_datetime(value: Any) -> datetime | None:
     if parsed.tzinfo is None:
         return parsed.replace(tzinfo=timezone.utc)
     return parsed.astimezone(timezone.utc)
+
+
+def _newest_readings(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep the newest MANUAL_READINGS_MAX results of one test, in the order given.
+
+    A new result is added at the END, by the panel and by record_manual_reading
+    alike, so a plain ``[:limit]`` threw every new result away once a history was
+    full. A timestamp nobody can read counts as the oldest."""
+    if len(entries) <= MANUAL_READINGS_MAX:
+        return entries
+    oldest = datetime.min.replace(tzinfo=timezone.utc)
+
+    def taken_at(index: int) -> tuple[datetime, int]:
+        try:
+            return _parse_datetime(entries[index].get("timestamp")) or oldest, index
+        except OverflowError:  # an offset that lands before year 1
+            return oldest, index
+
+    keep = set(sorted(range(len(entries)), key=taken_at, reverse=True)[:MANUAL_READINGS_MAX])
+    return [entry for index, entry in enumerate(entries) if index in keep]
 
 
 def _alert_mute_until(
@@ -8321,6 +8343,12 @@ async def _async_awc_kill_equipment_profile(
         state = hass.states.get(switch_entity)
         if state is not None and state.state == "off":
             continue
+        if profile == "ato" and state is not None and state.state == "on":
+            # File it BEFORE the command: only what a change switched off is ever
+            # switched back on, and a lost reply must not lose the record.
+            awc_state = _awc_cfg(config).setdefault("state", {})
+            awc_state["atoTurnedOff"] = list(dict.fromkeys(
+                [*_awc_ato_turned_off(awc_state), equipment_id]))
         try:
             await hass.services.async_call(
                 "switch", "turn_off", {ATTR_ENTITY_ID: switch_entity},
@@ -8337,6 +8365,144 @@ async def _async_awc_kill_equipment_profile(
             confirmed = False
             _LOGGER.exception("Failed to stop %s equipment %s", profile, equipment_id)
     return confirmed
+
+
+def _awc_ato_turned_off(state: Any) -> list[str]:
+    """The ATO equipment ids a water change switched off and still owes a turn-on."""
+    raw = state.get("atoTurnedOff") if isinstance(state, dict) else None
+    return list(dict.fromkeys(
+        item[:120] for item in (raw if isinstance(raw, list) else [])
+        if isinstance(item, str) and item))[:20]
+
+
+def _awc_ato_wait_reason(
+    hass: HomeAssistant, config: dict[str, Any], equipment_id: str, mapped: dict[str, Any],
+) -> tuple[str, bool]:
+    """Why this ATO may not come back on yet, and whether that is worth an alarm."""
+    label = _equipment_label(equipment_id, mapped)
+    mode = config.get("mode") if isinstance(config.get("mode"), dict) else {}
+    active = str(mode.get("active") or "running")
+    if active != "running":
+        try:
+            wants = _equipment_for_mode(config, active).get(equipment_id)
+        except ServiceValidationError:  # the mode has been deleted
+            wants = None
+        if wants == "off":
+            return f"{_mode_label(config, active)} mode keeps {label} off", False
+    live = _awc_live_state(hass, config)
+    if live.get("leak"):
+        return "the leak sensor is wet", True
+    if live.get("highLevel"):
+        return "the high-level sensor says the tank is full", True
+    if live.get("leakUnknown") or live.get("highLevelUnknown"):
+        return "a leak or high-level sensor is not answering", True
+    blocked = _ato_return_pump_block_reason(hass, config)
+    if blocked:
+        return blocked, True
+    switch = hass.states.get(_normalise_entity_id(mapped.get("switch_entity_id")))
+    if switch is None or switch.state in UNAVAILABLE_STATES:
+        return f"{label} is not answering", True
+    return "", False
+
+
+async def _async_awc_resume_ato(hass: HomeAssistant, config: dict[str, Any], context: Any) -> bool:
+    """Switch the ATO back on after a change: exactly the plugs the change switched
+    off, and only when it is safe. Returns True while any of them still waits.
+
+    Before this, the hold-off ended with "ATO resumed" in the log and the plug
+    still off: only the ATO safety schedule ever switched it on again, so a tank
+    without one stopped topping up. Caller holds the AWC lock and saves."""
+    state = _awc_cfg(config).get("state", {})
+    owed = _awc_ato_turned_off(state)
+    if not owed or _awc_sim_enabled(config):
+        return False
+    runtime = hass.data.setdefault(DOMAIN, {}).setdefault(AWC_RUNTIME, {})
+    if (config.get("interlocks") or {}).get("atoDutyCycleEnabled"):
+        state["atoTurnedOff"] = []  # the safety schedule owns the power windows
+        _append_activity(config, "Water change over: the ATO is back on its safety schedule", "control")
+        return False
+    armed = dict(_armed_ato_equipment(config))
+    waiting: list[str] = []
+    back: list[str] = []
+    reasons: dict[str, bool] = {}
+    for equipment_id in owed:
+        mapped = armed.get(equipment_id)
+        if mapped is None:
+            _append_activity(
+                config, f"ATO left off after the water change: OpenReef no longer controls {equipment_id}",
+                "warning")
+            continue
+        switch_entity = _normalise_entity_id(mapped.get("switch_entity_id"))
+        live = hass.states.get(switch_entity)
+        if live is not None and live.state == "on":
+            # Switched on by hand, or by our own last try with a slow reply.
+            back.append(_equipment_label(equipment_id, mapped))
+            continue
+        reason, alarm = _awc_ato_wait_reason(hass, config, equipment_id, mapped)
+        if not reason:
+            try:
+                await hass.services.async_call(
+                    "switch", "turn_on", {ATTR_ENTITY_ID: switch_entity},
+                    blocking=True, context=context)
+                for attempt in range(11):
+                    live = hass.states.get(switch_entity)
+                    if live is not None and live.state == "on":
+                        break
+                    if attempt == 10:
+                        raise RuntimeError("ATO ON was not confirmed")
+                    await asyncio.sleep(0.2)
+                back.append(_equipment_label(equipment_id, mapped))
+                continue
+            except Exception:  # noqa: BLE001 - keep it on the list and try again
+                _LOGGER.exception("Could not switch the ATO %s back on", equipment_id)
+                reason, alarm = f"{_equipment_label(equipment_id, mapped)} did not switch on", True
+        waiting.append(equipment_id)
+        reasons[reason] = alarm
+    state["atoTurnedOff"] = waiting
+    if back:
+        _append_activity(config, f"ATO back on after the water change: {', '.join(back)}", "control")
+    if not waiting:
+        runtime.pop("atoWait", None)
+        return False
+    # Say why, once per reason, and only from the third try: after a restart a
+    # plug is often missing for a moment.
+    wait = runtime.setdefault("atoWait", {"tries": 0, "said": []})
+    wait["tries"] += 1
+    if wait["tries"] >= 3:
+        for reason, alarm in reasons.items():
+            if reason in wait["said"]:
+                continue
+            wait["said"].append(reason)
+            message = f"ATO still off after the water change: {reason}. It comes back on when that clears"
+            _append_activity(config, message, "warning" if alarm else "control")
+            if alarm:
+                await _async_awc_notify(
+                    hass, config, "pausedFault", "openreef_awc_ato_waiting", "The ATO is still off", message)
+    return True
+
+
+async def _async_awc_leave_ato_off(hass: HomeAssistant, config: dict[str, Any], why: str) -> None:
+    """Hand a switched-off ATO to the keeper instead of switching it back on, and
+    say so where they will see it. Caller saves."""
+    if _awc_sim_enabled(config):
+        return
+    state = _awc_cfg(config).get("state", {})
+    owed = _awc_ato_turned_off(state)
+    state["atoTurnedOff"] = []
+    if not owed or (config.get("interlocks") or {}).get("atoDutyCycleEnabled"):
+        return
+    labels = []
+    for equipment_id, mapped in _armed_ato_equipment(config):
+        live = hass.states.get(_normalise_entity_id(mapped.get("switch_entity_id")))
+        if equipment_id in owed and (live is None or live.state != "on"):
+            labels.append(_equipment_label(equipment_id, mapped))
+    if not labels:
+        return
+    message = (f"{', '.join(labels)} {'is' if len(labels) == 1 else 'are'} still off. {why} "
+               "Check the water level and salinity, then switch the ATO on yourself")
+    _append_activity(config, message, "warning")
+    await _async_awc_notify(
+        hass, config, "pausedFault", "openreef_awc_ato_left_off", "The ATO is still off", message)
 
 
 def _awc_bump_odometer(awc: dict[str, Any], role: str, seconds: float = 0.0, starts: int = 0) -> None:
@@ -8786,6 +8952,7 @@ async def _async_awc_begin_exchange(
 async def _async_awc_suspend_ato(hass: HomeAssistant, config: dict[str, Any], context: Any) -> None:
     """Actively turn off any armed ATO equipment; the safety-block gate then keeps it
     off for the whole change + hold-off."""
+    hass.data.setdefault(DOMAIN, {}).setdefault(AWC_RUNTIME, {}).pop("atoWait", None)
     if not await _async_awc_kill_equipment_profile(hass, config, "ato", context):
         raise RuntimeError("ATO suspension could not be confirmed — no water change started")
 
@@ -9086,6 +9253,14 @@ async def _async_awc_abort(
         # A latched fault keeps dosing held (status "fault" drives _dosing_awc_suspended);
         # a plain abort releases the firmware suspend switch immediately.
         await _async_dosing_awc_suspend(hass, config, False, context)
+        short_l = drained_l - filled_l
+        if short_l > AWC_DEFAULT_MAX_INSTANT_IMBALANCE_L:
+            # Drained and not refilled: an ATO switched on now would make the
+            # difference up with fresh water and drop the salinity.
+            await _async_awc_leave_ato_off(
+                hass, config,
+                f"The water change stopped {short_l:.1f} L short of its refill, and topping that up "
+                "with fresh water would lower the salinity.")
     else:
         # A micro-change skipped the initial hold. A fault must assert it now,
         # rather than merely assuming an earlier normal-change hold exists.
@@ -9097,6 +9272,8 @@ async def _async_awc_abort(
         "Water change fault" if latch else "Water change aborted", reason,
     )
     await _async_save_config(hass, entry, config)
+    if not latch:
+        await _async_arm_awc_ato_restore(hass, entry, config)  # a plain stop gives the ATO back
 
 
 def _preserve_runtime_mode(stored: Any, incoming: dict[str, Any]) -> None:
@@ -10199,25 +10376,32 @@ async def _async_schedule_awc(
 
 
 async def _async_arm_awc_ato_restore(
-    hass: HomeAssistant, entry: OpenReefConfigEntry, config: dict[str, Any],
+    hass: HomeAssistant, entry: OpenReefConfigEntry, config: dict[str, Any], retry: bool = False,
 ) -> None:
-    """Arm the post-change ATO stabilization hold-off expiry: clears the suspension so
-    the ATO resumes normal control."""
+    """Arm the end of a change's hold on the ATO: when the stabilization hold-off
+    expires (at once when there is none), release dosing and switch the ATO back
+    on. ``retry`` comes back a minute later for an ATO that could not yet."""
     store = hass.data.setdefault(DOMAIN, {})
     old = store.pop(AWC_ATO_RESTORE_UNSUB, None)
     if old is not None:
         old()
-    until = _parse_datetime(_awc_cfg(config).get("state", {}).get("atoSuspendedUntil"))
-    if until is None:
+    awc_state = _awc_cfg(config).get("state", {})
+    until = _parse_datetime(awc_state.get("atoSuspendedUntil"))
+    if until is None and not _awc_ato_turned_off(awc_state):
         return
     now = datetime.now(timezone.utc)
-    run_at = until if until > now else now + timedelta(seconds=1)
+    if until is not None and until > now:
+        run_at = until
+    else:
+        run_at = now + timedelta(seconds=60 if retry else 1)
 
     async def _handle(_now: datetime) -> None:
         hass.data.setdefault(DOMAIN, {}).pop(AWC_ATO_RESTORE_UNSUB, None)
         latest_entry = _first_entry(hass)
         if latest_entry is None or latest_entry.entry_id != entry.entry_id:
             return
+        if hass.data.get(DOMAIN, {}).get("unloading"):
+            return  # the next setup arms this again
         # Fetch + mutate under the lock (R1): this timer previously raced the leg
         # handlers' saves with an unlocked read-modify-write of the whole config.
         async with _awc_lock(hass):
@@ -10230,10 +10414,20 @@ async def _async_arm_awc_ato_restore(
             u = _parse_datetime(state.get("atoSuspendedUntil"))
             if u is not None and u > datetime.now(timezone.utc):
                 return
+            # The newest activity line, not the count: the feed is capped.
+            before = (latest_config.get("activity") or [None])[:1], _awc_ato_turned_off(state)
+            held = bool(state.get("atoSuspendedUntil"))
             state["atoSuspendedUntil"] = ""
-            await _async_dosing_awc_suspend(hass, latest_config, False, None)
-            _append_activity(latest_config, "ATO resumed after water-change stabilization hold-off", "control")
-            await _async_save_config(hass, latest_entry, latest_config)
+            if held:
+                await _async_dosing_awc_suspend(hass, latest_config, False, None)
+                if not _awc_ato_turned_off(state) or _awc_sim_enabled(latest_config):
+                    _append_activity(latest_config, "Water-change stabilization hold-off over", "control")
+            waiting = await _async_awc_resume_ato(hass, latest_config, None)
+            after = (latest_config.get("activity") or [None])[:1], _awc_ato_turned_off(state)
+            if held or before != after:
+                await _async_save_config(hass, latest_entry, latest_config)
+            if waiting:
+                await _async_arm_awc_ato_restore(hass, latest_entry, latest_config, retry=True)
 
     store[AWC_ATO_RESTORE_UNSUB] = async_track_point_in_time(hass, _handle, run_at)
 
@@ -13087,6 +13281,8 @@ async def websocket_awc_acknowledge(
             "microChange": False, "calRunRole": "", "calRunEndsAt": "",
         })
         _append_activity(config, "Water change fault acknowledged and cleared", "control")
+        await _async_awc_leave_ato_off(
+            hass, config, "OpenReef switched it off for the water change that faulted.")
         hass.data.setdefault(DOMAIN, {}).setdefault(AWC_RUNTIME, {}).pop("emergencyFault", None)
         await _async_dosing_awc_suspend(hass, config, False, None)
         config = await _async_save_config(hass, entry, config)
@@ -13618,6 +13814,10 @@ async def websocket_awc_sim_set(
                 return
             sim.setdefault("hazards", {})[hazard] = bool(msg.get("value", True))
         config = await _async_save_config(hass, entry, config)
+        if msg.get("enabled") is False:
+            # The demo's own changes use the same timer, so a real hold-off that
+            # was running when the demo began has lost it. Pick it up again.
+            await _async_arm_awc_ato_restore(hass, entry, config)
     _awc_send(connection, msg, hass, config)
 
 
@@ -15278,21 +15478,29 @@ async def _async_dosing_ha_executor(
         dosed_today = _awc_num(state.get("haDosedTodayMl"), 0, 0, 1e6)
         if dosed_today + per_dose > ml_per_day + 0.01:
             continue  # today's plan is met — resuming later never boluses
-        night_interval = int(_awc_num(plan.get("nightIntervalMin"), 0, 0, 100000))
-        in_night = night_interval > 0 and awc_engine.within_window(
-            now_minutes, int(_awc_num(plan.get("nightStart"), 1320, 0, 1439)),
-            int(_awc_num(plan.get("nightEnd"), 480, 0, 1439)))
-        in_day = awc_engine.within_window(
-            now_minutes, int(_awc_num(plan.get("windowStart"), 0, 0, 1439)),
-            int(_awc_num(plan.get("windowEnd"), 0, 0, 1439)))
-        if in_night:
-            interval_min = night_interval
-        elif in_day:
-            interval_min = int(_awc_num(plan.get("dayIntervalMin"), 60, 1, 100000)) or 60
-        else:
+        # The same two questions, in the same order, as the pump firmware (and
+        # dosing._simulate_day): inside the set hours at all, then which pace.
+        # The plan ALWAYS carries a night interval; only nightPercent says that
+        # night weighting is on. Reading the interval as "on" gave a 10:00-18:00
+        # pump its whole day's volume from midnight.
+        if not awc_engine.within_window(
+                now_minutes, int(_awc_num(plan.get("windowStart"), 0, 0, 1439)),
+                int(_awc_num(plan.get("windowEnd"), 0, 0, 1439))):
             continue
+        interval_min = int(_awc_num(plan.get("dayIntervalMin"), 60, 1, 100000)) or 60
+        if _awc_num(plan.get("nightPercent"), 0, 0, 100) > 0 and awc_engine.within_window(
+                now_minutes, int(_awc_num(plan.get("nightStart"), 1320, 0, 1439)),
+                int(_awc_num(plan.get("nightEnd"), 480, 0, 1439))):
+            interval_min = int(_awc_num(plan.get("nightIntervalMin"), 0, 0, 100000)) or interval_min
         last = _parse_datetime(state.get("lastDoseAt"))
-        if last is not None and (now_utc - last).total_seconds() < interval_min * 60 - 5:
+        # lastDoseAt is when the last dose ENDED; the interval runs from start to
+        # start. Without the run time, a dose of more than a few seconds pushed
+        # the next one back a whole tick and the day came up short.
+        cal = channel.get("calibration") or {}
+        run_s = awc_engine.runtime_for_volume_s(
+            per_dose / 1000.0, _awc_num(cal.get("mlPerS"), 0, 0, 200), 1.0,
+            _awc_num(cal.get("spinUpMl"), 0, -50, 50))
+        if last is not None and (now_utc - last).total_seconds() + run_s < interval_min * 60 - 5:
             continue
         live = _dosing_live_state(hass, channel, config)
         live["dosedTodayMl"] = dosed_today
