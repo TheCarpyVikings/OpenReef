@@ -17,8 +17,10 @@ This code runs a live aquarium. A wrong pump or heater action can kill livestock
 - **Never touch real hardware.** Don't flash or OTA-upload firmware, don't call Home Assistant
   services or webhooks, don't publish MQTT messages, and don't toggle equipment. Write code and
   tests only. Validate firmware with `esphome config` / `esphome compile` at most.
-- **Never deploy.** Supabase migrations, Vercel deploys, GitHub releases and Home Assistant Marketplace (formerly HACS) publishing are
-  done by Reece.
+- **Never deploy.** Supabase migrations and Vercel deploys are done by Reece. A GitHub release,
+  which is what the Home Assistant Marketplace (formerly HACS) lists, goes out only when Reece
+  says that version can. The session that keeps the project makes it, never a build thread.
+  Merging to `main` updates nobody, because the Marketplace never lists `main`.
 - **Public repo:** never commit secrets, `.env` contents, hostnames or IPs of Reece's network,
   security audit write-ups, or details of unpatched vulnerabilities.
 
