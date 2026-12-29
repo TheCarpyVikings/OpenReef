@@ -566,4 +566,99 @@ test("test_task_card_links_to_its_trend_when_there_is_one", async () => {
   }
 });
 
+// --- taking a logged job back ----------------------------------------------
+
+const JOB = "2026-06-01T09:00:00+00:00";
+
+async function takeBackPanel({ reply, completions, mixing = false } = {}) {
+  const panel = await makePanel({
+    ...configForCase({ task: { label: "Water change", logsVolume: true }, completions: completions || [{ id: "a", timestamp: JOB, volume: 20, volumeUnit: "L" }] }),
+    ...(mixing ? { mixingStation: { enabled: true } } : {}),
+  });
+  panel._hass = {};
+  panel._configDirty = false;
+  panel._error = "";
+  panel._render = () => {};
+  panel._recordActivity = () => {};
+  panel._setDirty = (dirty) => { panel._configDirty = dirty; };
+  panel._readCompletionTimestamp = () => JOB;
+  panel.shadowRoot = { getElementById: () => null, querySelector: () => null };
+  panel._mixingLoadSummary = () => { panel.mixingReloads = (panel.mixingReloads || 0) + 1; };
+  panel.calls = [];
+  panel._callWS = async (msg) => {
+    panel.calls.push(JSON.parse(JSON.stringify(msg)));
+    if (msg.type === "openreef/save_config") return { config: JSON.parse(JSON.stringify(msg.config)) };
+    if (reply instanceof Error) throw reply;
+    return reply;
+  };
+  return panel;
+}
+
+test("test_delete_asks_the_integration_and_says_what_happened", async () => {
+  const saved = configForCase({ completions: [] });
+  const panel = await takeBackPanel({ mixing: true, reply: { result: { message: "Water change taken back, 17.5 L put back in the mix vessel." }, config: { ...saved, mixingStation: { enabled: true } } } });
+  await panel._takeBackCompletion("a");
+  assertEqual(JSON.stringify(panel.calls), JSON.stringify([{ type: "openreef/maintenance_take_back", entryId: "a" }]), "no whole-config save");
+  assertEqual(panel._maintenanceCompletions("subject").length, 0);
+  assertEqual(panel.mixingReloads, 1, "the vessel's level is read again");
+  const html = panel._maintenanceNoticeMarkup();
+  assert(html.includes("17.5 L put back"), html);
+  assert(!html.includes(">Undo<"), "taking back has nothing to undo");
+});
+
+test("test_a_refusal_leaves_the_job_and_shows_why", async () => {
+  const panel = await takeBackPanel({ reply: new Error("OpenReef logged that job itself, so it can't be taken back.") });
+  await panel._takeBackCompletion("a");
+  assertEqual(panel._maintenanceCompletions("subject").length, 1);
+  assert(panel._error.includes("logged that job itself"), panel._error);
+  assertEqual(panel._maintenanceNoticeMarkup(), "");
+});
+
+test("test_taking_back_keeps_settings_edits_not_saved_yet", async () => {
+  const panel = await takeBackPanel({ reply: { result: { message: "Water change taken back." }, config: configForCase({ completions: [] }) } });
+  panel._config.maintenance.tasks.subject.label = "Half-typed name";
+  panel._configDirty = true;
+  await panel._takeBackCompletion("a");
+  assertEqual(panel._maintenanceTask("subject").label, "Half-typed name");
+  assertEqual(panel._configDirty, true, "still waiting to be saved");
+  assertEqual(panel._maintenanceCompletions("subject").length, 0, "and the job is gone from what will be saved");
+});
+
+test("test_done_offers_undo_for_that_job", async () => {
+  const panel = await takeBackPanel();
+  await panel._completeTask("subject");
+  const entry = panel._maintenanceCompletions("subject")[0];
+  const html = panel._maintenanceNoticeMarkup();
+  assert(html.includes(`data-action="take-back-completion" data-entry="${entry.id}"`), html);
+  assert(html.includes("Water change logged."), html);
+  assert(panel._maintenance().includes(html), "and it is on the page");
+  panel._maintenanceNotify("");
+  assertEqual(panel._maintenanceNoticeMarkup(), "", "Dismiss clears it");
+});
+
+test("test_two_jobs_with_the_same_time_get_their_own_ids", async () => {
+  const panel = await takeBackPanel();
+  await panel._completeTask("subject");
+  await panel._takeBackCompletion("a").catch(() => {});
+  panel._config.maintenance.completions.subject = panel._maintenanceCompletions("subject").slice(0, 1);
+  await panel._completeTask("subject");
+  const ids = panel._maintenanceCompletions("subject").map((row) => row.id);
+  assertEqual(new Set(ids).size, ids.length, ids.join(", "));
+});
+
+test("test_only_hand_logged_jobs_offer_delete", async () => {
+  const panel = await takeBackPanel();
+  const rows = (entry) => panel._renderCompletionWeeks("subject", [{ id: "x", timestamp: JOB, ...entry }]);
+  assert(rows({}).includes(">Delete<"));
+  for (const source of ["awc", "hatchery", "dosing"]) assert(!rows({ source }).includes(">Delete<"), source);
+});
+
+test("test_the_demo_view_never_calls_home", async () => {
+  const panel = await takeBackPanel();
+  panel._nps = { demo: true };
+  await panel._takeBackCompletion("a");
+  assertEqual(panel.calls.length, 0);
+  assertEqual(panel._maintenanceCompletions("subject").length, 0);
+});
+
 await runTests();

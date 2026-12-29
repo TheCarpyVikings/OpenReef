@@ -143,6 +143,7 @@ class SecurityChecks(unittest.IsolatedAsyncioTestCase):
             (integration.SERVICE_APPLY_MODE, "_handle_apply_mode", {"mode_id": "running"}),
             (integration.SERVICE_RECORD_MANUAL_READING, "_handle_record_manual_reading", {"parameter": "ph", "value": 8.1}),
             (integration.SERVICE_RECORD_TASK_COMPLETION, "_handle_record_task_completion", {"task_id": "test"}),
+            (integration.SERVICE_TAKE_BACK_TASK_COMPLETION, "_handle_take_back_task_completion", {"entry_id": "test"}),
             (integration.SERVICE_ARM_EQUIPMENT, "_handle_arm_equipment_service", {"equipment_id": "pump"}),
             (integration.SERVICE_DISARM_EQUIPMENT, "_handle_disarm_equipment_service", {"equipment_id": "pump"}),
             (integration.SERVICE_ACKNOWLEDGE_ALERT, "_handle_acknowledge_alert", {"sensor_id": "ph"}),

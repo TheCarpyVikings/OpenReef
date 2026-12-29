@@ -1724,7 +1724,8 @@ class OpenReefPanel extends HTMLElement {
       if (action === "toggle-task-history") { this._maintenanceHistoryOpen[id] = !this._maintenanceHistoryOpen[id]; this._render(); }
       if (action === "maint-chart-range") { this._maintChart.weeks = Number(target.dataset.weeks) || 12; this._render(); }
       if (action === "maint-chart-unit") { this._maintChart.unit = target.dataset.unit === "L" ? "L" : "pct"; this._render(); }
-      if (action === "delete-completion") this._deleteCompletion(id, target.dataset.entry);
+      if (action === "take-back-completion") this._takeBackCompletion(target.dataset.entry);
+      if (action === "maintenance-notice-dismiss") this._maintenanceNotify("");
       if (action === "add-maintenance-task") { const input = this.shadowRoot.getElementById("or-add-task-name"); this._addMaintenanceTask((input?.value || "").trim()); }
       if (action === "remove-maintenance-task") this._removeMaintenanceTask(id);
       if (action === "load-suggested-tasks") this._loadSuggestedTasks();
@@ -33640,6 +33641,7 @@ const rigSteps = [
           ${this._missionSummaryCard("Due now", String(due), due ? "need doing soon" : "all caught up", due ? (overdue ? "critical" : "warning") : "ok", "maintenance")}
           ${this._missionSummaryCard("Overdue", String(overdue), overdue ? "past their window" : "none overdue", overdue ? "critical" : "ok", "maintenance")}
         </div>
+        ${this._maintenanceNoticeMarkup()}
         ${enabledTasks.length ? this._maintenanceViewSwitch() : ""}
         ${enabledTasks.length
           ? this._maintenanceViewBody()
@@ -34482,7 +34484,7 @@ const rigSteps = [
                   ${entry.notes ? `<small>${this._escape(entry.notes)}</small>` : ""}
                   ${entry.newWater ? `<small>New water: ${this._escape(this._maintenanceNewWaterText(entry.newWater))}</small>` : ""}
                 </div>
-                <button class="danger-text compact-button" data-action="delete-completion" data-id="${this._escape(id)}" data-entry="${this._escape(entry.id)}">Delete</button>
+                ${entry.source ? "" : `<button class="danger-text compact-button" data-action="take-back-completion" data-entry="${this._escape(entry.id)}">Delete</button>`}
               </div>`;
       }).join("");
       const totalParts = [];
@@ -34736,7 +34738,7 @@ const rigSteps = [
     if (timestamp === null) return;
     this._error = "";
     const entry = {
-      id: `${id}:${timestamp}:${config.completions[id].length}`,
+      id: this._completionId(id, timestamp),
       timestamp,
       notes: "",
     };
@@ -34770,6 +34772,32 @@ const rigSteps = [
     this._recordActivity(`Maintenance done: ${task.label}${volumeNote}`, "control");
     this._render();
     await this._persistConfigSilently();
+    const drawn = this._maintenanceCompletions(id).find((row) => row?.id === entry.id)?.draw?.litres;
+    this._maintenanceNotify(`${task.label}${volumeNote} logged.${drawn ? ` ${this._maintenanceVolNum(drawn)} L came out of the mix vessel.` : ""}`, entry.id);
+  }
+
+  _completionId(id, timestamp) {
+    return `${id.slice(0, 48)}:${timestamp}:${Math.random().toString(36).slice(2, 12)}`;
+  }
+
+  // What just happened to a logged job, with Undo while it can still be a slip.
+  _maintenanceNotify(text, undo = "") {
+    clearTimeout(this._maintenanceNoticeTimer);
+    this._maintenanceNotice = text ? { text, undo } : null;
+    if (text) {
+      this._maintenanceNoticeTimer = setTimeout(() => {
+        this._maintenanceNotice = null;
+        if (!this._isEditingFormControl()) this._render();
+      }, 120000);
+      if (typeof this._maintenanceNoticeTimer?.unref === "function") this._maintenanceNoticeTimer.unref();
+    }
+    this._render();
+  }
+
+  _maintenanceNoticeMarkup() {
+    const notice = this._maintenanceNotice;
+    if (!notice) return "";
+    return `<div class="notice info-notice feed-overview-head maint-notice" role="status"><span>${this._escape(notice.text)}</span><div class="button-row">${notice.undo ? `<button class="secondary compact-button" data-action="take-back-completion" data-entry="${this._escape(notice.undo)}">Undo</button>` : ""}<button class="secondary compact-button" data-action="maintenance-notice-dismiss">Dismiss</button></div></div>`;
   }
 
   // Skip this occurrence: log a (non-counting) skip entry + snooze past the next
@@ -34780,7 +34808,7 @@ const rigSteps = [
     if (!Array.isArray(config.completions[id])) config.completions[id] = [];
     const timestamp = new Date().toISOString();
     config.completions[id].unshift({
-      id: `${id}:${timestamp}:${config.completions[id].length}`,
+      id: this._completionId(id, timestamp),
       timestamp,
       notes: "Skipped",
       skipped: true,
@@ -34820,15 +34848,28 @@ const rigSteps = [
     await this._persistConfigSilently();
   }
 
-  async _deleteCompletion(id, entryId) {
-    const config = this._maintenanceConfig();
-    const list = config.completions[id];
-    if (Array.isArray(list)) {
-      config.completions[id] = list.filter((entry) => (entry?.id || "") !== entryId);
+  // Delete and Undo. The integration takes the job out and returns its litres;
+  // Settings edits still waiting to be saved stay as they are.
+  async _takeBackCompletion(entryId) {
+    let text = "Job taken back.";
+    if (!this._nps?.demo) {
+      try {
+        const reply = await this._callWS({ type: "openreef/maintenance_take_back", entryId });
+        text = reply.result.message;
+        this._error = "";
+        if (!this._configDirty) this._config = reply.config;
+      } catch (err) {
+        this._error = err?.message || "Could not take that job back.";
+        this._render();
+        return;
+      }
     }
-    this._setDirty(true);
-    this._render();
-    await this._persistConfigSilently();
+    const { completions } = this._maintenanceConfig();
+    for (const [id, list] of Object.entries(completions)) {
+      if (Array.isArray(list)) completions[id] = list.filter((entry) => entry?.id !== entryId);
+    }
+    if (this._hass && this._mixingEnabled()) this._mixingLoadSummary(true);
+    this._maintenanceNotify(text);
   }
 
   async _addMaintenanceTask(label) {
@@ -37625,7 +37666,7 @@ ${parts.buttons}
         .log-controls { flex-wrap: wrap; }
         .settings-toolbar, .settings-save { display: flex; gap: 10px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
         .settings-save { position: sticky; top: 10px; z-index: 2; }
-        .sticky-save-warning { position: sticky; top: 10px; z-index: 3; box-shadow: 0 10px 30px rgba(0,0,0,.28); }
+        .sticky-save-warning, .maint-notice { position: sticky; top: 10px; z-index: 3; box-shadow: 0 10px 30px rgba(0,0,0,.28); }
         .save-state { border: 1px solid #166534; border-radius: 999px; padding: 7px 11px; color: #bbf7d0; background: #0b2b24; font-size: 12px; font-weight: 800; }
         .save-state.dirty { border-color: #a16207; color: #fde68a; background: #2f2614; }
         .settings-section { display: grid; gap: 14px; position: relative; overflow: hidden; }

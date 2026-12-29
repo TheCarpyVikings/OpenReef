@@ -261,6 +261,7 @@ MAINTENANCE_TASK_DEFAULTS = {
 MAINTENANCE_TASK_CADENCE_MIN = 1
 MAINTENANCE_TASK_CADENCE_MAX = 365
 MAINTENANCE_TASK_CRITICAL_MAX = 730
+MAINTENANCE_TAKEN_BACK_MAX = 300   # ids of jobs taken back, so no stale save brings one home
 MAINTENANCE_COMPLETIONS_MAX = 200  # kept per task (AWC auto-logs one entry per day)
 
 # Optional hour-grained cadence on interval tasks (cadenceHours > 0 overrides
@@ -522,6 +523,7 @@ DOSING_BINDING_ROLES = (
 )
 
 SERVICE_RECORD_TASK_COMPLETION = "record_task_completion"
+SERVICE_TAKE_BACK_TASK_COMPLETION = "take_back_task_completion"
 SERVICE_APPLY_MODE = "apply_mode"
 SERVICE_ARM_EQUIPMENT = "arm_equipment"
 SERVICE_DISARM_EQUIPMENT = "disarm_equipment"

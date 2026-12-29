@@ -46,7 +46,7 @@ def _entry():
 
 
 def _call(data):
-    return SimpleNamespace(data=data)
+    return SimpleNamespace(data=data, return_response=False)
 
 
 def _saved(entry):
