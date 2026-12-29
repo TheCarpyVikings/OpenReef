@@ -13023,8 +13023,7 @@ class OpenReefPanel extends HTMLElement {
     const foodIds = this._npsFoodChannelIds();
     const hasProduct = Object.keys(products).length > 0;
     const hasPump = foodIds.length > 0;
-    const calibrated = foodIds.some((id) =>
-      ((channels[id]?.calibration?.mlPerS || 0) > 0) || ((channels[id]?.calibration?.stepsPerMl || 0) > 0));
+    const calibrated = foodIds.some((id) => this._doserCalibrationRate(channels[id]) > 0);
     const linked = foodIds.some((id) => channels[id]?.reservoir?.productId);
     const awcOn = !!this._config?.automaticWaterChange?.enabled;
     return [
@@ -18037,6 +18036,17 @@ const rigSteps = [
       : OpenReefPanel.DOSER_BINDING_SUFFIXES;
   }
 
+  // A calibration counts in the unit the pump keeps: ml/s for heads that run
+  // for a time (brushed, smart plug), steps/ml for steppers. The backend's
+  // dosing.calibration_rate is the same rule.
+  _doserFlowCalibrated(channel) {
+    return ["openreef_esphome_brushed", "ha_switch_timed"].includes(channel?.driver?.type);
+  }
+
+  _doserCalibrationRate(channel, calibration = channel?.calibration) {
+    return Number(calibration?.[this._doserFlowCalibrated(channel) ? "mlPerS" : "stepsPerMl"]) || 0;
+  }
+
   _doserChannels() {
     const channels = this._config?.dosing?.channels;
     return channels && typeof channels === "object" ? channels : {};
@@ -18137,14 +18147,16 @@ const rigSteps = [
   async _doserCalibrateSave(id) {
     const el = this.shadowRoot.querySelector(`[data-doser-cal="${id}"]`);
     const measured = Number(el && el.value) || 0;
+    const flowCalibrated = this._doserFlowCalibrated(this._doserChannels()[id]);
     if (measured <= 0) {
-      this._doserMessage = "Run the 100-revolution calibration, measure the output, then enter the ml.";
+      this._doserMessage = `Run the ${flowCalibrated ? "30 s burst" : "100-revolution calibration"}, measure the output, then enter the ml.`;
       this._render();
       return;
     }
+    const stored = flowCalibrated ? `${(measured / 30).toFixed(2)} ml/s` : `${(320000 / measured).toFixed(0)} steps/ml`;
     await this._doserCall(
       { type: "openreef/dosing_calibrate", channel_id: id, measured_ml: measured },
-      `Calibration stored (${(320000 / measured).toFixed(0)} steps/ml) — verify with a small dose.`,
+      `Calibration stored (${stored}) — verify with a small dose.`,
     );
   }
 
@@ -18517,8 +18529,8 @@ const rigSteps = [
     // so ready channels don't flash the setup checklist.
     const bound = bindings ? bindings.bound
       : Object.values(channel.driver?.entities || {}).filter(Boolean).length;
-    const calibrated = (entry?.calibration?.stepsPerMl || channel.calibration?.stepsPerMl || 0) > 0
-      || (entry?.calibration?.mlPerS || channel.calibration?.mlPerS || 0) > 0;
+    const calibrated = (this._doserCalibrationRate(channel, entry?.calibration)
+      || this._doserCalibrationRate(channel)) > 0;
     const hasVolume = Number(entry?.plan?.mlPerDay ?? channel.schedule?.mlPerDay) > 0;
 
     if (!bound || !calibrated || !hasVolume) {
@@ -18658,7 +18670,7 @@ const rigSteps = [
     // Calibration copy is driver-specific: steppers count revolutions; brushed
     // heads and generic HA switches calibrate flow from a timed 30 s burst.
     const driverType = this._doserChannels()[id]?.driver?.type || "";
-    const flowCalibrated = driverType === "openreef_esphome_brushed" || driverType === "ha_switch_timed";
+    const flowCalibrated = this._doserFlowCalibrated(this._doserChannels()[id]);
     const calStep = flowCalibrated
       ? "2. Calibrate — run a 30 s burst, measure the ml"
       : "2. Calibrate — run 100 revolutions, measure";
@@ -18778,8 +18790,8 @@ const rigSteps = [
       : (kalkish && !guards.phEntity
         ? `<small class="awc-hint">Running without a pH failsafe (acknowledged).</small>` : "");
 
-    const brushed = (channel.driver?.type === "openreef_esphome_brushed");
-    const calStatus = brushed
+    const flowCalibrated = this._doserFlowCalibrated(channel);
+    const calStatus = flowCalibrated
       ? ((Number(cal.mlPerS) || 0) > 0
         ? `Calibrated: ${this._format(cal.mlPerS, 2)} ml/s (30 s burst)${cal.calibratedAt ? ` · ${this._escape(this._formatActivityTime(cal.calibratedAt))}` : ""}`
         : "Not calibrated yet — run the 30 s burst into a measuring jug and enter the ml.")
@@ -18789,8 +18801,8 @@ const rigSteps = [
     const history = (cal.history || []).slice(0, 3).map((h) => `
       <div class="manual-history-row">
         <span>${this._escape(h.calibratedAt ? this._formatActivityTime(h.calibratedAt) : "—")}</span>
-        <span>${this._format(h.stepsPerMl || 0, 1)} steps/ml</span>
-        <span>${this._format(h.measuredMl || 0, 1)} ml / 100 rev</span>
+        <span>${flowCalibrated ? `${this._format(h.mlPerS || 0, 2)} ml/s` : `${this._format(h.stepsPerMl || 0, 1)} steps/ml`}</span>
+        <span>${this._format(h.measuredMl || 0, 1)} ml / ${flowCalibrated ? "30 s" : "100 rev"}</span>
       </div>`).join("");
 
     return `
@@ -18922,7 +18934,7 @@ const rigSteps = [
         <div class="awc-section-title"><p class="eyebrow">Calibration</p></div>
         <small>${calStatus}</small>
         <div class="button-row">
-          <button class="secondary" data-action="doser-cal-run" data-id="${eid}">${brushed ? "Run 30 s burst" : "Run 100 revolutions"}</button>
+          <button class="secondary" data-action="doser-cal-run" data-id="${eid}">${flowCalibrated ? "Run 30 s burst" : "Run 100 revolutions"}</button>
           <input type="number" min="1" max="1000" step="0.1" placeholder="Measured (ml)" data-doser-cal="${eid}" class="dose-ml-input">
           <button class="secondary" data-action="doser-cal-save" data-id="${eid}">Save calibration</button>
           ${(Number(cal.stepsPerMl) || 0) > 0 ? `<button class="secondary" data-action="doser-verify-dose" data-id="${eid}">Verify with ${this._doserVerifyDoseMl(channel)} ml dose</button>` : ""}

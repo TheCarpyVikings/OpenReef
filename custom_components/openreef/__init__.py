@@ -4006,6 +4006,7 @@ def _normalise_core_config(settings: Any) -> dict[str, Any]:
             )
         system["tankVolumeLitres"] = max(0.0, tank_volume)
         for field in (
+            "sharedDailyDoseMl",
             "kalkDailyDoseMl",
             "kalkConcentrationTspPerGallon",
             "kalkEvaporationLimitMlPerDay",
@@ -8485,6 +8486,30 @@ async def _async_awc_resume_ato(hass: HomeAssistant, config: dict[str, Any], con
     return True
 
 
+async def _async_awc_owe_ato(
+    hass: HomeAssistant, entry: OpenReefConfigEntry, equipment_ids: list[str],
+) -> None:
+    """Running wanted these ATO plugs back on while a water change held them.
+    File them beside the plugs the change itself switched off, so the end of the
+    hold switches them on by the same rules (_async_awc_resume_ato).
+
+    Without this the plug stayed off for good: a mode had switched it off, the
+    change found it off and owed it nothing, and Running only tries once."""
+    async with _awc_lock(hass):
+        config = _config_from_entry(entry)
+        state = _awc_cfg(config).setdefault("state", {})
+        state["atoTurnedOff"] = list(dict.fromkeys([*_awc_ato_turned_off(state), *equipment_ids]))
+        armed = dict(_armed_ato_equipment(config))
+        labels = ", ".join(_equipment_label(eid, armed.get(eid) or {}) for eid in equipment_ids)
+        _append_activity(
+            config,
+            f"{labels} {'stays' if len(equipment_ids) == 1 else 'stay'} off for the water change: "
+            "back on when it and its settling time are over",
+            "control")
+        await _async_save_config(hass, entry, config)
+        await _async_arm_awc_ato_restore(hass, entry, config)
+
+
 async def _async_awc_leave_ato_off(hass: HomeAssistant, config: dict[str, Any], why: str) -> None:
     """Hand a switched-off ATO to the keeper instead of switching it back on, and
     say so where they will see it. Caller saves."""
@@ -11001,6 +11026,7 @@ async def _async_apply_mode(
     applied: list[dict[str, str]] = []
     skipped_locked: list[dict[str, str]] = []
     skipped_missing: list[dict[str, str]] = []
+    ato_held_by_change: list[str] = []
     return_pump_turned_off = False
     now = datetime.now(timezone.utc)
 
@@ -11099,6 +11125,8 @@ async def _async_apply_mode(
                     "reason": safety_block_reason,
                 }
             )
+            if mode_id == "running" and state.state == "off" and _awc_ato_suspended(config):
+                ato_held_by_change.append(equipment_key)
             continue
 
         # Per-equipment timer (non-running modes only). With a start delay, defer the
@@ -11290,6 +11318,8 @@ async def _async_apply_mode(
         "control",
     )
     await _async_save_config(hass, entry, config)
+    if ato_held_by_change:
+        await _async_awc_owe_ato(hass, entry, ato_held_by_change)
 
     # Exit verification: read back the devices we drove to a definite state and alert if
     # any didn't get there (stranded/offline gear). One-shot, a few seconds out.
@@ -13327,7 +13357,7 @@ async def websocket_awc_acknowledge(
         })
         _append_activity(config, "Water change fault acknowledged and cleared", "control")
         await _async_awc_leave_ato_off(
-            hass, config, "OpenReef switched it off for the water change that faulted.")
+            hass, config, "OpenReef kept it off for the water change that faulted.")
         hass.data.setdefault(DOMAIN, {}).setdefault(AWC_RUNTIME, {}).pop("emergencyFault", None)
         await _async_dosing_awc_suspend(hass, config, False, None)
         config = await _async_save_config(hass, entry, config)
@@ -14358,6 +14388,12 @@ async def _async_dosing_save(
             if all(current_res.get(k) == old_res.get(k) for k in
                    ("productId", "productIsBottle", "mixedAt", "refilledAt", "volumeMl")):
                 current_res["remainingMl"] = old_res.get("remainingMl", current_res.get("remainingMl", 0))
+            # A prime is this pass's own stamp and only ever moves forward, so
+            # it is kept whatever a concurrent refill did to the ledger.
+            primed = _parse_datetime(old_res.get("primedAt"))
+            landed = _parse_datetime(current_res.get("primedAt"))
+            if primed is not None and (landed is None or primed > landed):
+                current_res["primedAt"] = old_res["primedAt"]
             if (current.get("calibration") or {}).get("calibratedAt") == (old.get("calibration") or {}).get("calibratedAt"):
                 current.setdefault("calibration", {})["syncedToDevice"] = (old.get("calibration") or {}).get("syncedToDevice", False)
         await _async_save_config(hass, entry, fresh)
@@ -16304,16 +16340,18 @@ async def _async_dosing_tick(hass: HomeAssistant, entry: OpenReefConfigEntry) ->
             )
         cal_block = channel.get("calibration", {}) if isinstance(channel.get("calibration"), dict) else {}
         cal_age = awc_engine._age_days(cal_block.get("calibratedAt"), now_utc) if cal_block.get("calibratedAt") else None
+        cal_unit, cal_rate = dosing_engine.calibration_rate(channel)
         if (
             cal_age is not None and cal_age >= DOSING_RECAL_NAG_DAYS
-            and (cal_block.get("stepsPerMl") or 0) > 0
+            and cal_rate > 0
             and _dosing_notify_enabled(config, "calibrationDue")
         ):
+            cal_run = "30 s burst" if cal_unit == "mlPerS" else "100-revolution"
             await _async_dosing_notify_once(
                 hass, config, runtime, f"recal_{cid}", 7 * 24 * 3600,
                 f"Recalibrate doser: {channel.get('name', cid)}",
                 f"Calibration is {cal_age:.0f} days old — peristaltic tubes drift, and calibration "
-                "drift is the #1 cause of creeping chemistry. Run the 100-revolution calibration again.",
+                f"drift is the #1 cause of creeping chemistry. Run the {cal_run} calibration again.",
             )
         wear = channel.get("wear", {}) if isinstance(channel.get("wear"), dict) else {}
         run_hours = ((wear.get("runSeconds") or 0.0) + rt.get("pendingRunSeconds", 0.0)) / 3600.0
