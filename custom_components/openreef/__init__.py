@@ -890,6 +890,59 @@ def _dosing_sync_flush_task(config: dict[str, Any], cid: str, channel: dict[str,
         task["enabled"] = False
 
 
+# Every setting a firmware pump can be told to hold, stepper or standard.
+_DOSING_SYNC_WRITE_ROLES = tuple(dict.fromkeys(DOSING_BINDING_ROLES + DOSING_BRUSHED_BINDING_ROLES))
+_DOSING_SYNC_ERROR_MAX = 200
+
+
+def _dosing_clean_sync(raw_sync: Any) -> dict[str, Any]:
+    """The one stored form of a channel's sync status.
+
+    The sync pass saves when its status differs from the stored one, and that
+    save starts the next pass. So the pass compares this form, and cleaning a
+    cleaned status changes nothing.
+    """
+    raw_sync = raw_sync if isinstance(raw_sync, dict) else {}
+    pending = raw_sync.get("pendingWrites") if isinstance(raw_sync.get("pendingWrites"), dict) else {}
+    return {
+        "state": raw_sync.get("state") if raw_sync.get("state") in DOSING_SYNC_STATES else "unsynced",
+        "lastSyncedAt": _awc_str(raw_sync.get("lastSyncedAt"), 40).rstrip(),
+        "lastError": _awc_str(raw_sync.get("lastError"), _DOSING_SYNC_ERROR_MAX).rstrip(),
+        "pendingWrites": {
+            str(role): _awc_num(value, 0, -1e6, 1e6)
+            for role, value in list(pending.items())[:len(_DOSING_SYNC_WRITE_ROLES)]
+            if role in _DOSING_SYNC_WRITE_ROLES
+        },
+    }
+
+
+def _dosing_set_sync(sync: dict[str, Any], **status: Any) -> bool:
+    """Put a status on a channel in its stored form. True when that changed it."""
+    cleaned = _dosing_clean_sync({**sync, **status})
+    changed = any(sync.get(key) != cleaned[key] for key in status)
+    sync.update({key: cleaned[key] for key in status})
+    return changed
+
+
+def _dosing_sync_gap_text(unbound: list[str], unavailable: list[str], conflict: list[str]) -> str:
+    """Say what stops a sync in a text that is stored whole: the counts always,
+    the first names while there is room."""
+    groups = [(label, roles) for label, roles in (("not bound", unbound), ("not answering", unavailable))
+              if roles]
+    text = ""
+    for shown in (3, 2, 1, 0):
+        parts = []
+        for label, roles in groups:
+            names = ", ".join(roles[:shown])
+            if names and len(roles) > shown:
+                names += f" and {len(roles) - shown} more"
+            parts.append(f"{len(roles)} {label}" + (f" ({names})" if names else ""))
+        text = "Missing or unavailable: " + "; ".join(parts + conflict)
+        if len(text) <= _DOSING_SYNC_ERROR_MAX:
+            break
+    return text
+
+
 def _normalise_dosing_channels(dosing: dict[str, Any]) -> None:
     """Clamp/validate ``dosing.channels`` in place (the multi-pump dosing feature).
 
@@ -950,7 +1003,6 @@ def _normalise_dosing_channels(dosing: dict[str, Any]) -> None:
                     "testedValue": _awc_num(item.get("testedValue"), 0, 0, 1e6),
                 })
         respread = raw_state.get("respread") if isinstance(raw_state.get("respread"), dict) else {}
-        pending = raw_sync.get("pendingWrites") if isinstance(raw_sync.get("pendingWrites"), dict) else {}
 
         channels[cid] = {
             "name": _awc_str(raw.get("name"), 60) or cid,
@@ -1086,16 +1138,7 @@ def _normalise_dosing_channels(dosing: dict[str, Any]) -> None:
                 "startedAt": _awc_str(raw_ramp.get("startedAt"), 40),
                 "checkpoints": checkpoints,
             },
-            "sync": {
-                "state": raw_sync.get("state") if raw_sync.get("state") in DOSING_SYNC_STATES else "unsynced",
-                "lastSyncedAt": _awc_str(raw_sync.get("lastSyncedAt"), 40),
-                "lastError": _awc_str(raw_sync.get("lastError"), 200),
-                "pendingWrites": {
-                    str(role): _awc_num(value, 0, -1e6, 1e6)
-                    for role, value in list(pending.items())[:len(DOSING_BINDING_ROLES)]
-                    if role in DOSING_BINDING_ROLES
-                },
-            },
+            "sync": _dosing_clean_sync(raw_sync),
             "state": {
                 "lastSensorMl": _awc_num(raw_state.get("lastSensorMl"), 0, 0, 1e6),
                 # ha_switch_timed run trace: persisted so a restart can stop an
@@ -14512,9 +14555,9 @@ async def _async_dosing_sync_locked(
         desired = _dosing_desired_writes(channel, config, dt_util.now())
         switches = _dosing_desired_switches(channel, config=config)
         enable = entities.get("enabledSwitch", "")
-        missing = [role for role in (*desired, *switches) if not entities.get(role)]
-        if _automation_binding_errors(config):
-            missing.append("conflicting actuator bindings")
+        unbound = [role for role in (*desired, *switches) if not entities.get(role)]
+        conflict = ["conflicting actuator bindings"] if _automation_binding_errors(config) else []
+        missing = unbound + conflict
         unavailable = [role for role in (*desired, *switches)
                        if entities.get(role) and (hass.states.get(entities[role]) is None
                            or hass.states.get(entities[role]).state in UNAVAILABLE_STATES)]
@@ -14535,11 +14578,10 @@ async def _async_dosing_sync_locked(
                     if not await _async_dosing_wait_state(hass, enable, "off"):
                         raise ValueError("Device disable could not be verified")
             if missing or unavailable:
-                status = dict(state="offline", lastError="Missing or unavailable: " + ", ".join(missing + unavailable),
-                              pendingWrites={role: value for role, value in desired.items()
-                                             if role in missing or role in unavailable})
-                changed = changed or any(sync.get(key) != value for key, value in status.items())
-                sync.update(status)
+                changed = _dosing_set_sync(
+                    sync, state="offline", lastError=_dosing_sync_gap_text(unbound, unavailable, conflict),
+                    pendingWrites={role: value for role, value in desired.items()
+                                   if role in missing or role in unavailable}) or changed
                 desired_map.pop(cid, None)
                 continue
             # Guard switches are written before the master enable, including on
@@ -14590,10 +14632,10 @@ async def _async_dosing_sync_locked(
                     await hass.services.async_call("switch", "turn_off", {ATTR_ENTITY_ID: enable}, blocking=True)
                 except Exception:
                     pass  # firmware enable lease expires if the device is unreachable
-            sync.update(state="failed", lastError=str(err)[:200], pendingWrites=desired)
+            # The same failure a minute later is already stored: only a new one is saved.
+            changed = _dosing_set_sync(sync, state="failed", lastError=str(err), pendingWrites=desired) or changed
             runtime.setdefault("failedAt", {})[cid] = datetime.now(timezone.utc).isoformat()
             desired_map.pop(cid, None)
-            changed = True
             if _dosing_notify_enabled(config, "syncIssues"):
                 await _async_send_mode_notification(
                     hass, config, f"openreef_dosing_sync_{cid}",

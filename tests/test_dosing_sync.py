@@ -13,9 +13,11 @@ Or with pytest:  pytest tests/
 
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(_HERE)
@@ -906,6 +908,340 @@ def test_import_sanitize_drops_queued_spacing_dose():
                                                   "requestedAt": "", "notBefore": ""}}}}
     integration._sanitize_imported_config(incoming, {})
     assert incoming["dosing"]["spacing"]["queued"] is None
+
+
+# --------------------------------------------------------------------------- #
+# Sync: a pass that saves is kicked again by its own save, so it must settle
+# --------------------------------------------------------------------------- #
+def _std_entity(role):
+    domain = ("number" if role.endswith("Number") else "switch" if role.endswith("Switch")
+              else "button" if role.endswith("Button") else "sensor")
+    return f"{domain}.std_{role.lower()}"
+
+
+STD_ENTITIES = {role: _std_entity(role) for role in integration.DOSING_BRUSHED_BINDING_ROLES}
+_PASS_LIMIT = 12
+_REAL_SLEEP = asyncio.sleep
+
+
+async def _no_wait(delay, *args, **kwargs):
+    """Stands in for asyncio.sleep: the 2 s wait for device feedback is skipped, the logic is not."""
+    await _REAL_SLEEP(0)
+
+
+def _loop_pump(kind, entities=None):
+    """One firmware pump of each kind, and the entities it is bound to."""
+    bound = STD_ENTITIES if kind == "standard" else ENTITIES
+    driver = {"type": "openreef_esphome_brushed" if kind == "standard" else "openreef_esphome_stepper",
+              "entities": dict(bound if entities is None else entities)}
+    if kind == "standard":
+        return _channel(chemical="alk", driver=driver, guards={"phEntity": ""},
+                        calibration={"mlPerS": 1.5, "stepsPerMl": 0}), bound
+    return _channel(driver=driver), bound
+
+
+def _loop_rig(kind, entities=None, states=None):
+    channel, bound = _loop_pump(kind, entities)
+    entry = _entry(channels={"pump": channel})
+    answering = {ent: ("0" if ent.startswith(("number.", "sensor.")) else "off" if ent.startswith("switch.")
+                       else "idle") for ent in bound.values()}
+    hass = FakeHass(states={**answering, "sensor.tank_ph": "8.10", **(states or {})}, entries=[entry])
+    install_scheduler(integration)
+    return hass, entry, bound
+
+
+def _answer_like_home_assistant(hass):
+    """Home Assistant skips an entity that is unavailable or absent: the call
+    returns and nothing changes. The plain fake would set the state anyway."""
+    real = hass.services.async_call
+
+    async def call(domain, service, data=None, **kwargs):
+        targets = [v for v in (data or {}).values() if isinstance(v, str) and "." in v]
+        if domain in ("switch", "number", "button") and any(
+                hass.states.get(t) is None or hass.states.get(t).state == "unavailable" for t in targets):
+            hass.services.calls.append(
+                SimpleNamespace(domain=domain, service=service, data=dict(data or {}), kwargs=kwargs))
+            await _REAL_SLEEP(0)
+            return None
+        return await real(domain, service, data, **kwargs)
+
+    hass.services.async_call = call
+
+
+def _settle(hass, entry, *, owner_save=False):
+    """Do what Home Assistant does after a save: run the sync pass the save kicked,
+    then the pass that pass's own save kicked, until nothing is queued or the limit
+    is reached. Returns (passes run, saves the passes made)."""
+    queue = []
+    saves = 0
+    real_save = integration._async_save_config
+    real_create = hass.async_create_task
+
+    def create_task(coro, name=None, **kwargs):
+        if getattr(getattr(coro, "cr_code", None), "co_name", "") == "_async_dosing_sync_pass":
+            queue.append(coro)
+            return SimpleNamespace(name=name, done=lambda: False, cancel=lambda: None)
+        return real_create(coro, name, **kwargs)
+
+    async def counted_save(*args, **kwargs):
+        nonlocal saves
+        saves += 1
+        return await real_save(*args, **kwargs)
+
+    hass.async_create_task = create_task
+    asyncio.sleep = _no_wait
+    passes = 0
+    try:
+        if owner_save:
+            run(real_save(hass, entry, integration._config_from_entry(entry)))
+        else:
+            integration._async_kick_dosing_sync(hass, entry)  # what the minute tick does
+        integration._async_save_config = counted_save
+        while queue and passes < _PASS_LIMIT:
+            run(queue.pop(0))
+            passes += 1
+    finally:
+        integration._async_save_config = real_save
+        hass.async_create_task = real_create
+        asyncio.sleep = _REAL_SLEEP
+        for coro in queue:
+            coro.close()
+        if queue:  # the limit cut a kicked pass short: it will never clear its own flag
+            hass.data[integration.DOMAIN][integration.DOSING_RUNTIME].pop("pass_scheduled", None)
+    return passes, saves
+
+
+def _assert_settles(hass, entry, what):
+    passes, saves = _settle(hass, entry, owner_save=True)
+    assert passes < _PASS_LIMIT and saves <= 1, (
+        f"{what}: {saves} saves in {passes} passes with nothing changing")
+    again = [_settle(hass, entry) for _ in range(3)]
+    assert all(saved == 0 for _passes, saved in again), (
+        f"{what}: later passes saved again with nothing changing: {again}")
+
+
+def _a_minute_later(hass):
+    """The 60 s hold after a failed sync has run out."""
+    failed = hass.data[integration.DOMAIN][integration.DOSING_RUNTIME].get("failedAt", {})
+    for cid in list(failed):
+        failed[cid] = (datetime.now(timezone.utc) - timedelta(minutes=2)).isoformat()
+
+
+def test_sync_settles_for_an_unbound_standard_pump():
+    hass, entry, _bound = _loop_rig("standard", entities={})
+    _assert_settles(hass, entry, "unbound standard pump")
+    assert _saved_channel(entry, "pump")["sync"]["state"] == "offline"
+
+
+def test_sync_settles_for_an_unbound_stepper():
+    hass, entry, _bound = _loop_rig("stepper", entities={})
+    _assert_settles(hass, entry, "unbound stepper")
+    assert _saved_channel(entry, "pump")["sync"]["state"] == "offline"
+
+
+def _settings_silent(bound):
+    return {ent: "unavailable" for ent in bound.values() if ent.startswith("number.")}
+
+
+def test_sync_settles_when_a_standard_pumps_settings_stop_answering():
+    hass, entry, _bound = _loop_rig("standard", states=_settings_silent(STD_ENTITIES))
+    _answer_like_home_assistant(hass)
+    _assert_settles(hass, entry, "standard pump, settings not answering")
+    assert _saved_channel(entry, "pump")["sync"]["state"] == "offline"
+
+
+def test_sync_settles_when_a_steppers_settings_stop_answering():
+    hass, entry, _bound = _loop_rig("stepper", states=_settings_silent(ENTITIES))
+    _answer_like_home_assistant(hass)
+    _assert_settles(hass, entry, "stepper, settings not answering")
+    assert _saved_channel(entry, "pump")["sync"]["state"] == "offline"
+
+
+def test_sync_settles_for_a_standard_pump_with_one_setting_unbound():
+    # A short message: only the stored pendingWrites can differ here.
+    entities = {role: ent for role, ent in STD_ENTITIES.items() if role != "chaserSecondsNumber"}
+    hass, entry, _bound = _loop_rig("standard", entities=entities)
+    _assert_settles(hass, entry, "standard pump without a chaser setting")
+    sync = _saved_channel(entry, "pump")["sync"]
+    assert sync["state"] == "offline"
+    assert sync["pendingWrites"] == {"chaserSecondsNumber": 0.0}
+    assert "chaserSecondsNumber" in sync["lastError"]
+
+
+def _controller_offline(bound):
+    return {ent: "unavailable" for ent in bound.values()}
+
+
+def test_sync_settles_when_a_standard_pumps_controller_is_offline():
+    hass, entry, _bound = _loop_rig("standard", states=_controller_offline(STD_ENTITIES))
+    _answer_like_home_assistant(hass)
+    _assert_settles(hass, entry, "standard pump, controller offline")
+
+
+def test_sync_settles_when_a_steppers_controller_is_offline():
+    hass, entry, _bound = _loop_rig("stepper", states=_controller_offline(ENTITIES))
+    _answer_like_home_assistant(hass)
+    _assert_settles(hass, entry, "stepper, controller offline")
+
+
+def _saves_over_minutes(kind, bound, minutes=6):
+    hass, entry, _bound = _loop_rig(kind, states=_controller_offline(bound))
+    _answer_like_home_assistant(hass)
+    _settle(hass, entry, owner_save=True)
+    saves = 0
+    for _ in range(minutes):
+        _a_minute_later(hass)
+        saves += _settle(hass, entry)[1]
+    return hass, entry, saves
+
+
+def test_an_offline_standard_pump_is_not_saved_again_every_minute():
+    _unused, entry, saves = _saves_over_minutes("standard", STD_ENTITIES)
+    assert saves == 0, f"{saves} saves in 6 minutes with the controller still offline"
+    assert _saved_channel(entry, "pump")["sync"]["state"] in ("offline", "failed")
+
+
+def test_an_offline_stepper_is_not_saved_again_every_minute():
+    _unused, entry, saves = _saves_over_minutes("stepper", ENTITIES)
+    assert saves == 0, f"{saves} saves in 6 minutes with the controller still offline"
+    assert _saved_channel(entry, "pump")["sync"]["state"] in ("offline", "failed")
+
+
+def test_offline_message_names_the_trouble_and_is_never_cut():
+    for kind, bound in (("standard", STD_ENTITIES), ("stepper", ENTITIES)):
+        hass, entry, _bound = _loop_rig(kind, entities={})
+        _settle(hass, entry, owner_save=True)
+        text = _saved_channel(entry, "pump")["sync"]["lastError"]
+        assert 0 < len(text) <= 200, (kind, len(text), text)
+        assert "not bound" in text and "doseVolumeNumber" in text, text
+        names = [word.strip("(),;") for word in text.split() if word.strip("(),;").endswith(("Number", "Switch"))]
+        assert names and all(name in bound for name in names), f"a cut-off name in: {text}"
+        hass, entry, _bound = _loop_rig(kind, states=_settings_silent(bound))
+        _answer_like_home_assistant(hass)
+        _settle(hass, entry, owner_save=True)
+        text = _saved_channel(entry, "pump")["sync"]["lastError"]
+        assert 0 < len(text) <= 200 and "not answering" in text, (kind, text)
+
+
+def test_sync_status_cleanup_gives_the_same_answer_twice():
+    raw = {"state": "offline", "lastSyncedAt": " 2026-01-01T00:00:00+00:00 ",
+           "lastError": "  " + "word " * 39 + "tail and more that is cut away  ",
+           "pendingWrites": {"chaserSecondsNumber": 0, "flowMlPerSNumber": 1.5, "spinUpMlNumber": 0.2,
+                             "stepsPerMlNumber": 11851, "notARole": 3, "doseVolumeNumber": float("inf")}}
+    once = integration._dosing_clean_sync(raw)
+    assert integration._dosing_clean_sync(once) == once
+    assert len(once["lastError"]) <= 200 and once["lastError"] == once["lastError"].strip()
+    assert once["pendingWrites"] == {"chaserSecondsNumber": 0.0, "flowMlPerSNumber": 1.5, "spinUpMlNumber": 0.2,
+                                     "stepsPerMlNumber": 11851.0, "doseVolumeNumber": 0.0}
+    assert integration._dosing_clean_sync("junk") == integration._dosing_clean_sync({})
+    assert integration._dosing_clean_sync({})["state"] == "unsynced"
+
+
+def _enable_calls(hass, bound, service):
+    return [c for c in _calls(hass, "switch", service) if bound["enabledSwitch"] in c.data.values()]
+
+
+def _settings_already_right(kind, bound, entities=None):
+    """States in which every bound setting already holds what OpenReef wants, so a
+    missing or silent role is the only reason left to stop the pump."""
+    channel, _bound = _loop_pump(kind, entities)
+    config = _entry(channels={"pump": channel}).options[CONF_SETTINGS]
+    wanted = integration._dosing_desired_writes(config["dosing"]["channels"]["pump"], config, NOW_LOCAL)
+    return {bound[role]: str(value) for role, value in wanted.items()}
+
+
+def test_a_partly_bound_pump_is_stopped_first_and_never_enabled():
+    for kind, bound in (("standard", STD_ENTITIES), ("stepper", ENTITIES)):
+        entities = {role: ent for role, ent in bound.items() if role != "doseVolumeNumber"}
+        hass, entry, _bound = _loop_rig(kind, entities=entities, states={
+            **_settings_already_right(kind, bound, entities), bound["enabledSwitch"]: "on"})
+        passes = sum(_settle(hass, entry)[0] for _ in range(4))
+        device = [c for c in hass.services.calls if c.domain in ("switch", "number", "button")]
+        assert device and device[0].service == "turn_off" and bound["enabledSwitch"] in device[0].data.values(), kind
+        assert passes >= 4 and len(_enable_calls(hass, bound, "turn_off")) == passes, (
+            f"{kind}: every pass must stop the pump")
+        assert not _calls(hass, "number", "set_value"), f"{kind}: no setting is written to a partial binding"
+        assert not _enable_calls(hass, bound, "turn_on"), f"{kind}: a partial binding never renews the lease"
+        assert hass.states.get(bound["enabledSwitch"]).state == "off"
+        assert _saved_channel(entry, "pump")["sync"]["state"] == "offline", kind
+
+
+def test_a_pump_with_one_silent_role_is_stopped_and_never_enabled():
+    # Every setting already matches; only the pH guard switch has gone quiet.
+    hass, entry, _bound = _loop_rig("stepper", states={
+        **_settings_already_right("stepper", ENTITIES), ENTITIES["phGuardSwitch"]: "unavailable",
+        ENTITIES["enabledSwitch"]: "on"})
+    _answer_like_home_assistant(hass)
+    passes = sum(_settle(hass, entry)[0] for _ in range(4))
+    assert passes >= 4 and len(_enable_calls(hass, ENTITIES, "turn_off")) == passes
+    assert not _calls(hass, "number", "set_value") and not _enable_calls(hass, ENTITIES, "turn_on")
+    assert hass.states.get(ENTITIES["enabledSwitch"]).state == "off"
+    sync = _saved_channel(entry, "pump")["sync"]
+    assert sync["state"] == "offline" and "1 not answering (phGuardSwitch)" in sync["lastError"], sync
+
+
+def test_a_pump_whose_settings_do_not_answer_is_stopped_and_never_enabled():
+    for kind, bound in (("standard", STD_ENTITIES), ("stepper", ENTITIES)):
+        hass, entry, _bound = _loop_rig(kind, states={**_settings_silent(bound), bound["enabledSwitch"]: "on"})
+        _answer_like_home_assistant(hass)
+        passes = sum(_settle(hass, entry)[0] for _ in range(4))
+        assert passes >= 4 and len(_enable_calls(hass, bound, "turn_off")) == passes, (
+            f"{kind}: every pass must stop the pump")
+        assert not _calls(hass, "number", "set_value"), f"{kind}: no setting is written to a silent device"
+        assert not _enable_calls(hass, bound, "turn_on"), f"{kind}: no lease for an offline binding"
+        assert hass.states.get(bound["enabledSwitch"]).state == "off"
+
+
+def _back_online(hass, bound):
+    for ent in bound.values():
+        hass.states.set(ent, "0" if ent.startswith(("number.", "sensor.")) else "off" if ent.startswith("switch.")
+                        else "idle")
+
+
+def _finish_sync(hass, entry):
+    """A returning device: the pass writes, the verify timer reads back, the enable follows."""
+    scheduler = install_scheduler(integration)
+    _settle(hass, entry)
+    for _ in range(3):
+        if not scheduler.pending():
+            break
+        asyncio.sleep = _no_wait
+        try:
+            run(scheduler.fire_all())
+        finally:
+            asyncio.sleep = _REAL_SLEEP
+        _settle(hass, entry)
+
+
+def _assert_enable_returns(kind, bound, offline_states):
+    hass, entry, _bound = _loop_rig(kind, states=offline_states)
+    _answer_like_home_assistant(hass)
+    _settle(hass, entry, owner_save=True)
+    for _ in range(45):  # three quarters of an hour of minute ticks, still offline
+        _a_minute_later(hass)
+        _settle(hass, entry)
+    assert _saved_channel(entry, "pump")["sync"]["state"] in ("offline", "failed"), kind
+    assert not _calls(hass, "number", "set_value"), f"{kind}: a setting was written while offline"
+    assert not _enable_calls(hass, bound, "turn_on"), f"{kind}: enabled while offline"
+    _back_online(hass, bound)
+    _a_minute_later(hass)
+    _finish_sync(hass, entry)
+    saved = _saved_channel(entry, "pump")
+    assert saved["sync"]["state"] == "synced", (kind, saved["sync"])
+    assert saved["sync"]["lastError"] == "" and saved["sync"]["pendingWrites"] == {}, (kind, saved["sync"])
+    assert hass.states.get(bound["enabledSwitch"]).state == "on", f"{kind}: the enable did not come back"
+    assert hass.states.get(bound["doseVolumeNumber"]).state == "2.08", kind
+    assert _settle(hass, entry)[1] == 0, f"{kind}: a synced pump saved again"
+
+
+def test_enable_returns_after_a_long_time_with_the_controller_offline():
+    _assert_enable_returns("standard", STD_ENTITIES, _controller_offline(STD_ENTITIES))
+    _assert_enable_returns("stepper", ENTITIES, _controller_offline(ENTITIES))
+
+
+def test_enable_returns_after_a_long_time_with_the_settings_not_answering():
+    _assert_enable_returns("standard", STD_ENTITIES, _settings_silent(STD_ENTITIES))
+    _assert_enable_returns("stepper", ENTITIES, _settings_silent(ENTITIES))
 
 
 def _main() -> int:
