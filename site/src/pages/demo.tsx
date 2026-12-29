@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import Opener from "../demo/Opener";
-import { createDemoHass } from "../demo/shim";
+import { createDemoHass, loadFixtures } from "../demo/shim";
 import { GITHUB_URL } from "../copy";
 import "../styles.css";
 import "./demo.css";
@@ -16,10 +16,24 @@ import "./demo.css";
  * with the ocean simulated underneath it.
  */
 
+/** Whether the visitor can already read this message somewhere in the panel. */
+function panelShows(root: ShadowRoot, message: string): boolean {
+  const texts = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  while (texts.nextNode()) {
+    if (!texts.currentNode.textContent!.includes(message)) continue;
+    const holder = texts.currentNode.parentElement!;
+    const box = holder.getBoundingClientRect();
+    const onTop = root.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+    if (onTop && holder.contains(onTop)) return true;
+  }
+  return false;
+}
+
 function DemoPage() {
   const hostRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<any>(null);
   const [status, setStatus] = useState<"loading" | "ready" | "failed">("loading");
+  const [notice, setNotice] = useState("");
   const [opener, setOpener] = useState<boolean>(() => !localStorage.getItem("openreef:demo:opener"));
 
   useEffect(() => {
@@ -27,13 +41,21 @@ function DemoPage() {
     let stopTick = () => {};
     (async () => {
       try {
+        const fixtures = loadFixtures();
         await Promise.race([
           customElements.whenDefined("openreef-panel"),
           new Promise((_, reject) => setTimeout(() => reject(new Error("panel script missing")), 8000)),
         ]);
-        const { hass, stop } = await createDemoHass(() => {
+        // Some tabs keep a refusal to themselves, or print it far above the
+        // button. Give the panel a moment to say it, then say it here.
+        const sayUnlessShown = (message: string) => {
+          window.setTimeout(() => {
+            if (!panelShows(panelRef.current.shadowRoot, message)) setNotice(message);
+          }, 500);
+        };
+        const { hass, stop } = createDemoHass(await fixtures, () => {
           if (panelRef.current) panelRef.current.hass = hass;
-        });
+        }, sayUnlessShown);
         stopTick = stop;
         if (cancelled) {
           stop();
@@ -55,12 +77,19 @@ function DemoPage() {
     };
   }, []);
 
+  useEffect(() => {
+    if (!notice) return;
+    const id = window.setTimeout(() => setNotice(""), 7000);
+    return () => window.clearTimeout(id);
+  }, [notice]);
+
   return (
     <>
       <header className="demo-banner">
         <div className="demo-banner-title">
           <a className="demo-banner-brand" href="/">
-            <img src="/logo.png" alt="" /> OpenReef
+            {/* The logo is 137 KB, so it waits until the panel has loaded. */}
+            <img src={status === "loading" ? "/favicon.svg" : "/logo.png"} alt="" /> OpenReef
           </a>
           <span className="demo-banner-label">
             <strong>The Showroom Reef</strong> — the real panel, on a simulated tank. Seeded data,
@@ -92,6 +121,10 @@ function DemoPage() {
         )}
         <div ref={hostRef} className="demo-host" data-ready={status === "ready"} />
       </main>
+
+      <p className="demo-notice" role="status">
+        {notice}
+      </p>
 
       {opener && status === "ready" && <Opener onDone={() => setOpener(false)} />}
     </>
