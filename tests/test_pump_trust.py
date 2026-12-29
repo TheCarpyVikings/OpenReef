@@ -268,6 +268,33 @@ def test_a_refused_smart_plug_prime_stamps_nothing():
     assert not _saved(entry)["reservoir"]["primedAt"]
 
 
+def test_a_firmware_prime_that_cannot_be_sent_stamps_nothing():
+    # The prime button is unavailable: no press goes out, so the refill is
+    # still unprimed and the card must go on saying so.
+    for driver in (STANDARD, STEPPER):
+        entry = _entry(_pump(driver, reservoir={"refilledAt": _iso(hours_ago=1)}))
+        hass = _hass(entry, **{"button.pump_prime": "unavailable"})
+        install_scheduler(integration)
+        conn = _prime(hass, entry)
+        assert conn.error_codes, f"{driver}: the press was not refused"
+        assert not [call for call in hass.services.calls if call.domain == "button"], driver
+        saved = _saved(entry)
+        assert not saved["reservoir"]["primedAt"], f"{driver}: stamped a prime that never ran"
+        out = dosing.integrity(saved, datetime.now(timezone.utc))
+        assert any("without re-priming" in reason for reason in out["reasons"]), (driver, out)
+
+
+def test_a_firmware_prime_that_is_sent_is_stamped():
+    for driver in (STANDARD, STEPPER):
+        entry = _entry(_pump(driver, reservoir={"refilledAt": _iso(hours_ago=1)}))
+        hass = _hass(entry)
+        install_scheduler(integration)
+        conn = _prime(hass, entry)
+        assert not conn.error_codes, (driver, conn.error_codes)
+        assert [call for call in hass.services.calls if call.domain == "button"], driver
+        assert _saved(entry)["reservoir"]["primedAt"], driver
+
+
 def test_a_dosing_save_never_winds_a_prime_back():
     # A pass holding an older snapshot saves after a prime landed.
     entry = _entry(_pump(SMART_PLUG, reservoir={"primedAt": _iso(days_ago=2)}))

@@ -14941,6 +14941,8 @@ const rigSteps = [
       if ((msg.harvested || msg.type === "openreef/cultures_undo") && this._hass && this._mixingEnabled()) this._mixingLoadSummary(true);
     } catch (err) {
       this._cultures.error = (err && err.message) || "That didn't work — try again.";
+      // The last success is not this press's answer.
+      this._cultures.message = "";
     }
     // A press on the NPS page's shelf or strip is answered on that page; the
     // Cultures tab's own notice is somewhere the keeper is not looking.
@@ -34842,6 +34844,11 @@ const rigSteps = [
   // or it goes on saying "Unsaved changes" until something else redraws it.
   async _persistAndRedraw() {
     await this._persistConfigSilently();
+    if (this.shadowRoot && this._isEditingFormControl()) {
+      // A redraw would blur the field being typed in. Take the bar away in place.
+      this.shadowRoot.querySelector(".dirty-bar")?.remove();
+      return;
+    }
     this._render();
   }
 

@@ -2282,16 +2282,44 @@ def test_light_state_after_midnight_still_reports_a_day_that_was_lost():
 
 
 def test_light_state_a_window_across_midnight_counts_both_sides():
-    # 10:00 to 02:00. At 02:30 the lamp gave 14 h before midnight and 2 h after.
+    # 10:00 to 02:00, every night. Yesterday's count holds the 2 h that ended the
+    # window before (00:00 to 02:00) and the 14 h that began this one.
     cad = cultures.cadence_for("nanno", {})
     at = _local(2, 30, day=22)
     jar = _lamp_jar(on_at="10:00", lightDay="2026-09-22", lightMinutesToday=120)
-    jar["history"] = [_light_row(_local(23, 59, day=21), 14.0)]
+    jar["history"] = [_light_row(_local(23, 59, day=21), 16.0)]
     ok = cultures.light_state(jar, cad, at, None, "off")
     assert ok["status"] == "ok" and "lost a day" not in ok["line"], ok["line"]
-    jar["history"] = [_light_row(_local(23, 59, day=21), 3.0)]
+    # The lamp died at 15:00 yesterday: 5 h of this window, none after midnight.
+    jar = _lamp_jar(on_at="10:00", lightDay="2026-09-22", lightMinutesToday=0)
+    jar["history"] = [_light_row(_local(23, 59, day=21), 7.0)]
     lost = cultures.light_state(jar, cad, at, None, "off")
     assert lost["status"] == "act" and "5 h of light in its last window" in lost["line"], lost["line"]
+
+
+def test_light_state_a_night_window_that_never_lit_is_not_hidden_by_the_night_before():
+    # 20:00 to 12:00. Last night the lamp never came on. Yesterday's count still
+    # holds the 12 h that ended the window before: they are not this window's.
+    cad = cultures.cadence_for("nanno", {})
+    at = _local(12, 30, day=22)
+    jar = _lamp_jar(on_at="20:00", lightDay="2026-09-22", lightMinutesToday=0)
+    jar["history"] = [_light_row(_local(23, 59, day=21), 12.0)]
+    lost = cultures.light_state(jar, cad, at, None, "off")
+    assert lost["status"] == "act", lost["line"]
+    assert "0 h of light in its last window — the culture lost a day of light" in lost["line"], lost["line"]
+    # It ran 2 h and died at 22:00.
+    jar["history"] = [_light_row(_local(23, 59, day=21), 14.0)]
+    lost = cultures.light_state(jar, cad, at, None, "off")
+    assert lost["status"] == "act" and "2 h of light in its last window" in lost["line"], lost["line"]
+    # A full night: 4 h before midnight, 12 h after.
+    full = _lamp_jar(on_at="20:00", lightDay="2026-09-22", lightMinutesToday=720)
+    full["history"] = [_light_row(_local(23, 59, day=21), 16.0)]
+    ok = cultures.light_state(full, cad, at, None, "off")
+    assert ok["status"] == "ok" and "lost a day" not in ok["line"], ok["line"]
+    # The night before was the dead one and last night was whole: no warning.
+    full["history"] = [_light_row(_local(23, 59, day=21), 4.0)]
+    ok = cultures.light_state(full, cad, at, None, "off")
+    assert ok["status"] == "ok" and "lost a day" not in ok["line"], ok["line"]
 
 
 def test_light_state_with_no_record_of_yesterday_says_nothing():

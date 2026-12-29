@@ -701,6 +701,23 @@ for (const [name, press] of [
   });
 }
 
+test("test_a_keeper_who_is_typing_keeps_their_field_and_still_loses_the_bar", async () => {
+  const panel = await savingPanel();
+  const removed = [];
+  const field = { matches: (selector) => selector.includes("textarea") };
+  panel.shadowRoot = {
+    activeElement: field,
+    getElementById: () => null,
+    querySelector: (selector) => (selector === ".dirty-bar" ? { remove: () => removed.push(selector) } : null),
+  };
+  await panel._skipTask("subject");
+  const drawnBeforeSave = panel.drawn.length;
+  assert(!panel._configDirty, "it saved");
+  await panel._persistAndRedraw();
+  assertEqual(panel.drawn.length, drawnBeforeSave, "a redraw would blur the field they are typing in");
+  assert(removed.length >= 1, "the stale bar is taken away in place");
+});
+
 test("test_a_save_that_fails_keeps_the_unsaved_changes_bar", async () => {
   const panel = await savingPanel();
   panel._callWS = async () => { throw new Error("offline"); };

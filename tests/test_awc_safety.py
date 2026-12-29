@@ -1864,6 +1864,8 @@ def test_running_during_a_fault_leaves_the_ato_to_the_keeper():
     _apply_mode(hass, entry, "running")
     run(sched.fire_all())
     assert _ato(hass) == "off", "never during a fault"
+    assert _said(entry, "Top-off pump stays off: the water change has faulted")
+    assert not _said(entry, "back on when it and its settling time are over"), "no promise it will not keep"
     hass.states.set("binary_sensor.leak", "off")
     conn = FakeConnection()
     run(integration.websocket_awc_acknowledge(hass, conn, {"id": 1}))
@@ -1874,6 +1876,29 @@ def test_running_during_a_fault_leaves_the_ato_to_the_keeper():
     said = _said(entry, "Top-off pump is still off")
     assert said and "kept it off for the water change that faulted" in said[0], said
     assert _state(entry)["atoTurnedOff"] == []
+    install_scheduler(integration)
+
+
+def test_a_stop_that_lands_while_running_is_applied_keeps_the_ato_off():
+    # Running judged the ATO "held by the change" and went on switching other
+    # plugs. Stop landed in between and handed the ATO to the keeper. The late
+    # filing must not switch it on behind that.
+    sched = install_scheduler(integration)
+    entry, hass = _change_in_maintenance()
+    _fire_leg(hass, entry)
+    conn = FakeConnection()
+    run(integration.websocket_awc_abort(hass, conn, {"id": 1}))
+    assert not conn.errors, conn.error_codes
+    assert not integration._awc_ato_suspended(integration._config_from_entry(entry))
+    run(integration._async_awc_owe_ato(hass, entry, ["ato1"]))
+    for _ in range(3):
+        run(sched.fire_all())
+    assert _ato(hass) == "off"
+    assert not _has_call(hass.services.calls, "turn_on", "switch.my_ato")
+    assert _state(entry)["atoTurnedOff"] == []
+    assert not _said(entry, "stays off for the water change")
+    said = _said(entry, "Top-off pump was not switched on")
+    assert said and "press Running again" in said[0], said
     install_scheduler(integration)
 
 

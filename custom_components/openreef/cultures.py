@@ -936,7 +936,12 @@ def _light_in_last_window(jar: dict[str, Any], window: dict[str, Any], now_local
     The card's count restarts at local midnight. A window that opened yesterday
     is read from yesterday's count (the daily row the tick wrote at the roll,
     or the counters still in state just before it) plus the lamp's hours since
-    midnight. ``None`` when yesterday left no record: nothing is said."""
+    midnight. ``None`` when yesterday left no record: nothing is said.
+
+    Yesterday's count also holds the end of the window before, when windows run
+    past midnight. Those hours are taken off at their full length, so the
+    figure is exact when that earlier night ran whole and low when it did not.
+    It is never high: a lost night cannot hide behind the one before it."""
     opened = _parse_iso(window["onAt"]).astimezone(now_local.tzinfo)
     if opened.date() == now_local.date():
         return delivered_today, "today"
@@ -954,7 +959,9 @@ def _light_in_last_window(jar: dict[str, Any], window: dict[str, Any], now_local
     if yesterday is None:
         return None, ""
     closed = _parse_iso(window["offAt"]).astimezone(now_local.tzinfo)
-    return round(yesterday + lamp_h_today, 1), "yesterday" if closed <= midnight else "in its last window"
+    before_this_window = max(0.0, (closed - midnight).total_seconds() / 3600.0)
+    got = max(0.0, yesterday - before_this_window) + lamp_h_today
+    return round(got, 1), "yesterday" if closed <= midnight else "in its last window"
 
 
 def light_state(jar: dict[str, Any], cad: dict[str, float], now_local: datetime, sun: Any = None,

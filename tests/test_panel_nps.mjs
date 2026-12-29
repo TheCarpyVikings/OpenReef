@@ -3053,6 +3053,16 @@ test("test_a_rotifer_feed_from_the_nps_page_says_it_worked", async () => {
   assert(panel._npsTab().includes("Fed 25 ml of rotifers."), "the press looks as if it did nothing");
 });
 
+test("test_a_refused_feed_does_not_leave_the_last_feed_reading_as_done", async () => {
+  const panel = await rackPress("nps", {});
+  panel._callWS = async () => { throw { code: "invalid", message: "The rotifer bottle only holds 10 ml." }; };
+  await panel._culturesCall({ type: "openreef/cultures_bottle", action: "fed", ml: 25 }, "Fed 25 ml of rotifers.");
+  const html = panel._npsTab();
+  assert(html.includes("The rotifer bottle only holds 10 ml."), "the refusal is nowhere on the page");
+  assert(!html.includes("Fed 25 ml of rotifers."), "the feed before it still reads as if this one worked");
+  assert(panel._cultures.message === "", "and the Cultures tab would say the same");
+});
+
 test("test_a_press_on_the_cultures_tab_leaves_the_nps_page_alone", async () => {
   const panel = await rackPress("cultures", new Error("The rotifer bottle only holds 10 ml."));
   assert(panel._nps.error === "" && panel._nps.noticeScope === "hatchery", JSON.stringify(panel._nps.error));

@@ -8498,14 +8498,34 @@ async def _async_awc_owe_ato(
     async with _awc_lock(hass):
         config = _config_from_entry(entry)
         state = _awc_cfg(config).setdefault("state", {})
-        state["atoTurnedOff"] = list(dict.fromkeys([*_awc_ato_turned_off(state), *equipment_ids]))
         armed = dict(_armed_ato_equipment(config))
         labels = ", ".join(_equipment_label(eid, armed.get(eid) or {}) for eid in equipment_ids)
-        _append_activity(
-            config,
-            f"{labels} {'stays' if len(equipment_ids) == 1 else 'stay'} off for the water change: "
-            "back on when it and its settling time are over",
-            "control")
+        one = len(equipment_ids) == 1
+        # Running judged the hold before it switched its other plugs. A Stop or
+        # an acknowledged fault may have ended the change since, and handed the
+        # ATO to the keeper. Filing it now would switch it on behind them.
+        if not _awc_ato_suspended(config):
+            _append_activity(
+                config,
+                f"{labels} {'was' if one else 'were'} not switched on: the water change ended while "
+                "Running was being applied. Check the water level, then press Running again",
+                "warning")
+            await _async_save_config(hass, entry, config)
+            return
+        state["atoTurnedOff"] = list(dict.fromkeys([*_awc_ato_turned_off(state), *equipment_ids]))
+        if state.get("status") == "fault":
+            # Acknowledging a fault leaves the ATO off (_async_awc_leave_ato_off).
+            _append_activity(
+                config,
+                f"{labels} {'stays' if one else 'stay'} off: the water change has faulted. "
+                "Once that is cleared, switch the ATO on yourself",
+                "control")
+        else:
+            _append_activity(
+                config,
+                f"{labels} {'stays' if one else 'stay'} off for the water change: "
+                "back on when it and its settling time are over",
+                "control")
         await _async_save_config(hass, entry, config)
         await _async_arm_awc_ato_restore(hass, entry, config)
 
@@ -16476,7 +16496,9 @@ async def _async_dosing_service_press(
         if role == "primeButton":
             seconds = 15.0
             kind, detail = "prime", "Requested one bounded prime (~5 s)"
-            channel.setdefault("reservoir", {})["primedAt"] = now.isoformat()
+            # A press that cannot be sent primes nothing: the refill stays unprimed.
+            if _dosing_press_entity(hass, channel, role):
+                channel.setdefault("reservoir", {})["primedAt"] = now.isoformat()
         elif dosing_engine.is_brushed(channel):
             seconds = 40.0
             kind, detail = "calibrate_run", "30 s calibration burst requested"
@@ -16496,17 +16518,25 @@ async def _async_dosing_service_press(
         return config
 
 
-async def _async_dosing_press(hass: HomeAssistant, channel: dict[str, Any], role: str) -> bool:
+def _dosing_press_entity(hass: HomeAssistant, channel: dict[str, Any], role: str) -> str:
+    """The button a press would go to, or "" when no press can be sent."""
     if hass.data.setdefault(DOMAIN, {}).get("unloading"):
-        return False
+        return ""
     entry = _first_entry(hass)
     if entry is not None and _automation_binding_errors(_config_from_entry(entry)):
-        return False
+        return ""
     ent = channel.get("driver", {}).get("entities", {}).get(role)
     if not ent:
-        return False
+        return ""
     state = hass.states.get(ent)
     if state is None or str(state.state).lower() == "unavailable":
+        return ""
+    return ent
+
+
+async def _async_dosing_press(hass: HomeAssistant, channel: dict[str, Any], role: str) -> bool:
+    ent = _dosing_press_entity(hass, channel, role)
+    if not ent:
         return False
     try:
         await hass.services.async_call("button", "press", {ATTR_ENTITY_ID: ent}, blocking=True)
