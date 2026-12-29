@@ -35,6 +35,46 @@ See `tools/capture-demos.mjs` for options (tab selection, viewport, Chrome path)
 It logs into the frontend headlessly, clicks each panel tab through the shadow DOM,
 and writes `mission-control.png`, `dosing.png`, `awc.png`, etc.
 
+## The demo tank (`/demo/`)
+
+`/demo/` mounts the real `openreef-panel.js` in the browser. Nothing behind it is a
+Home Assistant. A made-up tank is played through the real backend once, and the answers
+are recorded.
+
+| File | What it does |
+|---|---|
+| `tools/demo_story.py` | The made-up tank and its last two months. Change this to change what a visitor sees. |
+| `tools/demo_tank.py` | Runs the integration on the fake Home Assistant in `tests/`, with a clock the story can wind on. |
+| `tools/demo-fixtures.py` | Plays the story, records every read, and pins the panel. Writes `public/demo/`. |
+| `tools/demo-smoke.mjs` | The gate. Opens every tab, the Reef Report and Reef Pulse, on a desktop today and on a phone 45 days later. |
+| `src/demo/shim.ts` | Stands in for Home Assistant in the browser. Plays the recorded answers back and handles the buttons. |
+| `src/demo/calendar.ts` | Moves the recorded dates to the visitor's day. |
+
+Refresh it after a panel change, then commit `public/demo/`:
+
+```bash
+pnpm demo:refresh                          # record, build, gate (about three minutes)
+DEMO_DATE=2027-02-01 pnpm demo:refresh     # the same, as another day's refresh would
+```
+
+The monthly `demo-refresh` workflow does the same and opens a pull request.
+
+**When the refresh stops**, its message names the command or the tab and the file to change.
+These need nobody:
+
+- A new read command, if the panel sends it, its name looks like a read, it needs no
+  parameters, and running it leaves the tank as it was. It is recorded by itself.
+- A new button. The demo says kindly that the button needs OpenReef running at home.
+
+These need a person:
+
+- A read with parameters. Add the questions to ask it to `ASK` in `tools/demo-fixtures.py`.
+- A button that should work on the made-up tank. Give it an answer in `src/demo/shim.ts`.
+- A step of the story the backend now refuses, or a tab with nothing on it. Change
+  `tools/demo_story.py`.
+
+Never edit `public/demo/` by hand, and never let a button claim something the demo didn't do.
+
 ## Mobile audits
 
 Two separate tools, easy to confuse:

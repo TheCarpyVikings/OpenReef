@@ -8,8 +8,11 @@ name: demo refresh
 # unanswered WS commands), and open a PR with the result. Merging the PR
 # deploys via Vercel and closes the drift issue via the demo-drift workflow.
 #
-# If the smoke gate fails, the panel needs shim/fixture work a robot should
-# not guess at — the workflow fails and files an issue pointing at the run.
+# A new read command is recorded from the backend by itself. The refresh stops
+# only for something a person has to decide, such as a read that needs asking a
+# question, a command the backend no longer takes, or a tab that came up empty.
+# Then the workflow fails and files an issue saying which one, and which file
+# to change.
 #
 # Note: creating the PR needs "Allow GitHub Actions to create and approve
 # pull requests" enabled under Settings → Actions → General.
@@ -74,9 +77,10 @@ jobs:
 
       - name: Drift report (for the PR body), then regenerate + re-pin
         if: steps.need.outputs.needed == 'true'
+        shell: bash # with pipefail, so tee can't hide a failure
         run: |
           python3 site/tools/demo-drift.py --markdown pr-body.md || true
-          python3 site/tools/demo-fixtures.py
+          python3 site/tools/demo-fixtures.py 2>&1 | tee refresh.log
 
       - name: Build the site
         if: steps.need.outputs.needed == 'true'
@@ -86,7 +90,8 @@ jobs:
       - name: Smoke gate — every tab, Pulse, the opener
         if: steps.need.outputs.needed == 'true'
         working-directory: site
-        run: node tools/demo-smoke.mjs
+        shell: bash
+        run: node tools/demo-smoke.mjs 2>&1 | tee ../refresh.log
 
       - name: Open the refresh PR
         if: steps.need.outputs.needed == 'true'
@@ -129,13 +134,19 @@ jobs:
           gh label create demo-refresh-failed --color B60205 \
             --description "The monthly demo refresh needs a human" --force
           run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          body="The demo refresh failed its gate — most likely the panel now needs \
-          shim routes or fixture handlers the robot can't guess at. Run: $run_url — \
-          reproduce locally with \`pnpm demo:refresh\` in \`site/\`."
+          {
+            echo "The demo refresh stopped because somebody has to decide something. Run: $run_url"
+            echo
+            echo '```'
+            grep -m 40 -E "DEMO FIXTURES|✗" refresh.log || echo "No gate message. Read the run's log."
+            echo '```'
+            echo
+            echo "Reproduce it with \`pnpm demo:refresh\` in \`site/\`. \`site/README.md\` says how the demo is put together."
+          } > failure.md
           existing=$(gh issue list --label demo-refresh-failed --state open --json number --jq '.[0].number')
           if [ -n "$existing" ]; then
-            gh issue comment "$existing" --body "Failed again: $run_url"
+            gh issue comment "$existing" --body-file failure.md
           else
-            gh issue create --title "Demo refresh failed — the shim needs a human" \
-              --label demo-refresh-failed --body "$body"
+            gh issue create --title "Demo refresh stopped: somebody has to decide something" \
+              --label demo-refresh-failed --body-file failure.md
           fi
