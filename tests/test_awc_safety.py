@@ -1469,6 +1469,296 @@ def test_ato_restore_timer_clears_expired_holdoff_when_idle():
     install_scheduler(integration)
 
 
+# --- the ATO comes back on after a change -------------------------------------
+# OpenReef switches the ATO off for a water change. It used to say "ATO resumed"
+# once the hold-off ended and leave the plug off for good.
+
+_ATO = {"ato1": {"type": "ato", "armed": True, "label": "Top-off pump",
+                 "switch_entity_id": "switch.my_ato"}}
+
+
+def _ato_entry(equipment=None, holdoff=15, **over):
+    return _entry("batch_sequential", equipment=equipment or _ATO, awc_over={
+        "ato": {"suspendDuringChange": True, "stabilizationHoldoffMinutes": holdoff}, **over})
+
+
+def _ato(hass, entity="switch.my_ato"):
+    return hass.states.get(entity).state
+
+
+def _said(entry, text):
+    activity = entry.options[CONF_SETTINGS].get("activity") or []
+    return [a["message"] for a in activity if text in a.get("message", "")]
+
+
+def _end_holdoff(entry):
+    """The settling time passes."""
+    assert _state(entry)["atoSuspendedUntil"], "expected a hold-off to be running"
+    _state(entry)["atoSuspendedUntil"] = (
+        datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+
+
+def test_ato_comes_back_on_after_the_holdoff():
+    sched = install_scheduler(integration)
+    entry = _ato_entry()
+    hass = _hass(entry, states={"switch.my_ato": "on"})
+    assert _start(hass, entry, 2.0)[0]
+    assert _ato(hass) == "off"                                  # held for the change
+    _drive(hass, entry)
+    assert _ato(hass) == "off"                                  # and while the tank settles
+    assert not _said(entry, "ATO back on")
+    _end_holdoff(entry)
+    run(sched.fire_all())
+    assert _ato(hass) == "on"
+    assert _said(entry, "ATO back on after the water change: Top-off pump")
+    assert _state(entry)["atoTurnedOff"] == []
+    install_scheduler(integration)
+
+
+def test_ato_that_was_already_off_stays_off():
+    # Only what the change itself switched off comes back.
+    sched = install_scheduler(integration)
+    entry = _ato_entry(equipment={
+        **_ATO, "ato2": {"type": "ato", "armed": True, "switch_entity_id": "switch.spare_ato"}})
+    hass = _hass(entry, states={"switch.my_ato": "on", "switch.spare_ato": "off"})
+    assert _start(hass, entry, 2.0)[0]
+    _drive(hass, entry)
+    _end_holdoff(entry)
+    run(sched.fire_all())
+    assert _ato(hass) == "on" and _ato(hass, "switch.spare_ato") == "off"
+    assert not _has_call(hass.services.calls, "turn_on", "switch.spare_ato")
+    install_scheduler(integration)
+
+
+def test_ato_comes_back_when_there_is_no_holdoff():
+    sched = install_scheduler(integration)
+    entry = _ato_entry(holdoff=0)
+    hass = _hass(entry, states={"switch.my_ato": "on"})
+    assert _start(hass, entry, 2.0)[0]
+    _drive(hass, entry)
+    assert _state(entry)["atoSuspendedUntil"] == ""
+    run(sched.fire_all())
+    assert _ato(hass) == "on"
+    install_scheduler(integration)
+
+
+def test_ato_record_survives_a_restart_in_the_holdoff():
+    # The record is in the saved config, and startup re-arms the timer.
+    sched = install_scheduler(integration)
+    entry = _ato_entry()
+    hass = _hass(entry, states={"switch.my_ato": "on"})
+    assert _start(hass, entry, 2.0)[0]
+    _drive(hass, entry)
+    _end_holdoff(entry)
+    entry.options[CONF_SETTINGS] = integration._normalise_core_config(entry.options[CONF_SETTINGS])
+    assert _state(entry)["atoTurnedOff"] == ["ato1"]
+    sched = install_scheduler(integration)                      # the old timer is gone
+    hass = _hass(entry, states={"switch.my_ato": "off"})
+    run(integration._async_arm_awc_ato_restore(hass, entry, integration._config_from_entry(entry)))
+    run(sched.fire_all())
+    assert _ato(hass) == "on"
+    install_scheduler(integration)
+
+
+def test_ato_waits_for_a_hazard_to_clear_then_comes_back():
+    sched = install_scheduler(integration)
+    entry = _ato_entry()
+    hass = _hass(entry, states={"switch.my_ato": "on"})
+    assert _start(hass, entry, 2.0)[0]
+    _drive(hass, entry)
+    _end_holdoff(entry)
+    hass.states.set("binary_sensor.high", "on")
+    for _ in range(5):
+        run(sched.fire_all())
+        assert _ato(hass) == "off", "never top up a tank that is already too full"
+    assert len(_said(entry, "ATO still off")) == 1, "said once, not every minute"
+    assert len(_notes(hass, "openreef_awc_ato_waiting")) == 1
+    hass.states.set("binary_sensor.high", "off")
+    run(sched.fire_all())
+    assert _ato(hass) == "on"
+    assert not sched.pending()                                  # and the retry stops
+    install_scheduler(integration)
+
+
+def test_ato_waits_for_its_plug_and_for_the_return_pump():
+    sched = install_scheduler(integration)
+    entry = _ato_entry(equipment={
+        **_ATO, "ret": {"type": "return_pump", "armed": True, "switch_entity_id": "switch.return"}},
+        guards={"quietHoursEnabled": False, "blockDuringFeed": True, "blockOnReturnPumpIssue": False})
+    entry.options[CONF_SETTINGS]["interlocks"]["atoBlockWhenReturnPumpOff"] = True
+    hass = _hass(entry, states={"switch.my_ato": "on", "switch.return": "on"})
+    assert _start(hass, entry, 2.0)[0]
+    _drive(hass, entry)
+    _end_holdoff(entry)
+    hass.states.set("switch.return", "off")
+    run(sched.fire_all())
+    assert _ato(hass) == "off"
+    hass.states.set("switch.return", "on")
+    hass.states.set("switch.my_ato", "unavailable")
+    run(sched.fire_all())
+    assert _state(entry)["atoTurnedOff"] == ["ato1"]
+    hass.states.set("switch.my_ato", "off")
+    run(sched.fire_all())
+    assert _ato(hass) == "on"
+    install_scheduler(integration)
+
+
+def test_ato_waits_for_a_mode_that_wants_it_off():
+    sched = install_scheduler(integration)
+    entry = _ato_entry()
+    hass = _hass(entry, states={"switch.my_ato": "on"})
+    assert _start(hass, entry, 2.0)[0]
+    _drive(hass, entry)
+    _end_holdoff(entry)
+    cfg = entry.options[CONF_SETTINGS]
+    cfg["mode"]["active"] = "maintenance"
+    cfg.setdefault("modePreviews", {})["maintenance"] = {"ato1": "off"}
+    for _ in range(4):
+        run(sched.fire_all())
+    assert _ato(hass) == "off"
+    assert not _notes(hass, "openreef_awc_ato_waiting"), "the keeper chose this mode; no alarm"
+    entry.options[CONF_SETTINGS]["mode"]["active"] = "running"
+    run(sched.fire_all())
+    assert _ato(hass) == "on"
+    install_scheduler(integration)
+
+
+def test_ato_safety_schedule_keeps_charge_of_its_own_windows():
+    sched = install_scheduler(integration)
+    entry = _ato_entry()
+    entry.options[CONF_SETTINGS]["interlocks"]["atoDutyCycleEnabled"] = True
+    hass = _hass(entry, states={"switch.my_ato": "on"})
+    assert _start(hass, entry, 2.0)[0]
+    _drive(hass, entry)
+    _end_holdoff(entry)
+    run(sched.fire_all())
+    assert not _has_call(hass.services.calls, "turn_on", "switch.my_ato")
+    assert _state(entry)["atoTurnedOff"] == []
+    assert not _said(entry, "ATO back on")
+    install_scheduler(integration)
+
+
+def test_ato_stays_off_after_a_fault_and_says_so():
+    sched = install_scheduler(integration)
+    entry = _ato_entry()
+    hass = _hass(entry, states={"switch.my_ato": "on"})
+    assert _start(hass, entry, 2.0)[0]
+    hass.states.set("binary_sensor.leak", "on")
+    _fire_leg(hass, entry)
+    assert _state(entry)["status"] == "fault" and _ato(hass) == "off"
+    run(sched.fire_all())
+    assert _ato(hass) == "off"
+    hass.states.set("binary_sensor.leak", "off")
+    conn = FakeConnection()
+    run(integration.websocket_awc_acknowledge(hass, conn, {"id": 1}))
+    assert not conn.errors, conn.error_codes
+    assert _state(entry)["status"] == "idle"
+    run(sched.fire_all())
+    assert _ato(hass) == "off", "after a fault the keeper decides"
+    assert _said(entry, "Top-off pump is still off")
+    assert _notes(hass, "openreef_awc_ato_left_off")
+    assert _state(entry)["atoTurnedOff"] == []
+    install_scheduler(integration)
+
+
+def test_stopping_a_change_short_of_its_refill_leaves_the_ato_off():
+    # Drained and not refilled: an ATO switched on here would make the
+    # difference up with fresh water and drop the salinity.
+    sched = install_scheduler(integration)
+    entry = _ato_entry()
+    hass = _hass(entry, states={"switch.my_ato": "on"})
+    assert _start(hass, entry, 5.0)[0]
+    _fire_leg(hass, entry)                                      # 5 L out, refill begins
+    assert _state(entry)["status"] == "filling"
+    conn = FakeConnection()
+    run(integration.websocket_awc_abort(hass, conn, {"id": 1}))
+    assert not conn.errors, conn.error_codes
+    run(sched.fire_all())
+    assert _ato(hass) == "off"
+    said = _said(entry, "Top-off pump is still off")
+    assert said and "5.0 L" in said[0] and "salinity" in said[0], said
+    assert _notes(hass, "openreef_awc_ato_left_off")
+    install_scheduler(integration)
+
+
+def test_stopping_a_change_before_much_moved_brings_the_ato_back():
+    sched = install_scheduler(integration)
+    entry = _ato_entry()
+    hass = _hass(entry, states={"switch.my_ato": "on"})
+    assert _start(hass, entry, 5.0)[0]
+    conn = FakeConnection()
+    run(integration.websocket_awc_abort(hass, conn, {"id": 1}))
+    assert not conn.errors, conn.error_codes
+    run(sched.fire_all())
+    assert _ato(hass) == "on"
+    install_scheduler(integration)
+
+
+def test_ato_with_a_slow_reply_is_still_reported_back_on():
+    # The plug takes the command but answers late (seen after a restart): it is
+    # retried, then found on, and the log says so once.
+    sched = install_scheduler(integration)
+    entry = _ato_entry()
+    hass = _hass(entry, states={"switch.my_ato": "on"})
+    assert _start(hass, entry, 2.0)[0]
+    _drive(hass, entry)
+    _end_holdoff(entry)
+    hass.services.fail_on.add(("switch", "turn_on", "switch.my_ato"))
+    run(sched.fire_all())
+    assert _state(entry)["atoTurnedOff"] == ["ato1"] and not _said(entry, "ATO back on")
+    hass.states.set("switch.my_ato", "on")
+    run(sched.fire_all())
+    assert _state(entry)["atoTurnedOff"] == [] and not sched.pending()
+    assert len(_said(entry, "ATO back on after the water change")) == 1
+    install_scheduler(integration)
+
+
+def test_a_disarmed_ato_is_left_alone():
+    sched = install_scheduler(integration)
+    entry = _ato_entry()
+    hass = _hass(entry, states={"switch.my_ato": "on"})
+    assert _start(hass, entry, 2.0)[0]
+    _drive(hass, entry)
+    _end_holdoff(entry)
+    entry.options[CONF_SETTINGS]["equipment"]["ato1"]["armed"] = False
+    run(sched.fire_all())
+    assert _ato(hass) == "off" and _state(entry)["atoTurnedOff"] == []
+    assert _said(entry, "ATO left off")
+    install_scheduler(integration)
+
+
+def test_a_change_that_held_nothing_never_claims_the_ato_came_back():
+    sched = install_scheduler(integration)
+    entry = _ato_entry()
+    hass = _hass(entry, states={"switch.my_ato": "off"})
+    assert _start(hass, entry, 2.0)[0]
+    _drive(hass, entry)
+    _end_holdoff(entry)
+    run(sched.fire_all())
+    assert _ato(hass) == "off"
+    assert not _said(entry, "ATO back on") and not _said(entry, "ATO resumed")
+    assert _said(entry, "hold-off over")
+    install_scheduler(integration)
+
+
+def test_demo_mode_never_switches_the_real_ato_and_hands_it_back():
+    # A real hold-off is running when the demo starts. The demo must not switch
+    # the real ATO on, and leaving it must pick the wait up again.
+    sched = install_scheduler(integration)
+    entry = _ato_entry()
+    hass = _hass(entry, states={"switch.my_ato": "on"})
+    assert _start(hass, entry, 2.0)[0]
+    _drive(hass, entry)
+    _end_holdoff(entry)
+    run(integration.websocket_awc_sim_set(hass, FakeConnection(), {"id": 1, "enabled": True}))
+    run(sched.fire_all())
+    assert _ato(hass) == "off"
+    run(integration.websocket_awc_sim_set(hass, FakeConnection(), {"id": 2, "enabled": False}))
+    run(sched.fire_all())
+    assert _ato(hass) == "on"
+    install_scheduler(integration)
+
+
 # --- Simultaneous (independent per-pump timers + imbalance abort) ------------
 
 def test_simultaneous_starts_both_pumps():

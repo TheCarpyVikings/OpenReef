@@ -760,6 +760,91 @@ def test_ha_executor_paces_by_interval_and_daily_plan():
     run(scenario())
 
 
+def _ha_dosing_day(schedule, ml_per_s=1.0):
+    """The real executor through one whole day, a tick a minute. Returns the
+    minute of the day and the volume of every dose."""
+    clock = [None]
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock[0].astimezone(tz) if tz else clock[0].replace(tzinfo=None)
+
+    def at(moment):
+        clock[0] = Clock.fromtimestamp(moment.timestamp(), timezone.utc)
+
+    timers = []
+
+    def track(_hass, callback, when):
+        record = {"when": when, "callback": callback, "live": True}
+        timers.append(record)
+        return lambda: record.update(live=False)
+
+    channel = _ha_channel(chemical="alkalinity", schedule=schedule,
+                          calibration={"mlPerS": ml_per_s},
+                          reservoir={"volumeMl": 5000, "remainingMl": 5000})
+    entry = _ha_entry(channel)
+    hass = FakeHass(states={"switch.pump": "off"}, entries=[entry])
+    start = datetime(2026, 8, 13, tzinfo=timezone.utc)
+    doses = []
+
+    async def scenario():
+        for minute in range(1440):
+            tick = start + timedelta(minutes=minute)
+            for record in [r for r in timers if r["live"] and r["when"] <= tick]:
+                record["live"] = False
+                at(record["when"])
+                await record["callback"](record["when"])
+            at(tick)
+            before = len(hass.services.calls)
+            await integration._async_dosing_ha_executor(
+                hass, entry, integration._config_from_entry(entry), clock[0], clock[0], None)
+            if any(c.service == "turn_on" for c in hass.services.calls[before:]):
+                doses.append((minute, _saved_channel(entry)["state"]["haRunTargetMl"]))
+
+    kept = (integration.datetime, integration.dt_util.now, integration.async_track_point_in_time)
+    integration.datetime, integration.dt_util.now = Clock, lambda *a, **k: clock[0]
+    integration.async_track_point_in_time = track
+    try:
+        run(scenario())
+    finally:
+        (integration.datetime, integration.dt_util.now,
+         integration.async_track_point_in_time) = kept
+    return doses
+
+
+def test_ha_executor_keeps_to_the_set_hours():
+    # Night weighting off, 10:00 to 18:00: the plan still carries a night
+    # interval, and the executor took that for "night is on" and gave the whole
+    # day's volume from midnight.
+    for schedule in ({"mode": "doses", "dosesPerDay": 8}, {"mode": "continuous"}):
+        doses = _ha_dosing_day({"mlPerDay": 40, "windowStart": "10:00", "windowEnd": "18:00",
+                                "night": {"enabled": False}, **schedule})
+        assert doses and all(600 <= minute < 1080 for minute, _ in doses), (schedule, doses)
+        assert 39.5 <= sum(ml for _, ml in doses) <= 40.01, (schedule, doses)
+
+
+def test_ha_executor_gives_the_whole_days_volume_with_a_slow_pump():
+    # A dose that takes 17 s used to push the next one back a whole tick, so
+    # ten-minute dosing ran every eleven and the day came up 8% short.
+    doses = _ha_dosing_day({"mlPerDay": 40, "mode": "continuous", "windowStart": "10:00",
+                            "windowEnd": "18:00", "night": {"enabled": False}}, ml_per_s=0.05)
+    assert {b - a for (a, _), (b, _) in zip(doses, doses[1:])} == {10}, doses
+    assert 39.5 <= sum(ml for _, ml in doses) <= 40.01
+
+
+def test_ha_executor_night_weighting_stays_inside_the_set_hours():
+    # 18:00 to 06:00, with 70% between 22:00 and 08:00: nothing after 06:00.
+    doses = _ha_dosing_day({"mlPerDay": 40, "mode": "continuous", "windowStart": "18:00",
+                            "windowEnd": "06:00",
+                            "night": {"enabled": True, "percent": 70, "useLightingSchedule": False,
+                                      "windowStart": "22:00", "windowEnd": "08:00"}})
+    assert doses and all(minute < 360 or minute >= 1080 for minute, _ in doses), doses
+    by_night = [b - a for (a, _), (b, _) in zip(doses, doses[1:]) if b < 360]
+    by_day = [b - a for (a, _), (b, _) in zip(doses, doses[1:]) if a >= 1080 and b < 1320]
+    assert max(by_night) < min(by_day), "the night pace is the quicker one"
+
+
 def test_ha_executor_refuses_kalk_and_stale_food():
     from _fake_ha import install_scheduler
     kalk = _ha_channel(chemical="kalk")
