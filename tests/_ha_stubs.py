@@ -59,6 +59,7 @@ _HA_MODULES = [
     "homeassistant.components",
     "homeassistant.components.http",
     "homeassistant.components.panel_custom",
+    "homeassistant.components.sensor",
     "homeassistant.components.websocket_api",
     "homeassistant.config_entries",
     "homeassistant.const",
@@ -67,9 +68,12 @@ _HA_MODULES = [
     "homeassistant.helpers",
     "homeassistant.helpers.area_registry",
     "homeassistant.helpers.config_validation",
+    "homeassistant.helpers.device_registry",
+    "homeassistant.helpers.entity_platform",
     "homeassistant.helpers.entity_registry",
     "homeassistant.helpers.event",
     "homeassistant.helpers.issue_registry",
+    "homeassistant.helpers.start",
     "homeassistant.helpers.typing",
     "homeassistant.util",
     "homeassistant.util.dt",
@@ -104,6 +108,9 @@ def install() -> None:
     dt_module.as_utc = lambda value: (
         value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
     ).astimezone(timezone.utc)
+
+    # Subclassed by the sensor platform, which a universal stand-in cannot be.
+    sys.modules["homeassistant.components.sensor"].SensorEntity = type("SensorEntity", (), {})
 
     # A couple of names are used as real exception classes elsewhere; provide them
     # so any future test that exercises those paths doesn't get a non-exception.

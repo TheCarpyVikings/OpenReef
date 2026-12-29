@@ -144,8 +144,6 @@ class OpenReefPanel extends HTMLElement {
     this._maintenanceExpanded = "";       // the one row open to its full card
     this._maintenanceLaterOpen = false;   // "Later this week" folded by default
     this._maintLog = { days: 30, task: "", source: "", limit: 80 };   // 0.7.196 log filters
-    this._reportStampedDate = "";         // 0.7.197: the local day the Reef Health stamp went up
-    this._reportStampedAt = 0;
     // The Reef Report viewer (Stage C, 0.7.199): a dialog off Home.
     this._report = { open: false, loading: false, error: "", data: null, at: 0, period: "week", which: "previous", anchor: "", items: [] };
     // Per-task completion-form drafts (done-at / volume / unit). Echoed back into
@@ -1726,7 +1724,8 @@ class OpenReefPanel extends HTMLElement {
       if (action === "toggle-task-history") { this._maintenanceHistoryOpen[id] = !this._maintenanceHistoryOpen[id]; this._render(); }
       if (action === "maint-chart-range") { this._maintChart.weeks = Number(target.dataset.weeks) || 12; this._render(); }
       if (action === "maint-chart-unit") { this._maintChart.unit = target.dataset.unit === "L" ? "L" : "pct"; this._render(); }
-      if (action === "delete-completion") this._deleteCompletion(id, target.dataset.entry);
+      if (action === "take-back-completion") this._takeBackCompletion(target.dataset.entry);
+      if (action === "maintenance-notice-dismiss") this._maintenanceNotify("");
       if (action === "add-maintenance-task") { const input = this.shadowRoot.getElementById("or-add-task-name"); this._addMaintenanceTask((input?.value || "").trim()); }
       if (action === "remove-maintenance-task") this._removeMaintenanceTask(id);
       if (action === "load-suggested-tasks") this._loadSuggestedTasks();
@@ -6984,39 +6983,6 @@ class OpenReefPanel extends HTMLElement {
     }).join("");
   }
 
-  // Reef Report, Stage A (0.7.197): the panel is the one that can say today's
-  // Reef Health (it is panel maths over live HA state), so it stamps the
-  // day's score into the backend's ledger — once per local day, refreshed
-  // every six hours the panel is open, never from a demo. A day the panel
-  // never opened is an honest gap in the report, by design.
-  _reportLocalDate(date = new Date()) {
-    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
-  }
-
-  _reportMaybeStamp(health) {
-    if (!health || !Number.isFinite(Number(health.score)) || !this._hass || this._nps?.demo || this._cultures?.demo) return false;
-    const today = this._reportLocalDate();
-    const stampedAt = Number(this._reportStampedAt) || 0;
-    const stampedDate = this._reportStampedDate || "";
-    if (stampedDate === today && Date.now() - stampedAt < 6 * 3600000) return false;
-    // A stamp already on the ledger for today (another device, an earlier
-    // open) counts as ours until it ages out.
-    const latest = (this._config?.reports?.scoreLog || [])[0];
-    if (stampedDate !== today && latest?.date === today && Date.now() - Date.parse(latest.at || "") < 6 * 3600000) {
-      this._reportStampedDate = today;
-      this._reportStampedAt = Date.parse(latest.at) || Date.now();
-      return false;
-    }
-    this._reportStampedDate = today;
-    this._reportStampedAt = Date.now();
-    const parts = Object.fromEntries(Object.entries(health.categories || {})
-      .map(([id, cat]) => [id, Math.round(Number(cat?.score))])
-      .filter(([, v]) => Number.isFinite(v)));
-    Promise.resolve(this._callWS({ type: "openreef/report_score_stamp", date: today, total: Math.round(Number(health.score)), parts }))
-      .catch(() => { this._reportStampedAt = 0; });   // try again on the next render
-    return true;
-  }
-
   // ---------------------------------------------------------------------------
   // The Reef Report viewer (Stage C, 0.7.199 — docs/reef-report-brainstorm.md).
   // The backend compiles (report.py); this renders every section, links the
@@ -7567,7 +7533,7 @@ class OpenReefPanel extends HTMLElement {
         </div>
         <div class="report-verdict">
           <p class="report-verdict-line">${this._escape(r.headline?.verdict || "")}</p>
-          ${sc.stamps ? `<small class="muted">Stamped on ${sc.stamps} of ${r.period?.days || 7} days${sc.gaps ? ` — ${sc.gaps} day${sc.gaps === 1 ? "" : "s"} the panel stayed closed` : ""}.</small>` : `<small class="muted">No Reef Health stamps this period.</small>`}
+          ${sc.stamps ? `<small class="muted">Stamped on ${sc.stamps} of ${r.period?.days || 7} days${sc.gaps ? ` — no score for ${sc.gaps} day${sc.gaps === 1 ? "" : "s"}` : ""}.</small>` : `<small class="muted">No Reef Health stamps this period.</small>`}
         </div>
         ${r.period?.kind === "month" ? (this._reportPhotoPair(r) || this._reportPhoto(r)) : this._reportPhoto(r)}
       </div>`;
@@ -7920,7 +7886,6 @@ class OpenReefPanel extends HTMLElement {
       ? this._config.activity[0].message || "Recorded"
       : "None yet";
     const health = this._reefHealthScore(enabledSensors, equipment, sensorAlerts, interlocks);
-    this._reportMaybeStamp(health);
     const sensorSummary = this._sensorSummaryState(sensorAlerts, !enabledSensors.length);
     const manualTracked = this._manualTestParameterIds().filter((id) => this._manualTestConfig(id).enabled);
     const manualDue = this._manualTestFreshnessItems().filter((item) => item.status === "warning" || item.status === "critical");
@@ -33676,6 +33641,7 @@ const rigSteps = [
           ${this._missionSummaryCard("Due now", String(due), due ? "need doing soon" : "all caught up", due ? (overdue ? "critical" : "warning") : "ok", "maintenance")}
           ${this._missionSummaryCard("Overdue", String(overdue), overdue ? "past their window" : "none overdue", overdue ? "critical" : "ok", "maintenance")}
         </div>
+        ${this._maintenanceNoticeMarkup()}
         ${enabledTasks.length ? this._maintenanceViewSwitch() : ""}
         ${enabledTasks.length
           ? this._maintenanceViewBody()
@@ -34518,7 +34484,7 @@ const rigSteps = [
                   ${entry.notes ? `<small>${this._escape(entry.notes)}</small>` : ""}
                   ${entry.newWater ? `<small>New water: ${this._escape(this._maintenanceNewWaterText(entry.newWater))}</small>` : ""}
                 </div>
-                <button class="danger-text compact-button" data-action="delete-completion" data-id="${this._escape(id)}" data-entry="${this._escape(entry.id)}">Delete</button>
+                ${entry.source ? "" : `<button class="danger-text compact-button" data-action="take-back-completion" data-entry="${this._escape(entry.id)}">Delete</button>`}
               </div>`;
       }).join("");
       const totalParts = [];
@@ -34772,7 +34738,7 @@ const rigSteps = [
     if (timestamp === null) return;
     this._error = "";
     const entry = {
-      id: `${id}:${timestamp}:${config.completions[id].length}`,
+      id: this._completionId(id, timestamp),
       timestamp,
       notes: "",
     };
@@ -34806,6 +34772,32 @@ const rigSteps = [
     this._recordActivity(`Maintenance done: ${task.label}${volumeNote}`, "control");
     this._render();
     await this._persistConfigSilently();
+    const drawn = this._maintenanceCompletions(id).find((row) => row?.id === entry.id)?.draw?.litres;
+    this._maintenanceNotify(`${task.label}${volumeNote} logged.${drawn ? ` ${this._maintenanceVolNum(drawn)} L came out of the mix vessel.` : ""}`, entry.id);
+  }
+
+  _completionId(id, timestamp) {
+    return `${id.slice(0, 48)}:${timestamp}:${Math.random().toString(36).slice(2, 12)}`;
+  }
+
+  // What just happened to a logged job, with Undo while it can still be a slip.
+  _maintenanceNotify(text, undo = "") {
+    clearTimeout(this._maintenanceNoticeTimer);
+    this._maintenanceNotice = text ? { text, undo } : null;
+    if (text) {
+      this._maintenanceNoticeTimer = setTimeout(() => {
+        this._maintenanceNotice = null;
+        if (!this._isEditingFormControl()) this._render();
+      }, 120000);
+      if (typeof this._maintenanceNoticeTimer?.unref === "function") this._maintenanceNoticeTimer.unref();
+    }
+    this._render();
+  }
+
+  _maintenanceNoticeMarkup() {
+    const notice = this._maintenanceNotice;
+    if (!notice) return "";
+    return `<div class="notice info-notice feed-overview-head maint-notice" role="status"><span>${this._escape(notice.text)}</span><div class="button-row">${notice.undo ? `<button class="secondary compact-button" data-action="take-back-completion" data-entry="${this._escape(notice.undo)}">Undo</button>` : ""}<button class="secondary compact-button" data-action="maintenance-notice-dismiss">Dismiss</button></div></div>`;
   }
 
   // Skip this occurrence: log a (non-counting) skip entry + snooze past the next
@@ -34816,7 +34808,7 @@ const rigSteps = [
     if (!Array.isArray(config.completions[id])) config.completions[id] = [];
     const timestamp = new Date().toISOString();
     config.completions[id].unshift({
-      id: `${id}:${timestamp}:${config.completions[id].length}`,
+      id: this._completionId(id, timestamp),
       timestamp,
       notes: "Skipped",
       skipped: true,
@@ -34856,15 +34848,28 @@ const rigSteps = [
     await this._persistConfigSilently();
   }
 
-  async _deleteCompletion(id, entryId) {
-    const config = this._maintenanceConfig();
-    const list = config.completions[id];
-    if (Array.isArray(list)) {
-      config.completions[id] = list.filter((entry) => (entry?.id || "") !== entryId);
+  // Delete and Undo. The integration takes the job out and returns its litres;
+  // Settings edits still waiting to be saved stay as they are.
+  async _takeBackCompletion(entryId) {
+    let text = "Job taken back.";
+    if (!this._nps?.demo) {
+      try {
+        const reply = await this._callWS({ type: "openreef/maintenance_take_back", entryId });
+        text = reply.result.message;
+        this._error = "";
+        if (!this._configDirty) this._config = reply.config;
+      } catch (err) {
+        this._error = err?.message || "Could not take that job back.";
+        this._render();
+        return;
+      }
     }
-    this._setDirty(true);
-    this._render();
-    await this._persistConfigSilently();
+    const { completions } = this._maintenanceConfig();
+    for (const [id, list] of Object.entries(completions)) {
+      if (Array.isArray(list)) completions[id] = list.filter((entry) => entry?.id !== entryId);
+    }
+    if (this._hass && this._mixingEnabled()) this._mixingLoadSummary(true);
+    this._maintenanceNotify(text);
   }
 
   async _addMaintenanceTask(label) {
@@ -37661,7 +37666,7 @@ ${parts.buttons}
         .log-controls { flex-wrap: wrap; }
         .settings-toolbar, .settings-save { display: flex; gap: 10px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
         .settings-save { position: sticky; top: 10px; z-index: 2; }
-        .sticky-save-warning { position: sticky; top: 10px; z-index: 3; box-shadow: 0 10px 30px rgba(0,0,0,.28); }
+        .sticky-save-warning, .maint-notice { position: sticky; top: 10px; z-index: 3; box-shadow: 0 10px 30px rgba(0,0,0,.28); }
         .save-state { border: 1px solid #166534; border-radius: 999px; padding: 7px 11px; color: #bbf7d0; background: #0b2b24; font-size: 12px; font-weight: 800; }
         .save-state.dirty { border-color: #a16207; color: #fde68a; background: #2f2614; }
         .settings-section { display: grid; gap: 14px; position: relative; overflow: hidden; }
@@ -38802,6 +38807,7 @@ ${parts.buttons}
             -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
           }
           .tabs::-webkit-scrollbar { display: none; }
+          .maint-notice { top: 70px; }
           .subnav { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin: 0 calc(-1 * var(--or-page-pad, 12px)) 12px; padding: 0 var(--or-page-pad, 12px); }
           .subnav::-webkit-scrollbar { display: none; }
           .subnav button { flex: 0 0 auto; white-space: nowrap; }

@@ -53,7 +53,7 @@ CORAL_SPECIES = (
 )
 CORAL_COLOURS = ("purple", "pink", "green", "teal", "orange", "red", "gold", "blue")
 CORAL_SCAPES = ("island", "twinpeaks", "slope", "arch", "pillars", "peninsula", "valley")
-INTEGRATION_VERSION = "0.7.245"
+INTEGRATION_VERSION = "0.7.246"
 
 # Legacy key: the removed Guardian avatar stored its API keys here, outside the
 # CONF_SETTINGS blob. Kept only so setup can strip the stale secrets on load.
@@ -261,6 +261,7 @@ MAINTENANCE_TASK_DEFAULTS = {
 MAINTENANCE_TASK_CADENCE_MIN = 1
 MAINTENANCE_TASK_CADENCE_MAX = 365
 MAINTENANCE_TASK_CRITICAL_MAX = 730
+MAINTENANCE_TAKEN_BACK_MAX = 300   # ids of jobs taken back, so no stale save brings one home
 MAINTENANCE_COMPLETIONS_MAX = 200  # kept per task (AWC auto-logs one entry per day)
 
 # Optional hour-grained cadence on interval tasks (cadenceHours > 0 overrides
@@ -318,9 +319,10 @@ NOTIFY_ACTION_UNSUB = "notify_action_unsub"
 MAINTENANCE_SOURCE_MIXING = "mixing"
 
 # Reef Report ledgers (Stage A, 0.7.197 — docs/reef-report-brainstorm.md §4).
-# Both server-owned: the panel stamps the day's Reef Health through
-# report_score_stamp, the backend mirrors non-info activity into events.
+# Both server-owned: health_monitor.py keeps the day's Reef Health, and non-info
+# activity is mirrored into events.
 REPORT_SCORE_LOG_MAX = 400          # one row per local day, newest first
+HEALTH_RECORD_HOURS = 6             # how old today's row may get before it is refreshed
 REPORT_EVENTS_MAX = 400             # the month of "what happened", newest first
 REPORT_EVENT_TYPES = ("control", "warning", "critical", "error")
 REPORT_EVENT_REPEAT_HOURS = 6        # an identical line inside this window bumps a count, never a new row
@@ -521,6 +523,7 @@ DOSING_BINDING_ROLES = (
 )
 
 SERVICE_RECORD_TASK_COMPLETION = "record_task_completion"
+SERVICE_TAKE_BACK_TASK_COMPLETION = "take_back_task_completion"
 SERVICE_APPLY_MODE = "apply_mode"
 SERVICE_ARM_EQUIPMENT = "arm_equipment"
 SERVICE_DISARM_EQUIPMENT = "disarm_equipment"

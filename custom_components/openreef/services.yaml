@@ -57,6 +57,86 @@ record_manual_reading:
       selector:
         text:
 
+record_task_completion:
+  name: Record task completion
+  description: >-
+    Logs a maintenance task as done. Ask for a response to get the entry's id, the job's label, when it was
+    done and the litres taken from the mixing batch.
+  fields:
+    task_id:
+      name: Task ID
+      description: The OpenReef maintenance task key, such as water_change.
+      required: true
+      selector:
+        text:
+    notes:
+      name: Notes
+      description: Optional notes for the entry.
+      required: false
+      selector:
+        text:
+    date:
+      name: Date
+      description: Optional ISO date and time. Defaults to now.
+      required: false
+      selector:
+        text:
+    volume:
+      name: Volume
+      description: How much water was changed, for a water change.
+      required: false
+      selector:
+        number:
+          mode: box
+          min: 0
+          step: any
+    volume_unit:
+      name: Volume unit
+      description: L for litres. Anything else, or nothing, means percent of the tank.
+      required: false
+      selector:
+        select:
+          options:
+            - L
+            - pct
+    new_water_ppt:
+      name: New water salinity
+      description: Optional salinity of the new water, in ppt.
+      required: false
+      selector:
+        number:
+          mode: box
+          min: 0
+          step: any
+    new_water_temp_c:
+      name: New water temperature
+      description: Optional temperature of the new water, in °C.
+      required: false
+      selector:
+        number:
+          mode: box
+          min: 0
+          step: any
+    new_water_brand:
+      name: Salt brand
+      description: Optional salt brand of the new water.
+      required: false
+      selector:
+        text:
+
+take_back_task_completion:
+  name: Take back task completion
+  description: >-
+    Takes one logged maintenance job back. Water it drew from the mixing station goes back only if that batch is
+    still in the vessel. Jobs OpenReef logged itself can't be taken back. Doing it twice is harmless.
+  fields:
+    entry_id:
+      name: Entry ID
+      description: The entry_id that Record task completion answered with.
+      required: true
+      selector:
+        text:
+
 arm_equipment:
   name: Arm equipment
   description: Allows OpenReef to control one mapped switch entity.

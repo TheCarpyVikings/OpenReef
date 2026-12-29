@@ -479,7 +479,7 @@ def events_section(events: Any, start: datetime, end: datetime, limit: int = 40)
 
 def score_section(score_log: Any, start: datetime, end: datetime) -> dict[str, Any]:
     """The Reef Health stamps inside the period vs the period before: latest,
-    average, how many days had one — a day the panel never opened is a gap,
+    average, how many days had one — a day OpenReef couldn't see the tank is a gap,
     said as such."""
     rows = []
     for row in (score_log if isinstance(score_log, list) else []):
@@ -1386,9 +1386,9 @@ def compile_period(ctx: dict[str, Any]) -> dict[str, Any]:
     if water["untested"]:
         notes.append(f"Not tested this period: {', '.join(water['untested'])}.")
     if score["gaps"] and score["stamps"]:
-        notes.append(f"Reef Health was stamped on {score['stamps']} of {period['days']} days — the panel was closed on the rest.")
+        notes.append(f"Reef Health was stamped on {score['stamps']} of {period['days']} days — OpenReef had no score for the rest.")
     elif not score["stamps"]:
-        notes.append("No Reef Health stamps this period — open the panel once a day and the score line fills in.")
+        notes.append("No Reef Health stamps this period — the score line fills in once your sensors are reporting.")
     if not feed_log:
         notes.append("Feeding log not available for this period.")
     if maintenance["timed"] == 0 and maintenance["done"]:

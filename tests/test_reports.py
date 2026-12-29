@@ -1,8 +1,8 @@
 """Reef Report, Stage A (0.7.197): the two ledgers and their guards.
 
-The score log is panel-stamped (report_score_stamp) and the event ledger is
-mirrored at the activity choke point; both are server-owned and must ride
-through a stale whole-config save untouched.
+The score log is written by the integration (tests/test_health_monitor.py) and
+the event ledger is mirrored at the activity choke point; both are server-owned
+and must ride through a stale whole-config save untouched.
 
 Run standalone:  python3 tests/test_reports.py
 """
@@ -105,21 +105,17 @@ def test_report_ledgers_survive_a_stale_save():
     assert old_client["reports"]["scoreLog"][0]["total"] == 78, "a client without the block still carries the ledgers"
 
 
-def test_ws_score_stamp_keeps_the_latest_per_day_and_refuses_junk():
-    entry = FakeEntry(options={CONF_SETTINGS: {}})
+def test_a_panel_from_the_version_before_can_stamp_but_changes_nothing():
+    row = {"date": "2026-09-16", "at": _iso(NOW), "total": 75, "parts": {"chemistry": 90}}
+    entry = FakeEntry(options={CONF_SETTINGS: {"reports": {"scoreLog": [row]}}})
     hass = FakeHass(entries=[entry])
     conn = FakeConnection()
-    run(integration.websocket_report_score_stamp(hass, conn, {"id": 1, "date": "2026-09-16", "total": 71.4, "parts": {"chemistry": 88.2, "life": 100}}))
-    run(integration.websocket_report_score_stamp(hass, conn, {"id": 2, "date": "2026-09-16", "total": 75, "parts": {"chemistry": 90}}))
-    run(integration.websocket_report_score_stamp(hass, conn, {"id": 3, "date": "2026-09-15", "total": 60}))
-    assert not conn.errors
-    log = entry.options[CONF_SETTINGS]["reports"]["scoreLog"]
-    assert [(r["date"], r["total"]) for r in log] == [("2026-09-16", 75), ("2026-09-15", 60)]
-    assert log[0]["parts"] == {"chemistry": 90}
-    assert conn.results[-1].payload["scoreLog"][0]["total"] == 60 or conn.results[-1].payload["scoreLog"][0]["date"] == "2026-09-16"
-    run(integration.websocket_report_score_stamp(hass, conn, {"id": 4, "date": "16/09/2026", "total": 50}))
-    run(integration.websocket_report_score_stamp(hass, conn, {"id": 5, "date": "2026-09-16", "total": 140}))
-    assert [e.code for e in conn.errors] == ["invalid_date", "invalid_total"]
+    before = _deepcopy(entry.options)
+    for date in ("2026-09-16", "2026-09-17"):
+        run(integration.websocket_report_score_stamp(hass, conn, {"id": 1, "date": date, "total": 50, "parts": {"life": 1}}))
+    assert not conn.errors, "the old panel is answered, so it does not retry"
+    assert conn.results[-1].payload["scoreLog"] == [row]
+    assert entry.options == before
 
 
 def test_ws_report_events_reads_a_window():

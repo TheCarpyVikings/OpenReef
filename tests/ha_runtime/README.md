@@ -33,3 +33,10 @@ done
 These checks do not replace deployment verification. After installing the media
 security update, fully restart Home Assistant: reloading the integration cannot
 remove an older public static route from an already running HTTP router.
+
+## Reef Health
+
+`reef_health_checks.py` starts a real Home Assistant with a real recorder, no
+network and made-up sensors. It checks the sensor from start-up to unload and
+prints what the work costs. The command is at the top of the file. Pass a number
+of sensors, and `raw` for sensors that have no statistics.

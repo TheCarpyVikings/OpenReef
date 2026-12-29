@@ -24,7 +24,7 @@ from homeassistant.components import panel_custom, websocket_api
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_ENTITY_ID, EVENT_HOMEASSISTANT_STARTED
-from homeassistant.core import HomeAssistant, ServiceCall, callback
+from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import config_validation as cv
@@ -99,6 +99,7 @@ from .const import (
     INTEGRATION_VERSION,
     MAINTENANCE_AWC_TASK_ID,
     MAINTENANCE_COMPLETIONS_MAX,
+    MAINTENANCE_TAKEN_BACK_MAX,
     MAINTENANCE_CULTURE_TASK_PREFIX,
     MAINTENANCE_HAND_FEED_TASK_ID,
     MAINTENANCE_HATCH_HARVEST_TASK_ID,
@@ -130,6 +131,7 @@ from .const import (
     MAINTENANCE_SOURCE_MIXING,
     MAINTENANCE_SOURCE_DOSING,
     MAINTENANCE_DRIP_FLUSH_TASK_PREFIX,
+    HEALTH_RECORD_HOURS,
     REPORT_EVENT_REPEAT_HOURS,
     REPORT_EVENT_TYPES,
     REPORT_EVENTS_MAX,
@@ -213,6 +215,7 @@ from .const import (
     FEEDWATCH_MIN_CADENCE,
     SERVICE_RECORD_MANUAL_READING,
     SERVICE_RECORD_TASK_COMPLETION,
+    SERVICE_TAKE_BACK_TASK_COMPLETION,
     SERVICE_TEST_NOTIFICATION,
     TANK_PROFILE_CHOICES,
     TIMELAPSE_DEFAULT_CADENCE,
@@ -238,6 +241,8 @@ from . import cultures as cultures_engine
 from . import livestock as livestock_engine
 from . import report as report_engine
 from . import cooling as cooling_engine
+from . import health as health_engine
+from . import health_monitor
 from . import heater_health as heater_engine
 from . import heater_monitor
 from . import nps as nps_engine
@@ -296,6 +301,7 @@ from .const import (
 )
 
 type OpenReefConfigEntry = ConfigEntry
+PLATFORMS = ["sensor"]
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -424,6 +430,8 @@ RECORD_TASK_COMPLETION_SCHEMA = vol.Schema(
         vol.Optional("new_water_brand"): cv.string,
     }
 )
+
+TAKE_BACK_TASK_COMPLETION_SCHEMA = vol.Schema({vol.Required("entry_id"): cv.string})
 
 ACKNOWLEDGE_ALERT_SCHEMA = vol.Schema({vol.Required("sensor_id"): cv.string})
 
@@ -2649,6 +2657,8 @@ def _normalise_mixing_config(config: dict[str, Any]) -> None:
         "nextCirculateAt": _awc_str(raw_batch.get("nextCirculateAt"), 40),
         "lastCirculatedAt": _awc_str(raw_batch.get("lastCirculatedAt"), 40),
     }
+    if state != "idle" and raw_batch.get("drawId"):
+        mix_cfg["batch"]["drawId"] = _awc_str(raw_batch.get("drawId"), 40)
 
     # Self-heal the stir schedule: a batch that went ready while the cadence
     # was 0 carries no nextCirculateAt, and the schedule pass arms only from
@@ -3827,10 +3837,14 @@ def _normalise_core_config(settings: Any) -> dict[str, Any]:
             new_water = _maintenance_new_water(item.get("newWater"))
             if new_water:
                 safe_entry["newWater"] = new_water
+            draw = item.get("draw")
+            if isinstance(draw, dict) and (drawn := _awc_num(draw.get("litres"), 0, 0, MIXING_VESSEL_MAX_L)) > 0:
+                safe_entry["draw"] = {"litres": round(drawn, 2), "batch": _awc_str(draw.get("batch"), 40)}
             safe.append(safe_entry)
         if safe:
             completions[task_id] = safe
     maintenance["completions"] = completions
+    _maintenance_keep_taken_back(maintenance, maintenance)
 
     raw_reminders = maintenance.get("reminders")
     raw_reminders = raw_reminders if isinstance(raw_reminders, dict) else {}
@@ -4523,6 +4537,8 @@ def _search_entities(
     candidates: dict[str, dict[str, Any]] = {}
 
     for registry_entry in entity_registry.entities.values():
+        if registry_entry.platform == DOMAIN:
+            continue            # Reef Health is worked out from the tank's sensors; it is not one of them
         candidate = _entity_search_candidate(
             hass, area_registry, registry_entry.entity_id, registry_entry, target
         )
@@ -5537,6 +5553,24 @@ def _maintenance_fire_new_completions(hass: Any, stored: Any, incoming: dict[str
                         _maintenance_done_payload(entry_id, task_id, tasks.get(task_id), entry, "panel"))
 
 
+def _maintenance_status(config: dict[str, Any], task_id: str, task: dict[str, Any],
+                        last_done: datetime | None, now: datetime) -> tuple[str, str]:
+    """(status, whose clock said so). Cultures, the food shelf and the hatchery run
+    their own clocks; every other job, and a hatchery with nothing in play, goes
+    by its cadence ("")."""
+    if task_id.startswith(MAINTENANCE_CULTURE_TASK_PREFIX):
+        clock = _cultures_task_clock(config, task_id, now)
+        severity = "critical" if clock.get("reason") in ("sign", "slow") else "warning"
+        return (severity if clock.get("due") else "ok"), "culture"
+    if task_id.startswith(MAINTENANCE_SHELF_TASK_PREFIX):
+        return _nps_shelf_task_clock(config, task_id, now)["severity"], "shelf"
+    if task_id.startswith((MAINTENANCE_HATCH_START_TASK_ID, MAINTENANCE_HATCH_HARVEST_TASK_ID)):
+        clock = _nps_hatch_task_clock(config, task_id, now)
+        if clock:
+            return (str(clock.get("severity") or "ok") if clock.get("due") else "ok"), "hatchery"
+    return _maintenance_task_state(task, last_done, now), ""
+
+
 def _maintenance_due_items(
     config: dict[str, Any], now: datetime | None = None
 ) -> list[dict[str, str]]:
@@ -5560,20 +5594,9 @@ def _maintenance_due_items(
         snoozed = _parse_datetime(task.get("snoozedUntil"))
         if snoozed is not None and snoozed > now:
             continue
-        last_done = _maintenance_last_done(completions.get(task_id))
-        state = _maintenance_task_state(task, last_done, now)
-        if str(task_id).startswith(MAINTENANCE_CULTURE_TASK_PREFIX):
-            clock = _cultures_task_clock(config, task_id, now)
-            state = ("critical" if clock.get("reason") in ("sign", "slow") else "warning") if clock.get("due") else "ok"
-        elif str(task_id).startswith(MAINTENANCE_SHELF_TASK_PREFIX):
-            clock = _nps_shelf_task_clock(config, str(task_id), now)
-            state = clock["severity"]
-        elif str(task_id).startswith(MAINTENANCE_HATCH_START_TASK_ID) or str(task_id).startswith(MAINTENANCE_HATCH_HARVEST_TASK_ID):
-            # The hatchery's own clock when it has one (0.7.195); the cadence
-            # above stays the answer when nothing is in play.
-            hatch_clock = _nps_hatch_task_clock(config, str(task_id), now)
-            if hatch_clock:
-                state = str(hatch_clock.get("severity") or "ok") if hatch_clock.get("due") else "ok"
+        state, _clock = _maintenance_status(
+            config, str(task_id), task, _maintenance_last_done(completions.get(task_id)), now
+        )
         if state not in ("warning", "critical"):
             continue
         label = str(task.get("label") or task_id)
@@ -5596,6 +5619,43 @@ def _maintenance_due_items(
             }
         )
     return items
+
+
+def _health_jobs(config: dict[str, Any], now_local: datetime) -> list[dict[str, str]]:
+    """Every tracked maintenance job as Reef Health counts it."""
+    maintenance = config.get("maintenance") or {}
+    if not maintenance.get("enabled", True):
+        return []
+    jobs = []
+    for task_id, task in (maintenance.get("tasks") or {}).items():
+        if not isinstance(task, dict) or not task.get("enabled"):
+            continue
+        task = {**task, "label": str(task.get("label") or task_id)}
+        last_done = _maintenance_last_done((maintenance.get("completions") or {}).get(task_id))
+        snoozed = _parse_datetime(task.get("snoozedUntil"))
+        status, clock = (("ok", "") if snoozed is not None and snoozed > now_local
+                         else _maintenance_status(config, str(task_id), task, last_done, now_local))
+        scheduled = (_maintenance_scheduled_dates(task, now_local.date())
+                     if task.get("scheduleMode") == "fixed" else (None, None))
+        jobs.append({"label": task["label"],
+                     **health_engine.job_state(task, status, last_done, now_local, clock, scheduled)})
+    return jobs
+
+
+def _health_answer(hass: HomeAssistant, config: dict[str, Any], trends: dict[str, dict[str, Any]],
+                   now_local: datetime) -> dict[str, Any]:
+    """Reef Health right now, from live states and the trends already judged."""
+    sensors = config.get("sensors") or {}
+    mapped = {item.get("entity_id") for item in sensors.values()}
+    mapped |= {item.get("switch_entity_id") for item in (config.get("equipment") or {}).values()}
+    states = {entity: state.state for entity in mapped if entity and (state := hass.states.get(entity))}
+    checks = _validate_config(hass, config)
+    return health_engine.evaluate(
+        config, states, now=now_local, trends=trends, jobs=_health_jobs(config, now_local),
+        missing=len(checks["missing_entities"]), unavailable=checks["armed_unavailable"],
+        low_expected={sensor_id for sensor_id, sensor in sensors.items()
+                      if _sensor_low_suppressed(config, sensor, now_local)},
+    )
 
 
 async def _async_sync_alert_notifications(
@@ -7079,6 +7139,9 @@ def _preserve_unowned_automation(
     # snapshot. Only the AWC lock owner may change control state/settings: an old
     # culture save must never re-enable AWC or restore a superseded pump binding.
     # Its reservoirs/ledger have the same ownership, including chaser accounting.
+    stored_maintenance = (entry.options.get(CONF_SETTINGS) or {}).get("maintenance")
+    if isinstance(stored_maintenance, dict) and isinstance(config.get("maintenance"), dict):
+        _maintenance_keep_taken_back(stored_maintenance, config["maintenance"])
     try:
         task = asyncio.current_task()
     except RuntimeError:  # synchronous bookkeeping outside an event loop
@@ -7379,7 +7442,7 @@ def _normalise_reports(config: dict[str, Any]) -> None:
 def _reports_preserve_runtime(stored: Any, incoming: dict[str, Any]) -> None:
     """Carry the report ledgers through a whole-config save, in place on
     ``incoming``: the score log and the event ledger are written only by the
-    backend (the stamp WS, the activity choke point), so the client's copy is
+    backend (``_health_record``, the activity choke point), so the client's copy is
     at best a snapshot and at worst a stale one. weekStart is the keeper's
     setting and stays the client's."""
     if not isinstance(stored, dict) or not isinstance(incoming, dict):
@@ -7392,6 +7455,26 @@ def _reports_preserve_runtime(stored: Any, incoming: dict[str, Any]) -> None:
         target = {}
         incoming["reports"] = target
     _copy_runtime_fields(stored_reports, target, ("scoreLog", "events", "snoozedRecs", "items"))
+
+
+def _health_record(hass: HomeAssistant, entry: OpenReefConfigEntry, answer: dict[str, Any],
+                   now_local: datetime) -> None:
+    """Keep the day's Reef Health in the report's ledger: one row for each local
+    day, refreshed every six hours. Decided from what is stored, so a restart
+    or a lost row puts itself right."""
+    today = now_local.date().isoformat()
+    stored = (entry.options.get(CONF_SETTINGS) or {}).get("reports") or {}
+    log = [row for row in stored.get("scoreLog") or [] if isinstance(row, dict)]
+    written = next((_parse_datetime(row.get("at")) for row in log if row.get("date") == today), None)
+    if written is not None and now_local - written < timedelta(hours=HEALTH_RECORD_HOURS):
+        return
+    config = _config_from_entry(entry)
+    _reports_block(config)["scoreLog"] = [
+        {"date": today, "at": now_local.astimezone(timezone.utc).isoformat(), "total": answer["score"],
+         "parts": dict(answer["categories"])},
+        *(row for row in log if row.get("date") != today),
+    ]
+    _persist_entry_config(hass, entry, config)
 
 
 def _mode_label(config: dict[str, Any], mode_id: str) -> str:
@@ -9462,6 +9545,39 @@ def _merge_activity(stored: Any, incoming: dict[str, Any]) -> None:
         )
 
 
+def _maintenance_entry_id(task_id: str, timestamp: str) -> str:
+    """Unique whatever else is in the list, and short enough to be stored whole."""
+    return f"{task_id[:48]}:{timestamp[:40]}:{uuid.uuid4().hex[:10]}"
+
+
+def _maintenance_rows(raw: Any) -> list[dict[str, Any]]:
+    return [row for row in raw if isinstance(row, dict)] if isinstance(raw, list) else []
+
+
+def _maintenance_keep_taken_back(stored: dict[str, Any], incoming: dict[str, Any]) -> None:
+    """Carry the list of jobs taken back into ``incoming`` and drop any copy
+    of them it still holds."""
+    kept: dict[str, dict[str, str]] = {}
+    for row in _maintenance_rows(incoming.get("takenBack")) + _maintenance_rows(stored.get("takenBack")):
+        if row.get("id"):
+            kept.setdefault(str(row["id"]), {"id": str(row["id"]), "at": str(row.get("at") or "")})
+    incoming["takenBack"] = sorted(kept.values(), key=lambda row: row["at"], reverse=True)[:MAINTENANCE_TAKEN_BACK_MAX]
+    completions = incoming.get("completions")
+    for task_id, entries in (completions.items() if kept and isinstance(completions, dict) else ()):
+        if isinstance(entries, list):
+            completions[task_id] = [row for row in entries if not isinstance(row, dict) or str(row.get("id")) not in kept]
+
+
+def _maintenance_keep_draws(stored: dict[str, Any], incoming: Any) -> None:
+    """What a job drew from the vessel is as stored, never as a client says."""
+    for task_id, entries in (incoming.items() if isinstance(incoming, dict) else ()):
+        draws = {row.get("id"): row["draw"] for row in _maintenance_rows(stored.get(task_id)) if row.get("draw")}
+        for row in _maintenance_rows(entries):
+            row.pop("draw", None)
+            if row.get("id") in draws:
+                row["draw"] = dict(draws[row["id"]])
+
+
 def _merge_recent_completions(stored: Any, incoming: dict[str, Any]) -> None:
     """Protect completions the client's snapshot predates, in place on ``incoming``.
 
@@ -9488,9 +9604,14 @@ def _merge_recent_completions(stored: Any, incoming: dict[str, Any]) -> None:
     incoming_maintenance = incoming.get("maintenance")
     if not isinstance(stored_maintenance, dict) or not isinstance(incoming_maintenance, dict):
         return
+    # Before the vessel debit and the done events, which would take a job that
+    # was taken back for a new one. Both records are the integration's to keep.
+    incoming_maintenance["takenBack"] = []
+    _maintenance_keep_taken_back(stored_maintenance, incoming_maintenance)
     stored_completions = stored_maintenance.get("completions")
     if not isinstance(stored_completions, dict):
         return
+    _maintenance_keep_draws(stored_completions, incoming_maintenance.get("completions"))
     synced = _parse_datetime(incoming_maintenance.get("completionsSyncedAt"))
     incoming_completions = incoming_maintenance.get("completions")
     if not isinstance(incoming_completions, dict):
@@ -11240,18 +11361,19 @@ async def _handle_record_manual_reading(
 def _maintenance_complete_apply(hass: Any, config: dict[str, Any], entry_id: Any, task_id: str, *,
                                 timestamp: Any = None, notes: Any = "", volume: Any = None,
                                 volume_unit: Any = None, new_water: Any = None,
-                                source: str = "service") -> tuple[str, str] | None:
+                                source: str = "service") -> tuple[tuple[str, str] | None, dict[str, Any]]:
     """Log a maintenance task done straight into the stored config — the
     completion entry, the activity line, the done event, the vessel debit.
     Shared by the record_task_completion service and the digest push's
-    "Done" button (0.7.140); (code, message) on refusal."""
+    "Done" button (0.7.140). Returns (refusal, entry), the refusal being
+    (code, message)."""
     maintenance = config.setdefault("maintenance", {})
     if not isinstance(maintenance, dict):
         maintenance = {}
         config["maintenance"] = maintenance
     tasks = maintenance.get("tasks", {})
     if not isinstance(tasks, dict) or task_id not in tasks:
-        return "unknown_task", f"Unknown OpenReef maintenance task: {task_id}"
+        return ("unknown_task", f"Unknown OpenReef maintenance task: {task_id}"), {}
     timestamp = timestamp or datetime.now(timezone.utc).isoformat()
     completions = maintenance.setdefault("completions", {})
     if not isinstance(completions, dict):
@@ -11262,7 +11384,7 @@ def _maintenance_complete_apply(hass: Any, config: dict[str, Any], entry_id: Any
         entries = []
         completions[task_id] = entries
     completion: dict[str, Any] = {
-        "id": f"{task_id}:{timestamp}:{len(entries)}",
+        "id": _maintenance_entry_id(task_id, timestamp),
         "timestamp": timestamp,
         "notes": str(notes or ""),
     }
@@ -11291,23 +11413,55 @@ def _maintenance_complete_apply(hass: Any, config: dict[str, Any], entry_id: Any
     # save-time diff never sees it — debit the vessel here instead. Same
     # rules: volume-logging task, source-less entry, flag + guard willing.
     if (task_cfg.get("logsVolume") and _mixing_maintenance_from_vessel(config)):
-        litres = _mixing_manual_change_litres(completion, _maintenance_tank_litres(config))
-        if litres > 0.05:
-            _mixing_debit_batch(hass, config, round(litres, 1),
-                                "the water change you logged")
-    return None
+        _mixing_draw_for_jobs(
+            hass, config, [(completion, _mixing_manual_change_litres(completion, _maintenance_tank_litres(config)))])
+    return None, completion
+
+
+def _maintenance_take_back(config: dict[str, Any], entry_id: str) -> dict[str, Any]:
+    """Undo one logged job. The id goes on a list that every save respects, so
+    the job stays gone whoever still holds a copy of it."""
+    maintenance = config["maintenance"]
+    if any(row["id"] == entry_id for row in maintenance["takenBack"]):
+        return {"entry_id": entry_id, "taken_back": False, "litres_returned": 0,
+                "message": "That job was already taken back."}
+    # Ids from before 0.7.246 could be shared by two entries; both go, as Delete always did.
+    found = [(task_id, entry) for task_id, entries in maintenance["completions"].items()
+             for entry in entries if entry["id"] == entry_id]
+    if not found:
+        raise ServiceValidationError("Nothing is logged under that entry id.")
+    if any(entry.get("source") for _task_id, entry in found):
+        raise ServiceValidationError("OpenReef logged that job itself, so it can't be taken back.")
+    maintenance["takenBack"].insert(0, {"id": entry_id, "at": datetime.now(timezone.utc).isoformat()})
+    _maintenance_keep_taken_back(maintenance, maintenance)
+
+    task_id, entry = found[0]
+    label = str((maintenance["tasks"].get(task_id) or {}).get("label") or task_id)
+    returned, kept, why = 0.0, 0.0, ""
+    for draw in (row["draw"] for _task_id, row in found if row.get("draw")):
+        reason = _mixing_put_back(config, draw)
+        if reason:
+            kept, why = kept + draw["litres"], reason
+        else:
+            returned += draw["litres"]
+    water = f", {returned:g} L put back in the mix vessel" if returned else ""
+    if kept:
+        water += f", {kept:g} L not put back because {why}"
+    _append_activity(config, f"Maintenance taken back: {label}{water}", "warning" if kept else "control")
+    return {"entry_id": entry_id, "label": label, "timestamp": entry["timestamp"], "taken_back": True,
+            "litres_returned": round(returned, 2), "message": f"{label} taken back{water}."}
 
 
 @_automation_stock_transaction
 async def _handle_record_task_completion(
     hass: HomeAssistant, call: ServiceCall
-) -> None:
+) -> dict[str, Any] | None:
     entry = _first_entry(hass)
     if entry is None:
         raise HomeAssistantError("OpenReef is not configured")
 
     config = _config_from_entry(entry)
-    error = _maintenance_complete_apply(
+    error, logged = _maintenance_complete_apply(
         hass, config, entry.entry_id, call.data["task_id"],
         timestamp=call.data.get("timestamp") or call.data.get("date") or None,
         notes=call.data.get("notes"), volume=call.data.get("volume"),
@@ -11318,6 +11472,49 @@ async def _handle_record_task_completion(
     if error is not None:
         raise ServiceValidationError(error[1])
     await _async_save_config(hass, entry, config)
+    if not call.return_response:
+        return None
+    task = config["maintenance"]["tasks"][call.data["task_id"]]
+    return {"entry_id": logged["id"], "label": str(task.get("label") or call.data["task_id"]),
+            "timestamp": logged["timestamp"], "litres_from_batch": (logged.get("draw") or {}).get("litres", 0)}
+
+
+@_automation_stock_transaction
+async def _handle_take_back_task_completion(hass: HomeAssistant, call: ServiceCall) -> dict[str, Any] | None:
+    entry = _first_entry(hass)
+    if entry is None:
+        raise HomeAssistantError("OpenReef is not configured")
+    config = _config_from_entry(entry)
+    result = _maintenance_take_back(config, call.data["entry_id"])
+    if result["taken_back"]:
+        await _async_save_config(hass, entry, config)
+    return result if call.return_response else None
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "openreef/maintenance_take_back",
+    vol.Required("entryId"): cv.string,
+})
+@websocket_api.require_admin
+@websocket_api.async_response
+@_automation_stock_transaction
+async def websocket_maintenance_take_back(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Delete and Undo in the panel: the same path as the service."""
+    entry = _first_entry(hass)
+    if entry is None:
+        connection.send_error(msg["id"], "not_configured", "OpenReef is not configured")
+        return
+    config = _config_from_entry(entry)
+    try:
+        result = _maintenance_take_back(config, msg["entryId"])
+    except ServiceValidationError as err:
+        connection.send_error(msg["id"], "not_taken_back", str(err))
+        return
+    if result["taken_back"]:
+        config = await _async_save_config(hass, entry, config)
+    connection.send_result(msg["id"], {"result": result, "config": config})
 
 
 @websocket_api.websocket_command({vol.Required("type"): "openreef/get_config"})
@@ -12187,34 +12384,15 @@ async def websocket_report_rec_snooze(
 async def websocket_report_score_stamp(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
-    """The day's Reef Health, stamped by the panel (Stage A, 0.7.197). The
-    score is panel maths over live HA state, so the panel is the one that
-    can say it; the backend keeps the ledger — one row per local day, the
-    latest stamp wins, a day the panel never opened stays an honest gap."""
+    """Kept for a panel still open from before 0.7.246, which stamped the day's
+    Reef Health itself. The integration writes the ledger now (``_health_record``),
+    so this answers with the ledger and changes nothing."""
     entry = _first_entry(hass)
     if entry is None:
         connection.send_error(msg["id"], "not_configured", "OpenReef is not configured")
         return
-    date = str(msg.get("date") or "")
-    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
-        connection.send_error(msg["id"], "invalid_date", "date must be YYYY-MM-DD")
-        return
-    total = msg.get("total")
-    if not isinstance(total, (int, float)) or isinstance(total, bool) or not 0 <= float(total) <= 100:
-        connection.send_error(msg["id"], "invalid_total", "total must be 0–100")
-        return
-    config = _config_from_entry(entry)
-    reports = _reports_block(config)
-    parts_raw = msg.get("parts") if isinstance(msg.get("parts"), dict) else {}
-    row = {"date": date, "at": datetime.now(timezone.utc).isoformat(), "total": int(round(float(total))),
-           "parts": {str(k)[:24]: int(round(_awc_num(v, 0, 0, 100))) for k, v in parts_raw.items()
-                     if isinstance(v, (int, float)) and not isinstance(v, bool)}}
-    log = [r for r in (reports.get("scoreLog") or []) if isinstance(r, dict) and r.get("date") != date]
-    log.insert(0, row)
-    reports["scoreLog"] = log
-    _normalise_reports(config)
-    config = await _async_save_config(hass, entry, config)
-    connection.send_result(msg["id"], {"scoreLog": (config.get("reports") or {}).get("scoreLog", [])[:14]})
+    reports = _config_from_entry(entry).get("reports") or {}
+    connection.send_result(msg["id"], {"scoreLog": reports.get("scoreLog", [])[:14]})
 
 
 @websocket_api.websocket_command({
@@ -23348,8 +23526,8 @@ async def _async_notification_action(hass: HomeAssistant, event: Any) -> None:
     elif kind == "OPENREEF_ENRICH_TOPUP":
         error = _nps_enrich_second_dose_apply(config, datetime.now(timezone.utc))
     elif kind == "OPENREEF_TASK_DONE":
-        error = _maintenance_complete_apply(hass, config, entry.entry_id, arg,
-                                            notes="Marked done from the phone", source="phone")
+        error, _logged = _maintenance_complete_apply(hass, config, entry.entry_id, arg,
+                                                     notes="Marked done from the phone", source="phone")
     else:
         return
     if error is not None:
@@ -24666,6 +24844,40 @@ def _mixing_manual_change_litres(entry: Any, tank_l: float) -> float:
     return float(volume) * tank_l / 100.0
 
 
+def _mixing_draw_for_jobs(hass: HomeAssistant, config: dict[str, Any],
+                          jobs: list[tuple[dict[str, Any], float]]) -> None:
+    """Debit the vessel once for hand-logged water changes, and keep with each
+    entry what really left which batch, so it can be put back."""
+    total = round(sum(litres for _entry, litres in jobs), 1)
+    if total <= 0.05:
+        return
+    left = _mixing_debit_batch(hass, config, total, "the water change you logged").get("drawnL", 0.0)
+    batch = _mixing_cfg(config)["batch"] if left else {}
+    # A debit that used the batch up has closed it: there is nothing to put water back into.
+    batch_id = batch.setdefault("drawId", uuid.uuid4().hex[:12]) if batch.get("state", "idle") != "idle" else ""
+    for index, (entry, litres) in enumerate(jobs, 1):
+        share = left if index == len(jobs) else min(round(litres, 2), left)
+        left = round(left - share, 2)
+        if share > 0:
+            entry["draw"] = {"litres": share, "batch": batch_id}
+
+
+def _mixing_put_back(config: dict[str, Any], draw: dict[str, Any]) -> str:
+    """Return a job's litres to the batch they came from. Answers with the
+    reason when that batch is no longer the water in the vessel."""
+    cfg = _mixing_cfg(config)
+    batch = cfg.get("batch") or {}
+    if not draw["batch"] or batch.get("drawId") != draw["batch"]:
+        return "that batch has been used up, closed, topped up or corrected since"
+    mix_v = cfg["vessels"]["mix"]
+    level = round(mixing_engine.mix_vessel_litres(cfg) + draw["litres"], 2)
+    room = _awc_num(mix_v.get("volumeLitres"), 0, 0, MIXING_VESSEL_MAX_L)
+    if room and level > room + 0.05:
+        return "the vessel has no room for them"
+    mix_v["estimatedLitres"] = level
+    return ""
+
+
 def _mixing_debit_manual_changes(
     hass: HomeAssistant, stored: Any, incoming: dict[str, Any]
 ) -> None:
@@ -24695,7 +24907,7 @@ def _mixing_debit_manual_changes(
     # The new water's record (V3): what the station knows about the batch
     # going in — the keeper's own typed figures win over the stamp.
     stamp = _mixing_new_water_stamp(hass, incoming)
-    litres = 0.0
+    jobs: list[tuple[dict[str, Any], float]] = []
     for task_id, entries in completions.items():
         task = tasks.get(task_id)
         if (not isinstance(task, dict) or not task.get("logsVolume")
@@ -24706,12 +24918,11 @@ def _mixing_debit_manual_changes(
                 if isinstance(e, dict)}
         for entry in entries:
             if isinstance(entry, dict) and entry.get("id") not in seen:
-                litres += _mixing_manual_change_litres(entry, tank_l)
+                if (litres := _mixing_manual_change_litres(entry, tank_l)) > 0:
+                    jobs.append((entry, litres))
                 if stamp and not entry.get("source") and not entry.get("skipped"):
                     entry["newWater"] = {**stamp, **_maintenance_new_water(entry.get("newWater"))}
-    if litres > 0.05:
-        _mixing_debit_batch(hass, incoming, round(litres, 1),
-                            "the water change you logged")
+    _mixing_draw_for_jobs(hass, incoming, jobs)
 
 
 def _mixing_booster_driven(config: dict[str, Any]) -> bool:
@@ -24901,6 +25112,13 @@ def _mixing_credit_rodi(cfg: dict[str, Any], delta_l: float) -> None:
     rodi["estimatedLitres"] = round(max(0.0, min(level, vol if vol > 0 else level)), 2)
 
 
+def _mixing_forget_draws(cfg: dict[str, Any]) -> None:
+    """The vessel was filled or its level read again, so litres drawn before
+    this can no longer simply be added back."""
+    if isinstance(cfg.get("batch"), dict):
+        cfg["batch"].pop("drawId", None)
+
+
 def _mixing_credit_mix(cfg: dict[str, Any], delta_l: float) -> None:
     """Move the mix vessel's anchor by a confirmed event. Fresh water arriving
     in an empty vessel makes it RODI water; it never changes salt to rodi —
@@ -24911,6 +25129,8 @@ def _mixing_credit_mix(cfg: dict[str, Any], delta_l: float) -> None:
         return
     vol = _awc_num(mix_v.get("volumeLitres"), 0, 0, MIXING_VESSEL_MAX_L)
     level = _awc_num(mix_v.get("estimatedLitres"), 0, 0, MIXING_VESSEL_MAX_L) + delta_l
+    if delta_l > 0:
+        _mixing_forget_draws(cfg)
     mix_v["estimatedLitres"] = round(max(0.0, min(level, vol if vol > 0 else level)), 2)
     contents = str(mix_v.get("contents") or "empty")
     if mix_v["estimatedLitres"] > 0 and delta_l > 0 and contents == "empty":
@@ -25640,6 +25860,7 @@ async def websocket_mixing_set_level(
             before = mixing_engine.mix_vessel_litres(cfg)
             level = round(max(0.0, min(litres, vol if vol > 0 else litres)), 1)
             mix_v["estimatedLitres"] = level
+            _mixing_forget_draws(cfg)
             if level <= 0 and str(cfg.get("batch", {}).get("state") or "idle") == "idle":
                 _mixing_empty_vessel(cfg)
             elif level > 0 and str(mix_v.get("contents") or "empty") == "empty":
@@ -27626,6 +27847,12 @@ async def _async_schedule_cooling_tick(
     _arm()
 
 
+def _start_health_monitor(hass: HomeAssistant, entry: OpenReefConfigEntry) -> None:
+    health_monitor.start(
+        hass, entry, CONF_SETTINGS, lambda: _config_from_entry(entry),
+        functools.partial(_health_answer, hass), functools.partial(_health_record, hass, entry))
+
+
 async def _async_setup_heater_monitor(hass: HomeAssistant, entry: OpenReefConfigEntry) -> None:
     async def notify(config, notification_id, title, message):
         await _async_send_mode_notification(hass, config, notification_id, title, message)
@@ -29039,6 +29266,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     websocket_api.async_register_command(hass, websocket_coral_feed)
     websocket_api.async_register_command(hass, websocket_coral_feed_undo)
     websocket_api.async_register_command(hass, websocket_report_compile)
+    websocket_api.async_register_command(hass, websocket_maintenance_take_back)
     websocket_api.async_register_command(hass, websocket_report_score_stamp)
     websocket_api.async_register_command(hass, websocket_report_rec_snooze)
     websocket_api.async_register_command(hass, websocket_report_list)
@@ -29181,10 +29409,13 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
     # Match the admin-only WebSocket actions. The HA helper still permits
     # automations/system calls with no user context and denies non-admin users.
-    for service, handler, schema in (
+    for service, handler, schema, *answers in (
         (SERVICE_APPLY_MODE, _handle_apply_mode, APPLY_MODE_SCHEMA),
         (SERVICE_RECORD_MANUAL_READING, _handle_record_manual_reading, RECORD_MANUAL_READING_SCHEMA),
-        (SERVICE_RECORD_TASK_COMPLETION, _handle_record_task_completion, RECORD_TASK_COMPLETION_SCHEMA),
+        (SERVICE_RECORD_TASK_COMPLETION, _handle_record_task_completion, RECORD_TASK_COMPLETION_SCHEMA,
+         SupportsResponse.OPTIONAL),
+        (SERVICE_TAKE_BACK_TASK_COMPLETION, _handle_take_back_task_completion, TAKE_BACK_TASK_COMPLETION_SCHEMA,
+         SupportsResponse.OPTIONAL),
         (SERVICE_ARM_EQUIPMENT, _handle_arm_equipment_service, EQUIPMENT_ARM_SCHEMA),
         (SERVICE_DISARM_EQUIPMENT, _handle_disarm_equipment_service, EQUIPMENT_ARM_SCHEMA),
         (SERVICE_ACKNOWLEDGE_ALERT, _handle_acknowledge_alert, ACKNOWLEDGE_ALERT_SCHEMA),
@@ -29194,6 +29425,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     ):
         async_register_admin_service(
             hass, DOMAIN, service, functools.partial(handler, hass), schema=schema,
+            supports_response=answers[0] if answers else SupportsResponse.NONE,
         )
 
     return True
@@ -29266,6 +29498,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: OpenReefConfigEntry) -> 
     await _async_finalize_orphaned_feed_sessions(hass, entry)
     await _async_setup_vision(hass, entry, normalised)
     await beta_feedback.async_start(hass, entry)  # BETA-FEEDBACK: remove after beta
+    _start_health_monitor(hass, entry)
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
 
 
@@ -29399,6 +29633,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: OpenReefConfigEntry) ->
         # Preserve stop timers and recovery stamps. New starts stay blocked by
         # the unloading marker until a later successful unload/setup cycle.
         return False
+    if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+        return False
+    health_monitor.stop(hass)
     _clear_mode_timer(hass)
     _clear_equipment_timers(hass)
     _clear_max_off_timers(hass)
