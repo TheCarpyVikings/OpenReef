@@ -24,6 +24,7 @@ import os
 import re
 import shutil
 import sys
+import traceback
 
 import demo_story
 from demo_tank import COMMANDS, ROOT, StoryRefused, Tank
@@ -144,5 +145,9 @@ if __name__ == "__main__":
         sys.exit(main())
     except NeedsADecision as need:
         sys.exit(f"DEMO FIXTURES: {need}")
-    except StoryRefused as refusal:
-        sys.exit(f"DEMO FIXTURES: the made-up tank's story no longer plays. {refusal} The story is site/tools/demo_story.py.")
+    except Exception as crash:
+        if not isinstance(crash, StoryRefused):
+            traceback.print_exc()
+            last = traceback.extract_tb(crash.__traceback__)[-1]
+            crash = f"{crash!r} at {os.path.relpath(last.filename, ROOT)}:{last.lineno}."
+        sys.exit(f"DEMO FIXTURES: the made-up tank's story no longer plays. {crash} The story is site/tools/demo_story.py.")

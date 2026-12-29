@@ -8,6 +8,7 @@
  * command and the file to change, when a visitor would see:
  *
  *   - no panel, a tab that can't be reached, or a tab with nothing on it
+ *   - a tab without the made-up tank on it (FACTS below)
  *   - an error box, or something still loading after five seconds
  *   - a console or page error
  *   - a read the demo has no answer for (window.__demoUnrouted)
@@ -36,6 +37,34 @@ const VISITORS = [
   { name: "phone", viewport: { width: 430, height: 932, isMobile: true, hasTouch: true }, daysLater: 45 },
 ];
 const STORY = "The made-up tank is site/tools/demo_story.py.";
+
+/* Something the made-up tank puts on each screen: its own names and numbers,
+ * not the panel's wording. An answer that changed shape leaves a tab full of
+ * polite "nothing here yet" text, and only this notices. Screens left out are
+ * menus and settings, or empty on this tank (Cameras). */
+const FACTS = {
+  mission: [/7\/7/, /[1-9]\d*\/100/],
+  water: [/[1-9]\d*\.\d L\b/],
+  feeding: [/Pellets/, /Live phytoplankton/],
+  diagram: [/2\d\.\d+\s*°C/, /3\d\.\d+\s*ppt/],
+  corals: [/Blue-tip staghorn/],
+  log: [/Pellets/],
+  dosing: [/All-For-Reef/, /[1-9][\d.]* \/ 45 ml/],
+  live: [/24 h 2\d\.\d/, /8\.\d\d/],
+  controls: [/Return pump/],
+  energy: [/[1-9]\d* Wh/, /[1-9]\d*%/],
+  maintenance: [/Clean glass/],
+  awc: [/5 L at 09:00/, /5\.0 L · /],
+  mixing: [/35\.1 ppt/, /[1-9]\d*\.\d L/],
+  icp: [/Triton/, /419/],
+  manual: [/8\.\d/],
+  nps: [/Pellets/, /[1-9]\d*\.\d ppm NO₃/],
+  hatchery: [/Hatchery 1/, /High-hatch premium cysts/],
+  cultures: [/Rotifers \(L-type\)/, /Nannochloropsis/],
+  spawning: [/Great Barrier Reef/, /\d\d:\d\d/],
+  "Reef Report": [/condition [1-9]/, /[1-9]\d\.\d L/],
+  "Reef Pulse": [/2\d\.\d/, /dew point \d/],
+};
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -115,9 +144,18 @@ function comeBackLater(days) {
 
 // --- one visit ------------------------------------------------------------ //
 
-async function visit(browser, { name, viewport, daysLater }) {
+async function visit(browser, visitor) {
   const failures = [];
+  const at = { where: "the start page" };
   const context = await browser.createBrowserContext();
+  await sweep(context, visitor, failures, at).catch((err) => {
+    failures.push(`the page stopped answering at ${at.where} (${err.message}). Look in site/src/demo/shim.ts first.`);
+  });
+  await context.close().catch(() => {});
+  return failures.map((failure) => `${visitor.name}: ${failure}`);
+}
+
+async function sweep(context, { name, viewport, daysLater }, failures, at) {
   const page = await context.newPage();
   await page.setViewport(viewport);
   // Suppress the scripted opener so the sweep exercises the panel directly;
@@ -130,9 +168,10 @@ async function visit(browser, { name, viewport, daysLater }) {
     if (msg.type() === "error") consoleErrors.push(msg.text());
   });
 
-  let unanswered = 0;
+  const unanswered = new Set();
   /** Look at what is on screen once it has settled, and put a name to anything wrong. */
-  const inspect = async (where) => {
+  const inspect = async (where, facts = []) => {
+    at.where = where;
     await sleep(500);
     let seen = await page.evaluate(troubles);
     for (let i = 0; i < 18 && seen.waiting.length; i++) {
@@ -144,13 +183,22 @@ async function visit(browser, { name, viewport, daysLater }) {
       failures.push(`${where} logged an error: ${error}. Look in site/src/demo/shim.ts first.`);
     }
     const questions = await page.evaluate(() => window.__demoUnrouted ?? []);
-    for (const question of new Set(questions.slice(unanswered))) {
+    for (const question of questions) {
+      if (unanswered.has(question)) continue;
+      unanswered.add(question);
       const { type, ...params } = JSON.parse(question);
       failures.push(`${where} asked ${type} ${JSON.stringify(params)} and the demo has no answer. `
-        + "If it only reads, add that question to ASK in site/tools/demo-fixtures.py. "
-        + "If it changes something, answer it in site/src/demo/shim.ts.");
+        + (type.startsWith("openreef/") ? "If it only reads, add that question to ASK in site/tools/demo-fixtures.py. "
+          + "If it changes something, answer it in site/src/demo/shim.ts." : "Home Assistant itself answers that one, so do it in site/src/demo/shim.ts."));
     }
-    unanswered = questions.length;
+    const text = await page.evaluate(() => {
+      const root = document.querySelector("openreef-panel").shadowRoot;
+      return [...root.children].filter((el) => el.tagName !== "STYLE").map((el) => el.innerText).join("\n");
+    });
+    for (const fact of facts.filter((wanted) => !wanted.test(text))) {
+      failures.push(`${where} doesn't show ${fact}, which the made-up tank has. Either its answer changed shape `
+        + "(see site/src/demo/shim.ts) or the panel says it another way now (change FACTS in site/tools/demo-smoke.mjs).");
+    }
     if (SHOTS) await page.screenshot({ path: `${SHOTS}/${name}-${where.replace(/\W+/g, "-")}.png` });
   };
 
@@ -159,7 +207,10 @@ async function visit(browser, { name, viewport, daysLater }) {
     .waitForSelector('.demo-host[data-ready="true"]', { timeout: 20000 })
     .then(() => true)
     .catch(() => false);
-  if (!ready) return [`the demo never started: ${consoleErrors.join(" | ") || "no error logged"}. Start at site/src/pages/demo.tsx.`];
+  if (!ready) {
+    failures.push(`the demo never started: ${consoleErrors.join(" | ") || "no error logged"}. Start at site/src/pages/demo.tsx.`);
+    return;
+  }
   await sleep(1000);
 
   // Tab discovery is a breadth-first crawl: the Helm nav groups (Home / Water /
@@ -180,7 +231,7 @@ async function visit(browser, { name, viewport, daysLater }) {
   const tabs = [...landing];
   for (const id of tabs) {
     await openTab(id);
-    await inspect(`tab "${id}"`);
+    await inspect(`tab "${id}"`, FACTS[id]);
     const { active, words } = await page.evaluate(() => {
       const panel = document.querySelector("openreef-panel");
       const main = panel.shadowRoot.querySelector("main") ?? panel.shadowRoot;
@@ -201,7 +252,7 @@ async function visit(browser, { name, viewport, daysLater }) {
   ]) {
     await openTab(landing[0]);
     await sleep(500);
-    if (await page.evaluate(press, `[data-action="${open}"]`)) await inspect(what);
+    if (await page.evaluate(press, `[data-action="${open}"]`)) await inspect(what, FACTS[what]);
     if (!(await page.evaluate(uncovered, `[data-action="${close}"]`))) {
       failures.push(`${what} has its close button covered by the page. Look in site/src/pages/demo.css.`);
     }
@@ -209,8 +260,6 @@ async function visit(browser, { name, viewport, daysLater }) {
       failures.push(`${what} did not open. The gate presses "${open}" on tab "${landing[0]}" (site/tools/demo-smoke.mjs).`);
     }
   }
-  await context.close();
-  return failures.map((failure) => `${name}: ${failure}`);
 }
 
 /** The opener must still appear for a first-time visitor, and a button the demo can't honour must say so. */
@@ -240,6 +289,7 @@ const browser = await puppeteer.launch({
   executablePath: process.env.CHROME || "/usr/bin/google-chrome",
   headless: "new",
   args: ["--no-sandbox", "--enable-unsafe-swiftshader"],
+  protocolTimeout: 60_000, // a page this quiet for this long has frozen
 });
 let failures;
 try {

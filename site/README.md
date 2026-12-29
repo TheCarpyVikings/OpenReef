@@ -72,6 +72,9 @@ These need a person:
 - A button that should work on the made-up tank. Give it an answer in `src/demo/shim.ts`.
 - A step of the story the backend now refuses, or a tab with nothing on it. Change
   `tools/demo_story.py`.
+- A tab that opens without the made-up tank on it. The gate looks for its names and numbers,
+  listed under `FACTS` in `tools/demo-smoke.mjs`. Fix the answer, or change the fact if the
+  panel now says it another way.
 
 Never edit `public/demo/` by hand, and never let a button claim something the demo didn't do.
 

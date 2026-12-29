@@ -20,6 +20,7 @@ import math
 import os
 import random
 import sys
+import traceback
 import time
 import types
 import uuid
@@ -298,7 +299,11 @@ class Tank:
     def ask(self, command, **params):
         """Send one command the way the panel does. Returns (payload, error)."""
         connection = FakeConnection()
-        self.run(COMMANDS[command].handler(self.hass, connection, {"id": 1, "type": command, **params}))
+        try:
+            self.run(COMMANDS[command].handler(self.hass, connection, {"id": 1, "type": command, **params}))
+        except Exception as crash:  # any crash at all: whoever reads the gate needs the command's name
+            traceback.print_exc()
+            return None, f"it crashed with {crash!r}"
         if connection.errors:
             return None, f"{connection.errors[-1].code}: {connection.errors[-1].message}"
         if not connection.results:
