@@ -416,6 +416,10 @@ RECORD_MANUAL_READING_SCHEMA = vol.Schema(
         vol.Required("parameter"): cv.string,
         vol.Required("value"): vol.Coerce(float),
         vol.Optional("date"): cv.string,
+        vol.Optional("timestamp"): cv.string,
+        vol.Optional("unit"): cv.string,
+        vol.Optional("source"): cv.string,
+        vol.Optional("notes"): cv.string,
     }
 )
 
@@ -11517,6 +11521,44 @@ async def _handle_disarm_equipment_service(hass: HomeAssistant, call: ServiceCal
     await _handle_arm_equipment(hass, call, False)
 
 
+def _manual_reading_time(given: str) -> str:
+    """The time of a result somebody typed. With no zone it is Home Assistant's
+    own, and a day by itself stays a day. One nobody can read is refused: kept,
+    it would count as the oldest result there is."""
+    text = given.strip()
+    try:
+        return date.fromisoformat(text).isoformat()
+    except ValueError:
+        pass
+    try:
+        return dt_util.as_utc(datetime.fromisoformat(text)).isoformat()
+    except (ValueError, OverflowError):
+        raise ServiceValidationError(
+            f"OpenReef can't read the time '{given}'. Write it like 2026-06-01 19:30."
+        ) from None
+
+
+def _manual_reading_unit(parameter: str, value: float, given: str, own: str) -> str:
+    """The unit a result is saved in. Everything that reads a result takes its
+    number to be in OpenReef's own unit, so any other is refused, not converted."""
+    said = "".join(char for char in given.casefold() if char.isalnum())
+    label = MVP_SENSORS[parameter]["label"]
+    if parameter == "salinity":
+        if said in ("sg", "specificgravity"):
+            if not salinity_value_looks_like_sg(value):
+                raise ServiceValidationError("Specific gravity should look like 1.0264 (between 0.95 and 1.15).")
+            return "SG"  # turned into ppt when it is saved, as from the panel
+        own = MVP_SENSORS[parameter]["unit"]  # results are ppt whatever the probe reads in
+    same = {"mgl": "ppm", "kh": "dkh"}
+    kept = "".join(char for char in own.casefold() if char.isalnum())
+    if same.get(said, said) == same.get(kept, kept) or (parameter == "ph" and said == "ph"):
+        return own
+    raise ServiceValidationError(
+        f"OpenReef keeps {label} {f'in {own}' if own else 'with no unit'}, not in {given}. "
+        "Nothing was saved."
+    )
+
+
 async def _handle_record_manual_reading(
     hass: HomeAssistant, call: ServiceCall
 ) -> None:
@@ -11533,9 +11575,12 @@ async def _handle_record_manual_reading(
     parameter = call.data["parameter"]
     if parameter not in MANUAL_TEST_PARAMETERS:
         raise ServiceValidationError(f"Unsupported OpenReef manual test parameter: {parameter}")
-    timestamp = call.data.get("timestamp") or call.data.get("date") or datetime.now(timezone.utc).isoformat()
+    given_time = call.data.get("timestamp") or call.data.get("date")
+    timestamp = _manual_reading_time(given_time) if given_time else datetime.now(timezone.utc).isoformat()
     sensor = config.get("sensors", {}).get(parameter, {})
-    unit = call.data.get("unit") or sensor.get("unit") or MVP_SENSORS.get(parameter, {}).get("unit", "")
+    unit = sensor.get("unit") or MVP_SENSORS.get(parameter, {}).get("unit", "")
+    if call.data.get("unit"):
+        unit = _manual_reading_unit(parameter, call.data["value"], call.data["unit"], unit)
     source = call.data.get("source") or ""
     notes = call.data.get("notes") or ""
     readings.setdefault(parameter, []).append(

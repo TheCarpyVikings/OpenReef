@@ -105,9 +105,8 @@ def install() -> None:
     dt_module.as_local = lambda value: (
         value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
     ).astimezone(datetime.now().astimezone().tzinfo)
-    dt_module.as_utc = lambda value: (
-        value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
-    ).astimezone(timezone.utc)
+    # Like the real one, a time with no zone is local.
+    dt_module.as_utc = lambda value: value.astimezone(timezone.utc)
 
     # Subclassed by the sensor platform, which a universal stand-in cannot be.
     sys.modules["homeassistant.components.sensor"].SensorEntity = type("SensorEntity", (), {})
