@@ -1759,6 +1759,178 @@ def test_demo_mode_never_switches_the_real_ato_and_hands_it_back():
     install_scheduler(integration)
 
 
+# --- Running comes back while a change holds the ATO ---------------------------
+# A mode switched the ATO off, then a change started and found it off, so it
+# owed the ATO nothing. Running skips the ATO while the change holds it, and
+# the plug stayed off for good.
+
+def _mode_entry(**over):
+    entry = _ato_entry(**over)
+    entry.options[CONF_SETTINGS].setdefault("modePreviews", {})["maintenance"] = {"ato1": "off"}
+    return entry
+
+
+def _apply_mode(hass, entry, mode_id):
+    return run(integration._async_apply_mode(hass, entry, mode_id, None))
+
+
+def _change_in_maintenance(ato="on", **over):
+    """Maintenance switches the ATO off; a change then starts with it off."""
+    entry = _mode_entry(**over)
+    hass = _hass(entry, states={"switch.my_ato": ato})
+    _apply_mode(hass, entry, "maintenance")
+    assert _ato(hass) == "off"
+    assert _start(hass, entry, 2.0)[0]
+    return entry, hass
+
+
+def test_running_during_a_change_brings_back_the_ato_the_mode_switched_off():
+    sched = install_scheduler(integration)
+    entry, hass = _change_in_maintenance()
+    _apply_mode(hass, entry, "running")
+    assert _ato(hass) == "off", "the change still holds it"
+    assert _said(entry, "Top-off pump stays off for the water change")
+    _drive(hass, entry)
+    assert _ato(hass) == "off", "and while the tank settles"
+    _end_holdoff(entry)
+    run(sched.fire_all())
+    assert _ato(hass) == "on"
+    assert _said(entry, "ATO back on after the water change: Top-off pump")
+    assert _state(entry)["atoTurnedOff"] == []
+    install_scheduler(integration)
+
+
+def test_running_in_the_holdoff_brings_back_the_ato_the_mode_switched_off():
+    sched = install_scheduler(integration)
+    entry, hass = _change_in_maintenance()
+    _drive(hass, entry)
+    _apply_mode(hass, entry, "running")
+    assert _ato(hass) == "off", "the hold-off still holds it"
+    _end_holdoff(entry)
+    run(sched.fire_all())
+    assert _ato(hass) == "on"
+    install_scheduler(integration)
+
+
+def test_running_during_a_change_with_no_holdoff_brings_the_ato_back_at_its_end():
+    sched = install_scheduler(integration)
+    entry, hass = _change_in_maintenance(holdoff=0)
+    _apply_mode(hass, entry, "running")
+    run(sched.fire_all())
+    assert _ato(hass) == "off", "never while the change is still running"
+    _drive(hass, entry)
+    run(sched.fire_all())
+    assert _ato(hass) == "on"
+    install_scheduler(integration)
+
+
+def test_running_never_brings_back_an_ato_the_keeper_had_off():
+    # Off by hand before the mode: Running's return plan never wanted it on.
+    sched = install_scheduler(integration)
+    entry, hass = _change_in_maintenance(ato="off")
+    _apply_mode(hass, entry, "running")
+    _drive(hass, entry)
+    _end_holdoff(entry)
+    run(sched.fire_all())
+    assert _ato(hass) == "off"
+    assert not _has_call(hass.services.calls, "turn_on", "switch.my_ato")
+    assert _state(entry)["atoTurnedOff"] == []
+    install_scheduler(integration)
+
+
+def test_running_during_a_change_leaves_the_safety_schedule_in_charge():
+    sched = install_scheduler(integration)
+    entry = _mode_entry()
+    entry.options[CONF_SETTINGS]["interlocks"]["atoDutyCycleEnabled"] = True
+    hass = _hass(entry, states={"switch.my_ato": "on"})
+    _apply_mode(hass, entry, "maintenance")
+    assert _start(hass, entry, 2.0)[0]
+    _apply_mode(hass, entry, "running")
+    assert _state(entry)["atoTurnedOff"] == []
+    assert not _said(entry, "stays off for the water change")
+    _drive(hass, entry)
+    _end_holdoff(entry)
+    run(sched.fire_all())
+    assert not _said(entry, "ATO back on")
+    install_scheduler(integration)
+
+
+def test_running_during_a_fault_leaves_the_ato_to_the_keeper():
+    sched = install_scheduler(integration)
+    entry, hass = _change_in_maintenance()
+    hass.states.set("binary_sensor.leak", "on")
+    _fire_leg(hass, entry)
+    assert _state(entry)["status"] == "fault"
+    _apply_mode(hass, entry, "running")
+    run(sched.fire_all())
+    assert _ato(hass) == "off", "never during a fault"
+    assert _said(entry, "Top-off pump stays off: the water change has faulted")
+    assert not _said(entry, "back on when it and its settling time are over"), "no promise it will not keep"
+    hass.states.set("binary_sensor.leak", "off")
+    conn = FakeConnection()
+    run(integration.websocket_awc_acknowledge(hass, conn, {"id": 1}))
+    assert not conn.errors, conn.error_codes
+    run(sched.fire_all())
+    assert _ato(hass) == "off", "after a fault the keeper decides"
+    assert not _has_call(hass.services.calls, "turn_on", "switch.my_ato")
+    said = _said(entry, "Top-off pump is still off")
+    assert said and "kept it off for the water change that faulted" in said[0], said
+    assert _state(entry)["atoTurnedOff"] == []
+    install_scheduler(integration)
+
+
+def test_a_stop_that_lands_while_running_is_applied_keeps_the_ato_off():
+    # Running judged the ATO "held by the change" and went on switching other
+    # plugs. Stop landed in between and handed the ATO to the keeper. The late
+    # filing must not switch it on behind that.
+    sched = install_scheduler(integration)
+    entry, hass = _change_in_maintenance()
+    _fire_leg(hass, entry)
+    conn = FakeConnection()
+    run(integration.websocket_awc_abort(hass, conn, {"id": 1}))
+    assert not conn.errors, conn.error_codes
+    assert not integration._awc_ato_suspended(integration._config_from_entry(entry))
+    run(integration._async_awc_owe_ato(hass, entry, ["ato1"]))
+    for _ in range(3):
+        run(sched.fire_all())
+    assert _ato(hass) == "off"
+    assert not _has_call(hass.services.calls, "turn_on", "switch.my_ato")
+    assert _state(entry)["atoTurnedOff"] == []
+    assert not _said(entry, "stays off for the water change")
+    said = _said(entry, "Top-off pump was not switched on")
+    assert said and "press Running again" in said[0], said
+    install_scheduler(integration)
+
+
+def test_an_ato_owed_to_running_waits_for_a_leak_to_clear():
+    sched = install_scheduler(integration)
+    entry, hass = _change_in_maintenance()
+    _apply_mode(hass, entry, "running")
+    _drive(hass, entry)
+    _end_holdoff(entry)
+    hass.states.set("binary_sensor.leak", "on")
+    for _ in range(3):
+        run(sched.fire_all())
+    assert _ato(hass) == "off"
+    assert not _has_call(hass.services.calls, "turn_on", "switch.my_ato")
+    hass.states.set("binary_sensor.leak", "off")
+    run(sched.fire_all())
+    assert _ato(hass) == "on"
+    install_scheduler(integration)
+
+
+def test_running_with_no_change_switches_the_ato_on_at_once_and_owes_nothing():
+    install_scheduler(integration)
+    entry = _mode_entry()
+    hass = _hass(entry, states={"switch.my_ato": "on"})
+    _apply_mode(hass, entry, "maintenance")
+    _apply_mode(hass, entry, "running")
+    assert _ato(hass) == "on"
+    assert _state(entry)["atoTurnedOff"] == []
+    assert not _said(entry, "stays off for the water change")
+    install_scheduler(integration)
+
+
 # --- Simultaneous (independent per-pump timers + imbalance abort) ------------
 
 def test_simultaneous_starts_both_pumps():

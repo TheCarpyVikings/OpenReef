@@ -890,6 +890,59 @@ def _dosing_sync_flush_task(config: dict[str, Any], cid: str, channel: dict[str,
         task["enabled"] = False
 
 
+# Every setting a firmware pump can be told to hold, stepper or standard.
+_DOSING_SYNC_WRITE_ROLES = tuple(dict.fromkeys(DOSING_BINDING_ROLES + DOSING_BRUSHED_BINDING_ROLES))
+_DOSING_SYNC_ERROR_MAX = 200
+
+
+def _dosing_clean_sync(raw_sync: Any) -> dict[str, Any]:
+    """The one stored form of a channel's sync status.
+
+    The sync pass saves when its status differs from the stored one, and that
+    save starts the next pass. So the pass compares this form, and cleaning a
+    cleaned status changes nothing.
+    """
+    raw_sync = raw_sync if isinstance(raw_sync, dict) else {}
+    pending = raw_sync.get("pendingWrites") if isinstance(raw_sync.get("pendingWrites"), dict) else {}
+    return {
+        "state": raw_sync.get("state") if raw_sync.get("state") in DOSING_SYNC_STATES else "unsynced",
+        "lastSyncedAt": _awc_str(raw_sync.get("lastSyncedAt"), 40).rstrip(),
+        "lastError": _awc_str(raw_sync.get("lastError"), _DOSING_SYNC_ERROR_MAX).rstrip(),
+        "pendingWrites": {
+            str(role): _awc_num(value, 0, -1e6, 1e6)
+            for role, value in list(pending.items())[:len(_DOSING_SYNC_WRITE_ROLES)]
+            if role in _DOSING_SYNC_WRITE_ROLES
+        },
+    }
+
+
+def _dosing_set_sync(sync: dict[str, Any], **status: Any) -> bool:
+    """Put a status on a channel in its stored form. True when that changed it."""
+    cleaned = _dosing_clean_sync({**sync, **status})
+    changed = any(sync.get(key) != cleaned[key] for key in status)
+    sync.update({key: cleaned[key] for key in status})
+    return changed
+
+
+def _dosing_sync_gap_text(unbound: list[str], unavailable: list[str], conflict: list[str]) -> str:
+    """Say what stops a sync in a text that is stored whole: the counts always,
+    the first names while there is room."""
+    groups = [(label, roles) for label, roles in (("not bound", unbound), ("not answering", unavailable))
+              if roles]
+    text = ""
+    for shown in (3, 2, 1, 0):
+        parts = []
+        for label, roles in groups:
+            names = ", ".join(roles[:shown])
+            if names and len(roles) > shown:
+                names += f" and {len(roles) - shown} more"
+            parts.append(f"{len(roles)} {label}" + (f" ({names})" if names else ""))
+        text = "Missing or unavailable: " + "; ".join(parts + conflict)
+        if len(text) <= _DOSING_SYNC_ERROR_MAX:
+            break
+    return text
+
+
 def _normalise_dosing_channels(dosing: dict[str, Any]) -> None:
     """Clamp/validate ``dosing.channels`` in place (the multi-pump dosing feature).
 
@@ -950,7 +1003,6 @@ def _normalise_dosing_channels(dosing: dict[str, Any]) -> None:
                     "testedValue": _awc_num(item.get("testedValue"), 0, 0, 1e6),
                 })
         respread = raw_state.get("respread") if isinstance(raw_state.get("respread"), dict) else {}
-        pending = raw_sync.get("pendingWrites") if isinstance(raw_sync.get("pendingWrites"), dict) else {}
 
         channels[cid] = {
             "name": _awc_str(raw.get("name"), 60) or cid,
@@ -1086,16 +1138,7 @@ def _normalise_dosing_channels(dosing: dict[str, Any]) -> None:
                 "startedAt": _awc_str(raw_ramp.get("startedAt"), 40),
                 "checkpoints": checkpoints,
             },
-            "sync": {
-                "state": raw_sync.get("state") if raw_sync.get("state") in DOSING_SYNC_STATES else "unsynced",
-                "lastSyncedAt": _awc_str(raw_sync.get("lastSyncedAt"), 40),
-                "lastError": _awc_str(raw_sync.get("lastError"), 200),
-                "pendingWrites": {
-                    str(role): _awc_num(value, 0, -1e6, 1e6)
-                    for role, value in list(pending.items())[:len(DOSING_BINDING_ROLES)]
-                    if role in DOSING_BINDING_ROLES
-                },
-            },
+            "sync": _dosing_clean_sync(raw_sync),
             "state": {
                 "lastSensorMl": _awc_num(raw_state.get("lastSensorMl"), 0, 0, 1e6),
                 # ha_switch_timed run trace: persisted so a restart can stop an
@@ -4006,6 +4049,7 @@ def _normalise_core_config(settings: Any) -> dict[str, Any]:
             )
         system["tankVolumeLitres"] = max(0.0, tank_volume)
         for field in (
+            "sharedDailyDoseMl",
             "kalkDailyDoseMl",
             "kalkConcentrationTspPerGallon",
             "kalkEvaporationLimitMlPerDay",
@@ -8485,6 +8529,50 @@ async def _async_awc_resume_ato(hass: HomeAssistant, config: dict[str, Any], con
     return True
 
 
+async def _async_awc_owe_ato(
+    hass: HomeAssistant, entry: OpenReefConfigEntry, equipment_ids: list[str],
+) -> None:
+    """Running wanted these ATO plugs back on while a water change held them.
+    File them beside the plugs the change itself switched off, so the end of the
+    hold switches them on by the same rules (_async_awc_resume_ato).
+
+    Without this the plug stayed off for good: a mode had switched it off, the
+    change found it off and owed it nothing, and Running only tries once."""
+    async with _awc_lock(hass):
+        config = _config_from_entry(entry)
+        state = _awc_cfg(config).setdefault("state", {})
+        armed = dict(_armed_ato_equipment(config))
+        labels = ", ".join(_equipment_label(eid, armed.get(eid) or {}) for eid in equipment_ids)
+        one = len(equipment_ids) == 1
+        # Running judged the hold before it switched its other plugs. A Stop or
+        # an acknowledged fault may have ended the change since, and handed the
+        # ATO to the keeper. Filing it now would switch it on behind them.
+        if not _awc_ato_suspended(config):
+            _append_activity(
+                config,
+                f"{labels} {'was' if one else 'were'} not switched on: the water change ended while "
+                "Running was being applied. Check the water level, then press Running again",
+                "warning")
+            await _async_save_config(hass, entry, config)
+            return
+        state["atoTurnedOff"] = list(dict.fromkeys([*_awc_ato_turned_off(state), *equipment_ids]))
+        if state.get("status") == "fault":
+            # Acknowledging a fault leaves the ATO off (_async_awc_leave_ato_off).
+            _append_activity(
+                config,
+                f"{labels} {'stays' if one else 'stay'} off: the water change has faulted. "
+                "Once that is cleared, switch the ATO on yourself",
+                "control")
+        else:
+            _append_activity(
+                config,
+                f"{labels} {'stays' if one else 'stay'} off for the water change: "
+                "back on when it and its settling time are over",
+                "control")
+        await _async_save_config(hass, entry, config)
+        await _async_arm_awc_ato_restore(hass, entry, config)
+
+
 async def _async_awc_leave_ato_off(hass: HomeAssistant, config: dict[str, Any], why: str) -> None:
     """Hand a switched-off ATO to the keeper instead of switching it back on, and
     say so where they will see it. Caller saves."""
@@ -11001,6 +11089,7 @@ async def _async_apply_mode(
     applied: list[dict[str, str]] = []
     skipped_locked: list[dict[str, str]] = []
     skipped_missing: list[dict[str, str]] = []
+    ato_held_by_change: list[str] = []
     return_pump_turned_off = False
     now = datetime.now(timezone.utc)
 
@@ -11099,6 +11188,8 @@ async def _async_apply_mode(
                     "reason": safety_block_reason,
                 }
             )
+            if mode_id == "running" and state.state == "off" and _awc_ato_suspended(config):
+                ato_held_by_change.append(equipment_key)
             continue
 
         # Per-equipment timer (non-running modes only). With a start delay, defer the
@@ -11290,6 +11381,8 @@ async def _async_apply_mode(
         "control",
     )
     await _async_save_config(hass, entry, config)
+    if ato_held_by_change:
+        await _async_awc_owe_ato(hass, entry, ato_held_by_change)
 
     # Exit verification: read back the devices we drove to a definite state and alert if
     # any didn't get there (stranded/offline gear). One-shot, a few seconds out.
@@ -13327,7 +13420,7 @@ async def websocket_awc_acknowledge(
         })
         _append_activity(config, "Water change fault acknowledged and cleared", "control")
         await _async_awc_leave_ato_off(
-            hass, config, "OpenReef switched it off for the water change that faulted.")
+            hass, config, "OpenReef kept it off for the water change that faulted.")
         hass.data.setdefault(DOMAIN, {}).setdefault(AWC_RUNTIME, {}).pop("emergencyFault", None)
         await _async_dosing_awc_suspend(hass, config, False, None)
         config = await _async_save_config(hass, entry, config)
@@ -14358,6 +14451,12 @@ async def _async_dosing_save(
             if all(current_res.get(k) == old_res.get(k) for k in
                    ("productId", "productIsBottle", "mixedAt", "refilledAt", "volumeMl")):
                 current_res["remainingMl"] = old_res.get("remainingMl", current_res.get("remainingMl", 0))
+            # A prime is this pass's own stamp and only ever moves forward, so
+            # it is kept whatever a concurrent refill did to the ledger.
+            primed = _parse_datetime(old_res.get("primedAt"))
+            landed = _parse_datetime(current_res.get("primedAt"))
+            if primed is not None and (landed is None or primed > landed):
+                current_res["primedAt"] = old_res["primedAt"]
             if (current.get("calibration") or {}).get("calibratedAt") == (old.get("calibration") or {}).get("calibratedAt"):
                 current.setdefault("calibration", {})["syncedToDevice"] = (old.get("calibration") or {}).get("syncedToDevice", False)
         await _async_save_config(hass, entry, fresh)
@@ -14456,9 +14555,9 @@ async def _async_dosing_sync_locked(
         desired = _dosing_desired_writes(channel, config, dt_util.now())
         switches = _dosing_desired_switches(channel, config=config)
         enable = entities.get("enabledSwitch", "")
-        missing = [role for role in (*desired, *switches) if not entities.get(role)]
-        if _automation_binding_errors(config):
-            missing.append("conflicting actuator bindings")
+        unbound = [role for role in (*desired, *switches) if not entities.get(role)]
+        conflict = ["conflicting actuator bindings"] if _automation_binding_errors(config) else []
+        missing = unbound + conflict
         unavailable = [role for role in (*desired, *switches)
                        if entities.get(role) and (hass.states.get(entities[role]) is None
                            or hass.states.get(entities[role]).state in UNAVAILABLE_STATES)]
@@ -14479,11 +14578,10 @@ async def _async_dosing_sync_locked(
                     if not await _async_dosing_wait_state(hass, enable, "off"):
                         raise ValueError("Device disable could not be verified")
             if missing or unavailable:
-                status = dict(state="offline", lastError="Missing or unavailable: " + ", ".join(missing + unavailable),
-                              pendingWrites={role: value for role, value in desired.items()
-                                             if role in missing or role in unavailable})
-                changed = changed or any(sync.get(key) != value for key, value in status.items())
-                sync.update(status)
+                changed = _dosing_set_sync(
+                    sync, state="offline", lastError=_dosing_sync_gap_text(unbound, unavailable, conflict),
+                    pendingWrites={role: value for role, value in desired.items()
+                                   if role in missing or role in unavailable}) or changed
                 desired_map.pop(cid, None)
                 continue
             # Guard switches are written before the master enable, including on
@@ -14534,10 +14632,10 @@ async def _async_dosing_sync_locked(
                     await hass.services.async_call("switch", "turn_off", {ATTR_ENTITY_ID: enable}, blocking=True)
                 except Exception:
                     pass  # firmware enable lease expires if the device is unreachable
-            sync.update(state="failed", lastError=str(err)[:200], pendingWrites=desired)
+            # The same failure a minute later is already stored: only a new one is saved.
+            changed = _dosing_set_sync(sync, state="failed", lastError=str(err), pendingWrites=desired) or changed
             runtime.setdefault("failedAt", {})[cid] = datetime.now(timezone.utc).isoformat()
             desired_map.pop(cid, None)
-            changed = True
             if _dosing_notify_enabled(config, "syncIssues"):
                 await _async_send_mode_notification(
                     hass, config, f"openreef_dosing_sync_{cid}",
@@ -16304,16 +16402,18 @@ async def _async_dosing_tick(hass: HomeAssistant, entry: OpenReefConfigEntry) ->
             )
         cal_block = channel.get("calibration", {}) if isinstance(channel.get("calibration"), dict) else {}
         cal_age = awc_engine._age_days(cal_block.get("calibratedAt"), now_utc) if cal_block.get("calibratedAt") else None
+        cal_unit, cal_rate = dosing_engine.calibration_rate(channel)
         if (
             cal_age is not None and cal_age >= DOSING_RECAL_NAG_DAYS
-            and (cal_block.get("stepsPerMl") or 0) > 0
+            and cal_rate > 0
             and _dosing_notify_enabled(config, "calibrationDue")
         ):
+            cal_run = "30 s burst" if cal_unit == "mlPerS" else "100-revolution"
             await _async_dosing_notify_once(
                 hass, config, runtime, f"recal_{cid}", 7 * 24 * 3600,
                 f"Recalibrate doser: {channel.get('name', cid)}",
                 f"Calibration is {cal_age:.0f} days old — peristaltic tubes drift, and calibration "
-                "drift is the #1 cause of creeping chemistry. Run the 100-revolution calibration again.",
+                f"drift is the #1 cause of creeping chemistry. Run the {cal_run} calibration again.",
             )
         wear = channel.get("wear", {}) if isinstance(channel.get("wear"), dict) else {}
         run_hours = ((wear.get("runSeconds") or 0.0) + rt.get("pendingRunSeconds", 0.0)) / 3600.0
@@ -16438,7 +16538,9 @@ async def _async_dosing_service_press(
         if role == "primeButton":
             seconds = 15.0
             kind, detail = "prime", "Requested one bounded prime (~5 s)"
-            channel.setdefault("reservoir", {})["primedAt"] = now.isoformat()
+            # A press that cannot be sent primes nothing: the refill stays unprimed.
+            if _dosing_press_entity(hass, channel, role):
+                channel.setdefault("reservoir", {})["primedAt"] = now.isoformat()
         elif dosing_engine.is_brushed(channel):
             seconds = 40.0
             kind, detail = "calibrate_run", "30 s calibration burst requested"
@@ -16458,17 +16560,25 @@ async def _async_dosing_service_press(
         return config
 
 
-async def _async_dosing_press(hass: HomeAssistant, channel: dict[str, Any], role: str) -> bool:
+def _dosing_press_entity(hass: HomeAssistant, channel: dict[str, Any], role: str) -> str:
+    """The button a press would go to, or "" when no press can be sent."""
     if hass.data.setdefault(DOMAIN, {}).get("unloading"):
-        return False
+        return ""
     entry = _first_entry(hass)
     if entry is not None and _automation_binding_errors(_config_from_entry(entry)):
-        return False
+        return ""
     ent = channel.get("driver", {}).get("entities", {}).get(role)
     if not ent:
-        return False
+        return ""
     state = hass.states.get(ent)
     if state is None or str(state.state).lower() == "unavailable":
+        return ""
+    return ent
+
+
+async def _async_dosing_press(hass: HomeAssistant, channel: dict[str, Any], role: str) -> bool:
+    ent = _dosing_press_entity(hass, channel, role)
+    if not ent:
         return False
     try:
         await hass.services.async_call("button", "press", {ATTR_ENTITY_ID: ent}, blocking=True)

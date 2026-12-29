@@ -54,6 +54,8 @@ class SecurityChecks(unittest.IsolatedAsyncioTestCase):
             async_get_user=AsyncMock(side_effect=lambda name: self.users.get(name)),
             async_get_refresh_token=lambda token_id: self.tokens.get(token_id),
             async_validate_access_token=lambda token: self.tokens.get(token),
+            # Newer Home Assistant (2026.12.4 does) records each use of an access token.
+            async_log_access_token_usage=lambda token, remote_ip: None,
         )
         self.app = web.Application()
         self.app[KEY_HASS] = self.hass

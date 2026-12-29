@@ -483,6 +483,11 @@ def live_expiry_state(live: dict[str, Any]) -> dict[str, Any]:
     if live.get("status") == "enriching":
         return {"status": "fresh", "daysLeft": None, "ageDays": None,
                 "hoursLeft": hours_left, "soaking": True}
+    if live.get("vessel") == "cone":
+        # A culture feeding the tank is a source with no shelf clock; its
+        # harvest clock is the cone card's, and it is never "expired".
+        return {"status": "fresh", "daysLeft": None, "ageDays": None,
+                "hoursLeft": None, "soaking": False}
     if live.get("expired") or hours_left is None:
         return {"status": "expired", "daysLeft": 0.0,
                 "ageDays": None if live.get("ageHours") is None else round(_f(live.get("ageHours")) / 24.0, 2),

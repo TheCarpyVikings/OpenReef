@@ -870,6 +870,24 @@ test("test_low_empty_and_expired_bottles_are_rows_read_off_the_shelfs_own_flags"
   }
 });
 
+test("test_a_live_shelf_entry_is_named_not_shown_by_its_id", async () => {
+  const restore = freezeTime(NOW);
+  try {
+    const panel = await mission(greenTank());
+    const live = { name: "Live rotifers (fridge bottle)", live: { kind: "rotifers", vessel: "rotifers", expired: true } };
+    panel._nps = { at: Date.now(), loading: false, demo: false, summary: { shelf: {
+      live: { live_rotifer_bottle: live },
+      products: { live_rotifer_bottle: { low: false, empty: false, expiry: { status: "expired" }, live: live.live } },
+    } } };
+    const shelfRows = rows(panel).filter((row) => row.tab === "nps");
+    assertEqual(shelfRows.length, 1, JSON.stringify(shelfRows));
+    assertEqual(shelfRows[0].title, "Live rotifers (fridge bottle) has expired");
+    assert(!panel._mission().includes("live_rotifer_bottle has expired"), "the raw id is on the page");
+  } finally {
+    restore();
+  }
+});
+
 test("test_the_salt_bucket_is_an_attention_row_read_off_the_mixing_summary", async () => {
   const restore = freezeTime(NOW);
   try {
@@ -899,6 +917,66 @@ test("test_the_salt_bucket_is_an_attention_row_read_off_the_mixing_summary", asy
     off._nps = { summary: null, at: Date.now(), loading: false, demo: false };
     off._mixingSummary = { saltStock: { tracked: true, kg: 0, empty: true, low: false } };
     assertEqual(rows(off).filter((row) => row.tab === "mixing").length, 0);
+  } finally {
+    restore();
+  }
+});
+
+// --- the hero sentence counts what the headline counts --------------------------
+
+/** The sentence under the headline. */
+function heroSentence(html) {
+  const start = html.indexOf('<div class="hero ');
+  return (html.slice(start).match(/<h2>[^<]*<\/h2>\s*<p>([^<]*)<\/p>/) || [])[1] || "";
+}
+
+test("test_the_hero_sentence_never_reads_all_zero_under_a_warning_headline", async () => {
+  const restore = freezeTime(NOW);
+  try {
+    // One maintenance job is due. It is a row and it turns the headline, but the
+    // sentence listed six counts that cannot hold it: "Watch closely" over zeros.
+    const config = greenTank();
+    config.maintenance.completions.glass = [{ id: "g", timestamp: iso(9) }];
+    const html = (await mission(config))._mission();
+    assertEqual(attention(html).text, "1 to check");
+    assertEqual(hero(html).headline, "Watch closely");
+    assertEqual(heroSentence(html),
+      "0 critical alert(s), 0 warning(s), 0 context warning(s), 0 interlock warning(s), 0 missing mapping(s), 0 armed device issue(s), 1 more to check below.");
+    assertEqual(hero(html).border, "warning-border", "the border is the headline's colour");
+  } finally {
+    restore();
+  }
+});
+
+test("test_the_hero_sentence_adds_nothing_when_its_own_counts_cover_every_row", async () => {
+  const restore = freezeTime(NOW);
+  try {
+    const calm = (await mission(greenTank()))._mission();
+    assertEqual(heroSentence(calm),
+      "0 critical alert(s), 0 warning(s), 0 context warning(s), 0 interlock warning(s), 0 missing mapping(s), 0 armed device issue(s).");
+    assertEqual(hero(calm).border, "ok-border");
+
+    const hot = (await mission(greenTank(), { ...GREEN_STATES, "sensor.temp": { state: "31" } }, {
+      missing_entities: ["sensor.gone", "sensor.also_gone"], armed_unavailable: ["switch.heater"],
+    }))._mission();
+    assertEqual(attention(hot).count, 3, "one alert, one missing-mapping row, one armed-device row");
+    assertEqual(heroSentence(hot),
+      "1 critical alert(s), 0 warning(s), 0 context warning(s), 0 interlock warning(s), 2 missing mapping(s), 1 armed device issue(s).");
+    assertEqual(hero(hot).border, "danger-border");
+  } finally {
+    restore();
+  }
+});
+
+test("test_an_overdue_job_alone_colours_the_hero_red_like_its_headline", async () => {
+  const restore = freezeTime(NOW);
+  try {
+    const config = greenTank();
+    config.maintenance.completions.glass = [{ id: "g", timestamp: iso(20) }];
+    const html = (await mission(config))._mission();
+    assertEqual(hero(html).headline, "Action needed");
+    assertEqual(hero(html).border, "danger-border");
+    assert(heroSentence(html).endsWith("0 armed device issue(s), 1 more to check below."), heroSentence(html));
   } finally {
     restore();
   }

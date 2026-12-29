@@ -13023,8 +13023,7 @@ class OpenReefPanel extends HTMLElement {
     const foodIds = this._npsFoodChannelIds();
     const hasProduct = Object.keys(products).length > 0;
     const hasPump = foodIds.length > 0;
-    const calibrated = foodIds.some((id) =>
-      ((channels[id]?.calibration?.mlPerS || 0) > 0) || ((channels[id]?.calibration?.stepsPerMl || 0) > 0));
+    const calibrated = foodIds.some((id) => this._doserCalibrationRate(channels[id]) > 0);
     const linked = foodIds.some((id) => channels[id]?.reservoir?.productId);
     const awcOn = !!this._config?.automaticWaterChange?.enabled;
     return [
@@ -14942,6 +14941,15 @@ const rigSteps = [
       if ((msg.harvested || msg.type === "openreef/cultures_undo") && this._hass && this._mixingEnabled()) this._mixingLoadSummary(true);
     } catch (err) {
       this._cultures.error = (err && err.message) || "That didn't work — try again.";
+      // The last success is not this press's answer.
+      this._cultures.message = "";
+    }
+    // A press on the NPS page's shelf or strip is answered on that page; the
+    // Cultures tab's own notice is somewhere the keeper is not looking.
+    if (this._activeTab === "nps" && this._nps) {
+      this._nps.error = this._cultures.error;
+      this._nps.message = this._cultures.message;
+      this._nps.noticeScope = "";
     }
     this._culturesLoadSummary(true);
     return succeeded;
@@ -17631,6 +17639,7 @@ const rigSteps = [
           <p class="eyebrow" style="margin:0;">Food pumps</p>
           <button class="secondary compact-button" data-action="tab" data-id="settings" data-section="nps" data-scroll="or-section-nps">Add / configure</button>
         </div>
+        ${pumpCards && this._doserMessage ? `<div class="setting-card subtle-card"><small>${this._escape(this._doserMessage)}</small></div>` : ""}
         ${pumpCards ? `<div class="dosing-grid">${pumpCards}</div>`
           : `<p class="hint">No food pumps yet — add one in Settings → Automated NPS system. Hand-feeding? The shelf below still tracks every bottle.</p>`}
       </article>`;
@@ -17806,8 +17815,12 @@ const rigSteps = [
     const safe = (fn, fallback) => { try { return fn() ?? fallback; } catch { return fallback; } };
     const cards = group.pages.map(([id, label]) => {
       if (id === "awc") {
-        const text = safe(() => this._awcSummary?.summary?.scheduleText, "");
-        return this._hubCard(id, label, text ? "scheduled" : "manual", text || "drain, fill, log — the tank's turnover", "ok");
+        // The saved schedule decides the word; the summary only adds its
+        // plain-English line once something has fetched it.
+        const awc = this._config?.automaticWaterChange;
+        const scheduled = Boolean(awc?.enabled && awc?.schedule?.enabled);
+        const text = scheduled ? safe(() => this._awcSummary?.summary?.scheduleText, "") : "";
+        return this._hubCard(id, label, scheduled ? "scheduled" : "manual", text || "drain, fill, log — the tank's turnover", "ok");
       }
       if (id === "dosing") {
         const count = safe(() => Object.values(this._doserChannels()).filter((c) => c?.enabled).length, 0);
@@ -18037,6 +18050,17 @@ const rigSteps = [
       : OpenReefPanel.DOSER_BINDING_SUFFIXES;
   }
 
+  // A calibration counts in the unit the pump keeps: ml/s for heads that run
+  // for a time (brushed, smart plug), steps/ml for steppers. The backend's
+  // dosing.calibration_rate is the same rule.
+  _doserFlowCalibrated(channel) {
+    return ["openreef_esphome_brushed", "ha_switch_timed"].includes(channel?.driver?.type);
+  }
+
+  _doserCalibrationRate(channel, calibration = channel?.calibration) {
+    return Number(calibration?.[this._doserFlowCalibrated(channel) ? "mlPerS" : "stepsPerMl"]) || 0;
+  }
+
   _doserChannels() {
     const channels = this._config?.dosing?.channels;
     return channels && typeof channels === "object" ? channels : {};
@@ -18063,6 +18087,11 @@ const rigSteps = [
       this._doserSummaryLoading = false;
       this._render();
     }
+  }
+
+  // Home Assistant refuses a command with a plain {code, message}, not an Error.
+  _doserRefusal(err) {
+    return err?.message || String(err);
   }
 
   async _doserCall(payload, okMessage) {
@@ -18096,7 +18125,7 @@ const rigSteps = [
         this._doserMessage = okMessage || "";
       }
     } catch (err) {
-      this._doserMessage = "Failed: " + (err instanceof Error ? err.message : err);
+      this._doserMessage = "Failed: " + this._doserRefusal(err);
     }
     this._busy = false;
     this._doserSummaryAt = 0;
@@ -18127,7 +18156,7 @@ const rigSteps = [
         this._doserMessage = `${ml} ml dose requested — the firmware's guard chain has the final say.`;
       }
     } catch (err) {
-      this._doserMessage = "Failed: " + (err instanceof Error ? err.message : err);
+      this._doserMessage = "Failed: " + this._doserRefusal(err);
     }
     this._doserLoadSummary?.();
     if (this._activeTab === "nps") this._npsLoadSummary?.(true);
@@ -18137,14 +18166,16 @@ const rigSteps = [
   async _doserCalibrateSave(id) {
     const el = this.shadowRoot.querySelector(`[data-doser-cal="${id}"]`);
     const measured = Number(el && el.value) || 0;
+    const flowCalibrated = this._doserFlowCalibrated(this._doserChannels()[id]);
     if (measured <= 0) {
-      this._doserMessage = "Run the 100-revolution calibration, measure the output, then enter the ml.";
+      this._doserMessage = `Run the ${flowCalibrated ? "30 s burst" : "100-revolution calibration"}, measure the output, then enter the ml.`;
       this._render();
       return;
     }
+    const stored = flowCalibrated ? `${(measured / 30).toFixed(2)} ml/s` : `${(320000 / measured).toFixed(0)} steps/ml`;
     await this._doserCall(
       { type: "openreef/dosing_calibrate", channel_id: id, measured_ml: measured },
-      `Calibration stored (${(320000 / measured).toFixed(0)} steps/ml) — verify with a small dose.`,
+      `Calibration stored (${stored}) — verify with a small dose.`,
     );
   }
 
@@ -18517,8 +18548,8 @@ const rigSteps = [
     // so ready channels don't flash the setup checklist.
     const bound = bindings ? bindings.bound
       : Object.values(channel.driver?.entities || {}).filter(Boolean).length;
-    const calibrated = (entry?.calibration?.stepsPerMl || channel.calibration?.stepsPerMl || 0) > 0
-      || (entry?.calibration?.mlPerS || channel.calibration?.mlPerS || 0) > 0;
+    const calibrated = (this._doserCalibrationRate(channel, entry?.calibration)
+      || this._doserCalibrationRate(channel)) > 0;
     const hasVolume = Number(entry?.plan?.mlPerDay ?? channel.schedule?.mlPerDay) > 0;
 
     if (!bound || !calibrated || !hasVolume) {
@@ -18549,9 +18580,10 @@ const rigSteps = [
     const reservoirText = reservoir.daysUntilEmpty != null
       ? `~${this._format(reservoir.daysUntilEmpty, 1)} days left (${this._format((reservoir.remainingMl || 0) / 1000, 1)} L)`
       : "no container size set";
-    const integrity = entry?.integrity || { status: "ok", reasons: [] };
-    const integrityText = integrity.status === "ok"
-      ? "Calibration and delivery look honest"
+    // The verdict arrives with the summary. Until then there is none to state.
+    const integrity = entry?.integrity;
+    const integrityText = !integrity ? "Checking calibration and delivery…"
+      : integrity.status === "ok" ? "Calibration and delivery look honest"
       : this._escape((integrity.reasons || [])[0] || "Needs attention");
     const tube = entry?.tube || {};
     const cal = entry?.calibration || {};
@@ -18623,7 +18655,7 @@ const rigSteps = [
       : "";
 
     return `
-      <article class="dosing-card ${integrity.status === "ok" ? "" : "warning"}" id="or-doser-card-${this._escape(id)}">
+      <article class="dosing-card ${!integrity || integrity.status === "ok" ? "" : "warning"}" id="or-doser-card-${this._escape(id)}">
         <div class="dosing-card-head">
           <strong>${name} <span class="pill muted">${this._escape(chem)}</span></strong>
           ${pill}
@@ -18658,7 +18690,7 @@ const rigSteps = [
     // Calibration copy is driver-specific: steppers count revolutions; brushed
     // heads and generic HA switches calibrate flow from a timed 30 s burst.
     const driverType = this._doserChannels()[id]?.driver?.type || "";
-    const flowCalibrated = driverType === "openreef_esphome_brushed" || driverType === "ha_switch_timed";
+    const flowCalibrated = this._doserFlowCalibrated(this._doserChannels()[id]);
     const calStep = flowCalibrated
       ? "2. Calibrate — run a 30 s burst, measure the ml"
       : "2. Calibrate — run 100 revolutions, measure";
@@ -18778,8 +18810,8 @@ const rigSteps = [
       : (kalkish && !guards.phEntity
         ? `<small class="awc-hint">Running without a pH failsafe (acknowledged).</small>` : "");
 
-    const brushed = (channel.driver?.type === "openreef_esphome_brushed");
-    const calStatus = brushed
+    const flowCalibrated = this._doserFlowCalibrated(channel);
+    const calStatus = flowCalibrated
       ? ((Number(cal.mlPerS) || 0) > 0
         ? `Calibrated: ${this._format(cal.mlPerS, 2)} ml/s (30 s burst)${cal.calibratedAt ? ` · ${this._escape(this._formatActivityTime(cal.calibratedAt))}` : ""}`
         : "Not calibrated yet — run the 30 s burst into a measuring jug and enter the ml.")
@@ -18789,8 +18821,8 @@ const rigSteps = [
     const history = (cal.history || []).slice(0, 3).map((h) => `
       <div class="manual-history-row">
         <span>${this._escape(h.calibratedAt ? this._formatActivityTime(h.calibratedAt) : "—")}</span>
-        <span>${this._format(h.stepsPerMl || 0, 1)} steps/ml</span>
-        <span>${this._format(h.measuredMl || 0, 1)} ml / 100 rev</span>
+        <span>${flowCalibrated ? `${this._format(h.mlPerS || 0, 2)} ml/s` : `${this._format(h.stepsPerMl || 0, 1)} steps/ml`}</span>
+        <span>${this._format(h.measuredMl || 0, 1)} ml / ${flowCalibrated ? "30 s" : "100 rev"}</span>
       </div>`).join("");
 
     return `
@@ -18922,7 +18954,7 @@ const rigSteps = [
         <div class="awc-section-title"><p class="eyebrow">Calibration</p></div>
         <small>${calStatus}</small>
         <div class="button-row">
-          <button class="secondary" data-action="doser-cal-run" data-id="${eid}">${brushed ? "Run 30 s burst" : "Run 100 revolutions"}</button>
+          <button class="secondary" data-action="doser-cal-run" data-id="${eid}">${flowCalibrated ? "Run 30 s burst" : "Run 100 revolutions"}</button>
           <input type="number" min="1" max="1000" step="0.1" placeholder="Measured (ml)" data-doser-cal="${eid}" class="dose-ml-input">
           <button class="secondary" data-action="doser-cal-save" data-id="${eid}">Save calibration</button>
           ${(Number(cal.stepsPerMl) || 0) > 0 ? `<button class="secondary" data-action="doser-verify-dose" data-id="${eid}">Verify with ${this._doserVerifyDoseMl(channel)} ml dose</button>` : ""}
@@ -27930,7 +27962,6 @@ const rigSteps = [
     const mappedSensors = sensors.filter(([, sensor]) => sensor.entity_id).length;
     const armedEquipment = equipment.filter(([, item]) => item.armed).length;
     const mappedEnergy = this._energyTotalMappings().filter(([, energyKey]) => this._config.energy[energyKey]).length;
-    const noEnabledSensors = !sensors.length;
     const health = this._reefHealthScore(sensors, equipment, sensorAlerts, interlocks);
     // The headline, the counter and the list are ONE answer, so they are derived from
     // the list itself. They used to be computed in parallel from the raw inputs, and
@@ -27946,6 +27977,12 @@ const rigSteps = [
     const attentionCount = issueRows.filter((row) => row.severity === "critical" || row.severity === "warning").length;
     const attentionStatus = issueCritical ? "critical" : "warning";
     const status = issueCritical ? "Action needed" : attentionCount ? "Watch closely" : "All systems nominal";
+    // The sentence under the headline names six counts. Rows of any other kind
+    // (a job due, a bottle low, a stopped display wavemaker, an unmapped sensor)
+    // turn the headline too, so they are counted beside them: each sensor alert
+    // and interlock is one row, missing mappings share one, armed devices share one.
+    const namedRows = sensorAlerts.length + interlocks.length + (missing.length ? 1 : 0) + (armedUnavailable.length ? 1 : 0);
+    const otherRows = Math.max(0, attentionCount - namedRows);
     const cards = this._missionCards();
     const trust = this._trustCheckData();
     const dosing = this._dosingEnabled() ? this._dosingMissionState() : null;
@@ -27988,11 +28025,11 @@ const rigSteps = [
 
     return `
       <section class="stack">
-        <div class="hero ${sensorSummary.criticalCount || armedUnavailable.length ? "danger-border" : sensorSummary.warningCount || sensorSummary.contextCount || missing.length || noEnabledSensors || interlocks.length ? "warning-border" : "ok-border"}">
+        <div class="hero ${issueCritical ? "danger-border" : attentionCount ? "warning-border" : "ok-border"}">
           <div>
             <p class="eyebrow">Mission Control</p>
             <h2>${status}</h2>
-            <p>${sensorSummary.criticalCount} critical alert(s), ${sensorSummary.warningCount} warning(s), ${sensorSummary.contextCount} context warning(s), ${interlocks.length} interlock warning(s), ${missing.length} missing mapping(s), ${armedUnavailable.length} armed device issue(s).</p>
+            <p>${sensorSummary.criticalCount} critical alert(s), ${sensorSummary.warningCount} warning(s), ${sensorSummary.contextCount} context warning(s), ${interlocks.length} interlock warning(s), ${missing.length} missing mapping(s), ${armedUnavailable.length} armed device issue(s)${otherRows ? `, ${otherRows} more to check below` : ""}.</p>
           </div>
           <div class="actions">
             ${this._pulseEnabled() ? `<button class="secondary" data-action="open-pulse" title="Full-screen presentation mode">✨ Present</button>` : ""}
@@ -28460,10 +28497,13 @@ const rigSteps = [
     }
     const states = st?.summary?.shelf?.products || {};
     const products = this._config?.consumables?.products || {};
+    // The hatchery's and the rack's own entries are not saved products: the
+    // summary carries their names.
+    const live = st?.summary?.shelf?.live || {};
     const rows = [];
     Object.entries(states).forEach(([pid, s]) => {
       if (!s || typeof s !== "object") return;
-      const name = products[pid]?.name || pid;
+      const name = products[pid]?.name || live[pid]?.name || pid;
       if (s.empty) rows.push(["critical", `${name} is empty`, "Refill or replace the bottle before its next dose.", "nps"]);
       else if (s.expiry?.status === "expired") rows.push(["critical", `${name} has expired`, "Past its opened shelf life — replace it before the next dose.", "nps"]);
       else if (s.low) rows.push(["warning", `${name} running low`, `${s.percent != null ? `${Math.round(s.percent)}% left` : "Nearly out"}${s.daysUntilEmpty != null ? ` · ≈${s.daysUntilEmpty} days at the current rate` : ""} — time to reorder.`, "nps"]);
@@ -34800,6 +34840,18 @@ const rigSteps = [
     return `<div class="notice info-notice feed-overview-head maint-notice" role="status"><span>${this._escape(notice.text)}</span><div class="button-row">${notice.undo ? `<button class="secondary compact-button" data-action="take-back-completion" data-entry="${this._escape(notice.undo)}">Undo</button>` : ""}<button class="secondary compact-button" data-action="maintenance-notice-dismiss">Dismiss</button></div></div>`;
   }
 
+  // These taps save themselves. Draw the page again once the save has landed,
+  // or it goes on saying "Unsaved changes" until something else redraws it.
+  async _persistAndRedraw() {
+    await this._persistConfigSilently();
+    if (this.shadowRoot && this._isEditingFormControl()) {
+      // A redraw would blur the field being typed in. Take the bar away in place.
+      this.shadowRoot.querySelector(".dirty-bar")?.remove();
+      return;
+    }
+    this._render();
+  }
+
   // Skip this occurrence: log a (non-counting) skip entry + snooze past the next
   // occurrence, so it stops nagging this cycle without resetting the cadence.
   async _skipTask(id) {
@@ -34824,7 +34876,7 @@ const rigSteps = [
     this._setDirty(true);
     this._recordActivity(`Maintenance skipped: ${task.label}`, "warning");
     this._render();
-    await this._persistConfigSilently();
+    await this._persistAndRedraw();
   }
 
   async _snoozeTask(id, days) {
@@ -34835,7 +34887,7 @@ const rigSteps = [
     this._setDirty(true);
     this._recordActivity(`Maintenance snoozed ${span}d: ${task.label}`);
     this._render();
-    await this._persistConfigSilently();
+    await this._persistAndRedraw();
   }
 
   async _resumeTask(id) {
@@ -34845,7 +34897,7 @@ const rigSteps = [
     this._setDirty(true);
     this._recordActivity(`Maintenance resumed: ${task.label}`);
     this._render();
-    await this._persistConfigSilently();
+    await this._persistAndRedraw();
   }
 
   // Delete and Undo. The integration takes the job out and returns its litres;
@@ -34882,7 +34934,7 @@ const rigSteps = [
     this._setDirty(true);
     this._recordActivity(`Added maintenance task: ${label || "Task"}`);
     this._render();
-    await this._persistConfigSilently();
+    await this._persistAndRedraw();
   }
 
   async _removeMaintenanceTask(id) {
@@ -34895,7 +34947,7 @@ const rigSteps = [
     this._setDirty(true);
     this._recordActivity(`Removed maintenance task: ${label}`, "warning");
     this._render();
-    await this._persistConfigSilently();
+    await this._persistAndRedraw();
   }
 
   async _loadSuggestedTasks() {
@@ -34919,7 +34971,7 @@ const rigSteps = [
     this._setDirty(true);
     this._recordActivity(added ? `Loaded ${added} suggested maintenance task(s)` : "Suggested maintenance tasks already present");
     this._render();
-    await this._persistConfigSilently();
+    await this._persistAndRedraw();
   }
 
   _pulseSettings(forceOpen = false) {
@@ -37455,7 +37507,7 @@ ${parts.buttons}
         .manual-entry-panel { border-color: var(--openreef-accent-border); background: linear-gradient(180deg, var(--openreef-accent-soft), rgba(18, 31, 47, .96)); }
         .manual-entry-grid { display: grid; grid-template-columns: minmax(150px, .8fr) minmax(130px, .5fr) minmax(110px, .45fr) minmax(180px, .8fr) minmax(140px, .6fr) minmax(220px, 1fr) auto; gap: 12px; align-items: end; }
         .manual-session-grid { display: grid; grid-template-columns: minmax(180px, .45fr) minmax(260px, 1fr); gap: 12px; align-items: end; }
-        .manual-batch-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 10px; }
+        .manual-batch-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: 10px; }
         .manual-batch-row { border: 1px solid #24364a; border-radius: 8px; background: rgba(11, 23, 36, .72); padding: 10px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(92px, .45fr) minmax(116px, .55fr); gap: 10px; align-items: center; }
         .manual-batch-row.has-unit { grid-template-columns: minmax(0, 1fr) minmax(160px, .7fr) minmax(116px, .45fr); }
         .manual-batch-row.tracked { border-color: var(--openreef-accent-border); background: var(--openreef-accent-soft); }
@@ -37948,7 +38000,8 @@ ${parts.buttons}
         .stat-button { position: relative; width: 100%; text-align: left; }
         .stat-button:hover, .stat-button:focus-visible { border-color: var(--openreef-accent); box-shadow: 0 0 0 1px var(--openreef-accent-border); outline: none; }
         .trend-hint { position: absolute; top: 14px; right: 14px; border: 1px solid #294055; border-radius: 999px; padding: 4px 9px; color: #a7f3d0; background: #0b2b24; font-size: 12px; font-weight: 800; }
-        .energy-total-card { align-content: start; }
+        .energy-total-card { align-content: start; grid-template-columns: minmax(0, 1fr); }
+        .energy-total-card > small { overflow-wrap: anywhere; }
         .device-energy-card { display: grid; gap: 14px; }
         .energy-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
         .energy-metrics div { border: 1px solid #24364a; border-radius: 8px; background: rgba(11, 23, 36, .72); padding: 12px; display: grid; gap: 5px; }
@@ -38622,7 +38675,7 @@ ${parts.buttons}
         .range-picker { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
         .controller-picker { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); margin-top: 6px; }
         .compact-center { min-height: 220px; }
-        .chart-wrap { display: grid; gap: 8px; border: 1px solid #24364a; border-radius: 8px; padding: 14px; background: #0b1724; }
+        .chart-wrap { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; border: 1px solid #24364a; border-radius: 8px; padding: 14px; background: #0b1724; }
         .trend-chart { display: block; width: 100%; height: 240px; overflow: hidden; }
         .trend-chart line { stroke: #24364a; stroke-width: 1; }
         .trend-chart polygon { fill: var(--openreef-accent-soft); }

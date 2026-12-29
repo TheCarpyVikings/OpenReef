@@ -41,7 +41,7 @@ TARGET_INTERVAL_MIN = 10          # preferred cadence when the volume allows it
 CAL_STEPS_PER_100REV = 320000.0   # 200 steps x 16 microsteps x 100 revolutions
 RECAL_NAG_DAYS = 60               # matches the AWC recalibration nag
 MISSED_TOLERANCE_PCT = 10.0
-CAL_DRIFT_WARN_PCT = 10.0         # successive stepsPerMl values differing beyond this
+CAL_DRIFT_WARN_PCT = 10.0         # successive calibrations differing beyond this
 AUTO_DAILY_CAP_MULT = 1.25        # maxDailyMl 0 = auto ⇒ mlPerDay x this
 NIGHT_PERCENT_MAX = 90.0          # keep a residual day rate so the day interval stays finite
 # The phyto drip (docs/phyto-drip-brainstorm.md): a food channel held at a
@@ -355,11 +355,7 @@ def guard_reasons(
         block("disabled", "Channel is disabled.")
     if live.get("enabledSwitch") is False:
         block("firmware_disabled", "The doser's enable switch is off.")
-    # Flow-calibrated drivers (brushed heads, ha_switch_timed) store mlPerS, not
-    # steps — judging them on stepsPerMl left them permanently "not calibrated".
-    cal = _cfg(channel, "calibration")
-    flow_calibrated = is_brushed(channel) or is_ha_timed(channel)
-    if (_f(cal.get("mlPerS")) if flow_calibrated else _f(cal.get("stepsPerMl"))) <= 0:
+    if calibration_rate(channel)[1] <= 0:
         block("not_calibrated", "Not calibrated yet — scheduled dosing is blocked until calibration is stored.")
     if live.get("deviceOnline") is False:
         block("device_offline", "Doser entities are unavailable — device appears offline.")
@@ -921,6 +917,15 @@ def is_ha_timed(channel: dict[str, Any]) -> bool:
     return str(driver.get("type") or "") == "ha_switch_timed"
 
 
+def calibration_rate(channel: dict[str, Any]) -> tuple[str, float]:
+    """The unit a channel's calibration is stored in, and its value: ml per
+    second for heads that run for a time (brushed, ha_switch_timed), steps per
+    ml for steppers. Every "is it calibrated?" question reads this, so a figure
+    left in the other unit by a change of driver never counts."""
+    unit = "mlPerS" if is_brushed(channel) or is_ha_timed(channel) else "stepsPerMl"
+    return unit, _f(_cfg(channel, "calibration").get(unit))
+
+
 def calibration_from_measured(
     measured_ml: float, steps_per_100rev: float = CAL_STEPS_PER_100REV
 ) -> dict[str, float] | None:
@@ -957,8 +962,8 @@ def integrity(channel: dict[str, Any], now: datetime, recal_days: int = RECAL_NA
     nags; it never gates dosing by itself."""
     reasons: list[str] = []
     cal = _cfg(channel, "calibration")
-    steps_per_ml = _f(cal.get("stepsPerMl"))
-    if steps_per_ml <= 0:
+    unit, rate = calibration_rate(channel)
+    if rate <= 0:
         return {"status": "untrusted", "reasons": ["Not calibrated."]}
 
     age = _age_days(cal.get("calibratedAt"), now)
@@ -966,8 +971,8 @@ def integrity(channel: dict[str, Any], now: datetime, recal_days: int = RECAL_NA
         reasons.append(f"Calibration is {age:.0f} days old — recalibrate.")
     history = cal.get("history") if isinstance(cal.get("history"), list) else []
     if len(history) >= 2:
-        last = _f((history[0] or {}).get("stepsPerMl"))
-        prev = _f((history[1] or {}).get("stepsPerMl"))
+        last = _f((history[0] or {}).get(unit))
+        prev = _f((history[1] or {}).get(unit))
         if last > 0 and prev > 0 and abs(last - prev) / prev * 100.0 > CAL_DRIFT_WARN_PCT:
             reasons.append("Successive calibrations differ by more than 10% — check the tube and rollers.")
     res = reservoir_state(_cfg(channel, "reservoir"), 0.0, now)
@@ -1150,6 +1155,7 @@ def summary(
             "tube": tube_state(_cfg(channel, "wear"), now),
             "calibration": {
                 "stepsPerMl": _f(cal.get("stepsPerMl")),
+                "mlPerS": _f(cal.get("mlPerS")),
                 "mlPerRev": round(_f(cal.get("measuredMl")) / 100.0, 4) if _f(cal.get("measuredMl")) > 0 else None,
                 "calibratedAt": cal.get("calibratedAt") or "",
                 "ageDays": _age_days(cal.get("calibratedAt"), now),

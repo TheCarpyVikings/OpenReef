@@ -5299,6 +5299,18 @@ def test_the_home_presets_say_they_are_hand_kept():
     assert nps.live_library("brine")["particleUmMin"] == 400 and nps.live_library("brine")["particleUmMax"] == 500
 
 
+def test_a_cone_feeding_the_tank_is_a_source_that_never_reads_expired():
+    """A producing cone has no shelf clock. Read as "expired" it was a critical
+    row on the Attention list for a culture with nothing wrong."""
+    cone = nps.live_cone_product("c1", "Cone A", {"due": False, "hoursUntil": 9}, 300, "", [])
+    state = nps.consumable_state(cone, NOW)
+    assert state["expiry"]["status"] == "fresh", state["expiry"]
+    assert state["expiry"]["hoursLeft"] is None and state["empty"] is False and state["low"] is False
+    # A bottle whose clock is unknown is still treated as gone.
+    unknown = nps.live_brine_product("bottle", 100, 100, "", {"status": "unknown"}, [])
+    assert nps.consumable_state(unknown, NOW)["expiry"]["status"] == "expired"
+
+
 if __name__ == "__main__":
     failures = 0
     for name, fn in sorted(globals().items()):

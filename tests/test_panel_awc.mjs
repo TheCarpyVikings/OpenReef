@@ -785,4 +785,46 @@ test("test_settings_demand_the_flood_acknowledgement_and_honour_it", async () =>
   }
 });
 
+// --- The Water page's Water Change card --------------------------------------
+// The card reads the saved schedule, which is in hand the moment the page opens.
+// The summary only adds the plain-English line once it has been fetched.
+
+function waterChangeCard(html) {
+  const card = html.split("<button").find((part) => part.includes('data-id="awc"'));
+  assert(card, "the Water page lost its Water Change card");
+  return card;
+}
+
+test("test_water_page_says_scheduled_before_water_change_was_ever_opened", async () => {
+  const panel = await makePanel({ automaticWaterChange: { enabled: true, schedule: { enabled: true } } });
+  panel._awcSummaryLoading = true;
+  panel._awcSummary = null;
+  const card = waterChangeCard(panel._hubTab("water"));
+  assert(card.includes("<strong>scheduled</strong>"), card);
+});
+
+test("test_water_page_says_manual_when_the_schedule_is_off_even_with_the_summary_loaded", async () => {
+  const panel = await makePanel({ automaticWaterChange: { enabled: true, schedule: { enabled: false } } });
+  panel._awcSummaryLoading = true;
+  panel._awcSummary = { summary: { scheduleText: "Schedule off — manual changes only" } };
+  const card = waterChangeCard(panel._hubTab("water"));
+  assert(card.includes("<strong>manual</strong>"), card);
+  assert(!card.includes("scheduled"), card);
+});
+
+test("test_water_page_says_manual_when_water_change_is_switched_off", async () => {
+  const panel = await makePanel({ automaticWaterChange: { enabled: false, schedule: { enabled: true } } });
+  panel._awcSummaryLoading = true;
+  panel._awcSummary = null;
+  assert(waterChangeCard(panel._hubTab("water")).includes("<strong>manual</strong>"));
+});
+
+test("test_water_page_adds_the_schedule_in_words_once_it_is_known", async () => {
+  const panel = await makePanel({ automaticWaterChange: { enabled: true, schedule: { enabled: true } } });
+  panel._awcSummaryLoading = true;
+  panel._awcSummary = { summary: { scheduleText: "2 L every day at 02:00, drain then fill" } };
+  const card = waterChangeCard(panel._hubTab("water"));
+  assert(card.includes("<strong>scheduled</strong>") && card.includes("2 L every day at 02:00"), card);
+});
+
 await runTests();

@@ -2240,6 +2240,109 @@ def test_light_state_the_readout_the_short_day_nudge_the_lamp_off_watch_and_the_
     assert "Air is never switched" in fb["aerationNote"]
 
 
+def _lamp_jar(on_at="06:00", **state):
+    return {"species": "nanno", "light": {"mode": "lamp", "switchEntity": "switch.lamp", "onAt": on_at},
+            "state": state, "history": []}
+
+
+def _light_row(at, lamp_h, daylight_h=None):
+    """The daily row the tick writes at the day's roll, one minute before midnight."""
+    return {"event": "light", "at": at.isoformat(), "lampH": lamp_h, "daylightH": daylight_h,
+            "lightH": round(lamp_h + (daylight_h or 0.0), 1)}
+
+
+def test_light_state_after_midnight_judges_yesterdays_window_on_yesterdays_light():
+    # 06:00 to 22:00 ran in full yesterday. Just after midnight today's count is
+    # 0 and yesterday's window is still the last one over: not a lost day.
+    cad = cultures.cadence_for("nanno", {})
+    just_after = _local(0, 5, day=22)
+    before_roll = _lamp_jar(lightDay="2026-09-21", lightMinutesToday=960)
+    ok = cultures.light_state(before_roll, cad, just_after, None, "off")
+    assert ok["status"] == "ok" and "lost a day" not in ok["line"], ok["line"]
+    after_roll = _lamp_jar(lightDay="2026-09-22", lightMinutesToday=0)
+    after_roll["history"] = [_light_row(_local(23, 59, day=21), 16.0)]
+    ok = cultures.light_state(after_roll, cad, just_after, None, "off")
+    assert ok["status"] == "ok" and "lost a day" not in ok["line"], ok["line"]
+    assert ok["deliveredH"] == 0.0, "the card's own count is still today's"
+
+
+def test_light_state_after_midnight_still_reports_a_day_that_was_lost():
+    # The lamp was dead all of yesterday: the warning does not go quiet at midnight.
+    cad = cultures.cadence_for("nanno", {})
+    just_after = _local(0, 5, day=22)
+    dead = _lamp_jar(lightDay="2026-09-22", lightMinutesToday=0)
+    dead["history"] = [_light_row(_local(23, 59, day=21), 0.0)]
+    lost = cultures.light_state(dead, cad, just_after, None, "off")
+    assert lost["status"] == "act", lost
+    assert lost["line"].endswith("0 h of light yesterday — the culture lost a day of light; expect the split to slip"), lost["line"]
+    not_rolled = _lamp_jar(lightDay="2026-09-21", lightMinutesToday=30)
+    lost = cultures.light_state(not_rolled, cad, just_after, None, "off")
+    assert lost["status"] == "act" and "0.5 h of light yesterday" in lost["line"], lost["line"]
+    assert " — the culture lost a day of light" in lost["line"], "the risk line reads the words after the dash"
+
+
+def test_light_state_a_window_across_midnight_counts_both_sides():
+    # 10:00 to 02:00, every night. Yesterday's count holds the 2 h that ended the
+    # window before (00:00 to 02:00) and the 14 h that began this one.
+    cad = cultures.cadence_for("nanno", {})
+    at = _local(2, 30, day=22)
+    jar = _lamp_jar(on_at="10:00", lightDay="2026-09-22", lightMinutesToday=120)
+    jar["history"] = [_light_row(_local(23, 59, day=21), 16.0)]
+    ok = cultures.light_state(jar, cad, at, None, "off")
+    assert ok["status"] == "ok" and "lost a day" not in ok["line"], ok["line"]
+    # The lamp died at 15:00 yesterday: 5 h of this window, none after midnight.
+    jar = _lamp_jar(on_at="10:00", lightDay="2026-09-22", lightMinutesToday=0)
+    jar["history"] = [_light_row(_local(23, 59, day=21), 7.0)]
+    lost = cultures.light_state(jar, cad, at, None, "off")
+    assert lost["status"] == "act" and "5 h of light in its last window" in lost["line"], lost["line"]
+
+
+def test_light_state_a_night_window_that_never_lit_is_not_hidden_by_the_night_before():
+    # 20:00 to 12:00. Last night the lamp never came on. Yesterday's count still
+    # holds the 12 h that ended the window before: they are not this window's.
+    cad = cultures.cadence_for("nanno", {})
+    at = _local(12, 30, day=22)
+    jar = _lamp_jar(on_at="20:00", lightDay="2026-09-22", lightMinutesToday=0)
+    jar["history"] = [_light_row(_local(23, 59, day=21), 12.0)]
+    lost = cultures.light_state(jar, cad, at, None, "off")
+    assert lost["status"] == "act", lost["line"]
+    assert "0 h of light in its last window — the culture lost a day of light" in lost["line"], lost["line"]
+    # It ran 2 h and died at 22:00.
+    jar["history"] = [_light_row(_local(23, 59, day=21), 14.0)]
+    lost = cultures.light_state(jar, cad, at, None, "off")
+    assert lost["status"] == "act" and "2 h of light in its last window" in lost["line"], lost["line"]
+    # A full night: 4 h before midnight, 12 h after.
+    full = _lamp_jar(on_at="20:00", lightDay="2026-09-22", lightMinutesToday=720)
+    full["history"] = [_light_row(_local(23, 59, day=21), 16.0)]
+    ok = cultures.light_state(full, cad, at, None, "off")
+    assert ok["status"] == "ok" and "lost a day" not in ok["line"], ok["line"]
+    # The night before was the dead one and last night was whole: no warning.
+    full["history"] = [_light_row(_local(23, 59, day=21), 4.0)]
+    ok = cultures.light_state(full, cad, at, None, "off")
+    assert ok["status"] == "ok" and "lost a day" not in ok["line"], ok["line"]
+
+
+def test_light_state_with_no_record_of_yesterday_says_nothing():
+    # A vessel started after midnight has no yesterday to judge.
+    cad = cultures.cadence_for("nanno", {})
+    fresh = cultures.light_state(_lamp_jar(), cad, _local(0, 5, day=22), None, "off")
+    assert fresh["status"] == "ok" and "lost a day" not in fresh["line"], fresh["line"]
+
+
+def test_light_state_sun_and_lamp_after_midnight_counts_yesterdays_lamp():
+    # Winter: 7.9 h of sun, and the lamp ran 8.1 h from sunset to midnight.
+    cad = cultures.cadence_for("nanno", {})
+    light = {"mode": "sun+lamp", "switchEntity": "switch.lamp", "onAt": "07:00", "latestOff": "00:00"}
+    at = datetime(2026, 12, 22, 0, 5, tzinfo=timezone.utc)
+    jar = {"species": "nanno", "light": light, "state": {"lightDay": "2026-12-22", "lightMinutesToday": 0},
+           "history": [_light_row(datetime(2026, 12, 21, 23, 59, tzinfo=timezone.utc), 8.1, 7.9)]}
+    ok = cultures.light_state(jar, cad, at, _sun(at, sunrise_h=8.0, sunset_h=15.9), "off")
+    assert ok["status"] == "ok" and "lost a day" not in ok["line"], ok["line"]
+    jar["history"] = [_light_row(datetime(2026, 12, 21, 23, 59, tzinfo=timezone.utc), 0.0, 7.9)]
+    lost = cultures.light_state(jar, cad, at, _sun(at, sunrise_h=8.0, sunset_h=15.9), "off")
+    assert lost["status"] == "act" and "7.9 h of light yesterday" in lost["line"], lost["line"]
+
+
 def test_backup_refresh_clock_and_the_calendar_never_asks_b_for_a_split():
     b = _phyto_jar(started_ago_days=33, now=NOW, backupOf="c1", lastTint="green", workingL=1.0)
     b["volumeL"] = 1.0

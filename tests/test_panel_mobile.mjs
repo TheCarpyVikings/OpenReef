@@ -231,4 +231,42 @@ test("Show all / Hide all reach every section that rendered, not just the stored
     "an id with no stored default must still be reachable by Show all");
 });
 
+// --- a 360 px phone --------------------------------------------------------
+
+/** A base rule's declarations: the first match outside every @media block. */
+function baseRule(css, selector) {
+  let base = css;
+  for (const block of mediaBlocks(css)) base = base.replace(block.body, "");
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\>]/g, "\\$&");
+  const hit = new RegExp(`(?:^|[};\\s])${escaped}\\s*\\{([^}]*)\\}`).exec(base);
+  return hit ? hit[1] : null;
+}
+
+test("the test-entry grid never asks for more width than the phone has", async () => {
+  const rule = baseRule(await sheet(), ".manual-batch-grid");
+  assert(rule, "no .manual-batch-grid rule");
+  const floor = /minmax\(\s*([^,]+(?:\([^)]*\))?)\s*,\s*1fr\s*\)/.exec(rule);
+  assert(floor, "the grid's column floor was not found");
+  // A bare 320px floor is wider than the card on a 360 px phone and pushes the page sideways.
+  assert(/^min\(\s*320px\s*,\s*100%\s*\)$/.test(floor[1].trim()),
+    `the column floor must give way to a narrow card, got ${floor[1]}`);
+});
+
+test("a chart cannot make its frame wider than the dialog", async () => {
+  const rule = baseRule(await sheet(), ".chart-wrap");
+  assert(rule, "no .chart-wrap rule");
+  assert(/grid-template-columns:\s*minmax\(0,\s*1fr\)/.test(rule),
+    "an auto column grows to the chart's own width and runs it off the card");
+});
+
+test("a long entity id stays inside the energy total card", async () => {
+  const css = await sheet();
+  const card = baseRule(css, ".energy-total-card");
+  assert(card && /grid-template-columns:\s*minmax\(0,\s*1fr\)/.test(card),
+    "the card's column must not grow to an unbreakable entity id");
+  const note = baseRule(css, ".energy-total-card > small");
+  assert(note && /overflow-wrap:\s*anywhere/.test(note),
+    "the cost-source line must wrap an id that has no spaces");
+});
+
 await runTests();
