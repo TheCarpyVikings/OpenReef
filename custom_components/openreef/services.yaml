@@ -28,19 +28,19 @@ record_manual_reading:
           mode: box
     date:
       name: Date
-      description: Optional ISO date. Defaults to today.
+      description: Optional day it was tested, such as 2026-06-01. Defaults to today.
       required: false
       selector:
         text:
     timestamp:
       name: Timestamp
-      description: Optional ISO timestamp. Defaults to now.
+      description: Optional exact time, such as 2026-06-01 19:30, in Home Assistant's time zone. Used before the date. Defaults to now.
       required: false
       selector:
         text:
     unit:
       name: Unit
-      description: Optional reading unit.
+      description: Optional. OpenReef's own unit for that test, or SG for salinity. Any other unit is refused.
       required: false
       selector:
         text:

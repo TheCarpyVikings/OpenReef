@@ -10,6 +10,7 @@ through HA's actual auth middleware and view wrapper with synthetic accounts.
 from __future__ import annotations
 
 from datetime import timedelta
+import functools
 from pathlib import Path
 import sys
 import tempfile
@@ -23,6 +24,7 @@ from homeassistant.components.http.auth import async_setup_auth, async_sign_path
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import Unauthorized, UnknownUser
 from homeassistant.helpers.http import KEY_HASS, request_handler_factory
+import voluptuous as vol
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "custom_components"))
 import openreef as integration
@@ -165,6 +167,20 @@ class SecurityChecks(unittest.IsolatedAsyncioTestCase):
                     blocking=True, context=Context(user_id=user))
             self.assertEqual(body.await_count, 2)
             self.assertIs(body.await_args.args[0], self.hass)
+
+    async def test_a_test_result_with_every_field_filled_in_gets_through(self):
+        data = {"parameter": "nitrate", "value": 5, "unit": "ppm", "source": "Test kit",
+                "notes": "synthetic", "date": "2026-06-01", "timestamp": "2026-06-01T19:30:00Z"}
+        body = AsyncMock()
+        with patch.object(integration, "_handle_record_manual_reading", body):
+            await integration.async_setup(self.hass, {})
+        call = functools.partial(self.hass.services.async_call, integration.DOMAIN,
+                                 integration.SERVICE_RECORD_MANUAL_READING, blocking=True)
+        await call(data)
+        self.assertEqual(body.await_args.args[1].data, data)
+        with self.assertRaises(vol.Invalid):
+            await call({**data, "kit": "not a field"})
+        self.assertEqual(body.await_count, 1)
 
     async def test_diagnostics_redacts_nested_beta_tokens_without_losing_settings(self):
         entry = SimpleNamespace(data={}, options={
