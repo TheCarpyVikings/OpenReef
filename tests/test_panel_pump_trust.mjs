@@ -117,4 +117,35 @@ test("saving a stepper calibration still reports steps per ml", async () => {
   assert(refused === "Run the 100-revolution calibration, measure the output, then enter the ml.", refused);
 });
 
+// The verdict comes with the pump summary. Until it has arrived the card has
+// nothing to base "honest" on, and must not say it.
+test("the pump card gives no verdict before the summary has arrived", async () => {
+  const panel = await makePanel({ dosing: { enabled: true, channels: { pump: channel("ha_switch_timed", FLOW_CAL) } } });
+  const waiting = panel._doserChannelCard("pump", null, { bound: 1 });
+  assert(!waiting.includes("look honest"), "it called the pump honest with no verdict");
+  assert(waiting.includes("Checking calibration and delivery"), waiting);
+  const trusted = panel._doserChannelCard("pump", { integrity: { status: "ok", reasons: [] }, calibration: FLOW_CAL }, { bound: 1 });
+  assert(trusted.includes("Calibration and delivery look honest"), "a pump with a clean verdict still says so");
+  const old = panel._doserChannelCard("pump", { integrity: { status: "attention", reasons: ["Calibration is 90 days old — recalibrate."] }, calibration: FLOW_CAL }, { bound: 1 });
+  assert(old.includes("Calibration is 90 days old") && !old.includes("look honest"), "and a warning still shows");
+});
+
+// Home Assistant refuses a command with a plain {code, message} object, not an
+// Error. The pump's notice has to carry the reason either way.
+for (const [shape, refusal] of [
+  ["home_assistants_plain_object", { code: "busy", message: "The pump is already running" }],
+  ["an_error", new Error("The pump is already running")],
+]) {
+  test(`a refused pump press says why when it is refused with ${shape}`, async () => {
+    const panel = await makePanel({ dosing: { enabled: true, channels: { pump: channel("ha_switch_timed", {}) } } });
+    panel._hass = {};
+    panel._configDirty = false;
+    panel._render = () => {};
+    panel._doserLoadSummary = async () => {};
+    panel._callWS = async () => { throw refusal; };
+    await panel._doserCall({ type: "openreef/dosing_prime", channel_id: "pump", seconds: 5 }, "One bounded prime requested.");
+    assert(panel._doserMessage === "Failed: The pump is already running", panel._doserMessage);
+  });
+}
+
 await runTests();

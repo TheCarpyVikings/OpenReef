@@ -18087,6 +18087,11 @@ const rigSteps = [
     }
   }
 
+  // Home Assistant refuses a command with a plain {code, message}, not an Error.
+  _doserRefusal(err) {
+    return err?.message || String(err);
+  }
+
   async _doserCall(payload, okMessage) {
     if (this._nps?.demo) {
       // Demo channels don't exist backend-side, and the response would replace
@@ -18118,7 +18123,7 @@ const rigSteps = [
         this._doserMessage = okMessage || "";
       }
     } catch (err) {
-      this._doserMessage = "Failed: " + (err instanceof Error ? err.message : err);
+      this._doserMessage = "Failed: " + this._doserRefusal(err);
     }
     this._busy = false;
     this._doserSummaryAt = 0;
@@ -18149,7 +18154,7 @@ const rigSteps = [
         this._doserMessage = `${ml} ml dose requested — the firmware's guard chain has the final say.`;
       }
     } catch (err) {
-      this._doserMessage = "Failed: " + (err instanceof Error ? err.message : err);
+      this._doserMessage = "Failed: " + this._doserRefusal(err);
     }
     this._doserLoadSummary?.();
     if (this._activeTab === "nps") this._npsLoadSummary?.(true);
@@ -18573,9 +18578,10 @@ const rigSteps = [
     const reservoirText = reservoir.daysUntilEmpty != null
       ? `~${this._format(reservoir.daysUntilEmpty, 1)} days left (${this._format((reservoir.remainingMl || 0) / 1000, 1)} L)`
       : "no container size set";
-    const integrity = entry?.integrity || { status: "ok", reasons: [] };
-    const integrityText = integrity.status === "ok"
-      ? "Calibration and delivery look honest"
+    // The verdict arrives with the summary. Until then there is none to state.
+    const integrity = entry?.integrity;
+    const integrityText = !integrity ? "Checking calibration and delivery…"
+      : integrity.status === "ok" ? "Calibration and delivery look honest"
       : this._escape((integrity.reasons || [])[0] || "Needs attention");
     const tube = entry?.tube || {};
     const cal = entry?.calibration || {};
@@ -18647,7 +18653,7 @@ const rigSteps = [
       : "";
 
     return `
-      <article class="dosing-card ${integrity.status === "ok" ? "" : "warning"}" id="or-doser-card-${this._escape(id)}">
+      <article class="dosing-card ${!integrity || integrity.status === "ok" ? "" : "warning"}" id="or-doser-card-${this._escape(id)}">
         <div class="dosing-card-head">
           <strong>${name} <span class="pill muted">${this._escape(chem)}</span></strong>
           ${pill}
@@ -37494,7 +37500,7 @@ ${parts.buttons}
         .manual-entry-panel { border-color: var(--openreef-accent-border); background: linear-gradient(180deg, var(--openreef-accent-soft), rgba(18, 31, 47, .96)); }
         .manual-entry-grid { display: grid; grid-template-columns: minmax(150px, .8fr) minmax(130px, .5fr) minmax(110px, .45fr) minmax(180px, .8fr) minmax(140px, .6fr) minmax(220px, 1fr) auto; gap: 12px; align-items: end; }
         .manual-session-grid { display: grid; grid-template-columns: minmax(180px, .45fr) minmax(260px, 1fr); gap: 12px; align-items: end; }
-        .manual-batch-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 10px; }
+        .manual-batch-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: 10px; }
         .manual-batch-row { border: 1px solid #24364a; border-radius: 8px; background: rgba(11, 23, 36, .72); padding: 10px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(92px, .45fr) minmax(116px, .55fr); gap: 10px; align-items: center; }
         .manual-batch-row.has-unit { grid-template-columns: minmax(0, 1fr) minmax(160px, .7fr) minmax(116px, .45fr); }
         .manual-batch-row.tracked { border-color: var(--openreef-accent-border); background: var(--openreef-accent-soft); }
@@ -37987,7 +37993,8 @@ ${parts.buttons}
         .stat-button { position: relative; width: 100%; text-align: left; }
         .stat-button:hover, .stat-button:focus-visible { border-color: var(--openreef-accent); box-shadow: 0 0 0 1px var(--openreef-accent-border); outline: none; }
         .trend-hint { position: absolute; top: 14px; right: 14px; border: 1px solid #294055; border-radius: 999px; padding: 4px 9px; color: #a7f3d0; background: #0b2b24; font-size: 12px; font-weight: 800; }
-        .energy-total-card { align-content: start; }
+        .energy-total-card { align-content: start; grid-template-columns: minmax(0, 1fr); }
+        .energy-total-card > small { overflow-wrap: anywhere; }
         .device-energy-card { display: grid; gap: 14px; }
         .energy-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
         .energy-metrics div { border: 1px solid #24364a; border-radius: 8px; background: rgba(11, 23, 36, .72); padding: 12px; display: grid; gap: 5px; }
@@ -38661,7 +38668,7 @@ ${parts.buttons}
         .range-picker { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
         .controller-picker { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); margin-top: 6px; }
         .compact-center { min-height: 220px; }
-        .chart-wrap { display: grid; gap: 8px; border: 1px solid #24364a; border-radius: 8px; padding: 14px; background: #0b1724; }
+        .chart-wrap { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; border: 1px solid #24364a; border-radius: 8px; padding: 14px; background: #0b1724; }
         .trend-chart { display: block; width: 100%; height: 240px; overflow: hidden; }
         .trend-chart line { stroke: #24364a; stroke-width: 1; }
         .trend-chart polygon { fill: var(--openreef-accent-soft); }
