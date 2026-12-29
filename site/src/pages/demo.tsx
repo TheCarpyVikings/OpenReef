@@ -29,6 +29,24 @@ function panelShows(root: ShadowRoot, message: string): boolean {
   return false;
 }
 
+/** The panel prints by opening a page with a one-line print script in it, and
+ * this site's security header doesn't run inline scripts. So print it from here. */
+function printWhatThePanelOpens() {
+  const open = window.open.bind(window);
+  window.open = (url, ...rest) => {
+    const opened = open(url, ...rest);
+    if (opened && !url) {
+      const { document: paper } = opened;
+      const close = paper.close.bind(paper);
+      paper.close = () => {
+        close();
+        window.setTimeout(() => opened.print(), 300);
+      };
+    }
+    return opened;
+  };
+}
+
 function DemoPage() {
   const hostRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<any>(null);
@@ -65,6 +83,9 @@ function DemoPage() {
         panelRef.current = el;
         hostRef.current!.appendChild(el);
         (el as any).hass = hass;
+        // The panel's Water page calls this tank's water changes "manual" until
+        // somebody has opened the Water Change tab.
+        (el as any)._awcLoadSummary?.();
         setStatus("ready");
       } catch (err) {
         console.error("demo failed to start", err);
@@ -131,4 +152,5 @@ function DemoPage() {
   );
 }
 
+printWhatThePanelOpens();
 createRoot(document.getElementById("root")!).render(<DemoPage />);

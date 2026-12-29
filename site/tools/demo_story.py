@@ -746,6 +746,8 @@ def play(tank: Tank) -> None:
         for clock in ("11:40", "19:05", "20:35"):
             plan(days, clock, keeper.feed_the_plan)
         plan(days, "09:00", keeper.tick, "_async_awc_schedule_tick", at(days, "09:00"))
+        # A water change switches the ATO off and later says it resumed, and leaves the plug off.
+        plan(days, "09:20", tank.set, "switch.showroom_ato", "on")
 
         # Live brine: one cone, a hatch every other evening.
         if days % 2:
@@ -829,7 +831,8 @@ def play(tank: Tank) -> None:
     for step in range(36, -1, -1):
         moment = NOW - timedelta(hours=step)
         keeper.when(moment, keeper.tick, "_async_dosing_tick")
-        if moment.hour >= 7:  # before the lamp's hours the backend reports the new day as a day without light
+        # Whole days only: one joined halfway, or before the lamp's hours, reads as a day short of light.
+        if moment.hour >= 7 and moment >= at(1, "07:00"):
             keeper.when(moment, keeper.tick, "_async_cultures_light_tick", moment)
     for step in range(8 * 24, -1, -1):
         keeper.when(NOW - timedelta(hours=step), keeper.cooling_hour)

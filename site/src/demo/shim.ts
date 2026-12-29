@@ -137,7 +137,14 @@ const demoOnlyAtHome = (): never => {
 function recordedAnswers(raw: Fixtures, calendar: Calendar) {
   const byPeriod = (items: any[]) => items.map((item) => calendar.move(item, item.kind));
   const moveAnswer = (type: string, period: "week" | "month" | undefined, payload: any) => {
-    if (type === "openreef/generate_spawning_program") return payload; // real moons, real dates
+    if (type === "openreef/generate_spawning_program") { // real moons, real dates, and a countdown to them
+      const answer = clone(payload);
+      const spawn = answer.program.spawnPrediction;
+      for (const key of ["nightsUntilWindowStart", "nightsUntilWindowEnd"]) {
+        if (Number.isFinite(spawn?.[key])) spawn[key] -= calendar.days;
+      }
+      return answer;
+    }
     const moved = calendar.move(payload, period);
     if (type === "openreef/report_list") moved.items = byPeriod(payload.items);
     if (moved.config?.reports) moved.config.reports.items = byPeriod(payload.config.reports.items);
@@ -216,6 +223,8 @@ export function createDemoHass(
       const entityId = equipment.switch_entity_id;
       const current = states[entityId]?.state === "on";
       touchState(entityId, current ? "off" : "on");
+      const meter = equipment.power_entity_id;
+      if (meter) touchState(meter, current ? "0" : raw.states[meter].state);
       return { config: clone(config) };
     },
 
@@ -239,6 +248,39 @@ export function createDemoHass(
         .slice(0, msg.limit ?? 10)
         .map(({ entity_id, name }) => ({ entity_id, name }));
       return { candidates };
+    },
+
+    // The filters pick what to show from one recorded answer. Both of this tank's
+    // reports are from one lab and under 90 days old, so no filter drops either.
+    "openreef/icp_dashboard": (msg) => {
+      const answer = answers(msg);
+      const symbols: string[] = answer.groups.find((group: any) => group.id === msg.settings.group).symbols;
+      const { symbol } = msg.settings;
+      const shown = symbols.includes(symbol) ? symbol : symbols[0];
+      return { ...answer, settings: { ...msg.settings, symbol: shown ?? symbol }, selectedSeries: answer.series[shown] ?? null };
+    },
+
+    "openreef/generate_spawning_program": (msg) => {
+      const answer = answers(msg);
+      if (answer) return answer;
+      throw new Error(
+        "Demo tank: your choice is kept, but the demo only has each reef's tables as they first open: in °C, with no month offset. At home OpenReef works them out for any setting.",
+      );
+    },
+
+    // Home Assistant's own long-term statistics, from the same curves as the history.
+    "recorder/statistics_during_period": ({ start_time, end_time, statistic_ids, period }) => {
+      const size = period === "day" ? DAY : HOUR;
+      const buckets = (id: string) => {
+        const rows = [];
+        for (let start = Math.ceil(Date.parse(start_time) / size) * size; start + size <= Date.parse(end_time); start += size) {
+          const seen = Array.from({ length: 12 }, (_, i) => Number(valueAt(id, start + (i * size) / 12)));
+          const mean = seen.reduce((sum, value) => sum + value, 0) / seen.length;
+          rows.push({ start, end: start + size, mean, min: Math.min(...seen), max: Math.max(...seen) });
+        }
+        return rows;
+      };
+      return Object.fromEntries((statistic_ids as string[]).filter((id) => curves[id]).map((id) => [id, buckets(id)]));
     },
 
     // The tank's own records: these change, and stay changed until a reload.
@@ -285,7 +327,7 @@ export function createDemoHass(
     "openreef/dosing_calibrate_start": () => demoBlocked("dosing calibration"),
   };
 
-  // For tools/demo-smoke.mjs: every openreef/* command that has neither a
+  // For tools/demo-smoke.mjs: every command that has neither a
   // recorded answer nor a route. The sweep presses nothing that writes, so
   // anything in here is a read the demo can't answer yet.
   const unrouted: string[] = ((window as any).__demoUnrouted = []);
@@ -293,7 +335,9 @@ export function createDemoHass(
   const hass: DemoHass = {
     states,
     callWS: async (msg) => {
-      if (!String(msg.type).startsWith("openreef/")) return {};
+      // Home Assistant never answers before the browser has drawn again. Without
+      // this, a panel that keeps asking after a refusal freezes the page.
+      await new Promise((done) => setTimeout(done));
       const answer = routes[msg.type] ? undefined : answers(msg);
       if (answer !== undefined) return answer;
       try {

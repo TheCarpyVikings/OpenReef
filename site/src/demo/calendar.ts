@@ -60,7 +60,8 @@ function weekName(first: number): string {
 
 export class Calendar {
   private readonly recorded: Day;
-  private readonly days: number;
+  /** Whole days between the recording and this visit. */
+  readonly days: number;
   private readonly moves: Record<"day" | Period, Move>;
 
   constructor(recordedAt: string, today = new Date()) {
@@ -81,6 +82,7 @@ export class Calendar {
 
   private moveAll(node: any, by: "day" | Period): any {
     if (typeof node === "string") return this.moveText(node, by);
+    if (typeof node === "number") return this.moveEpoch(node);
     if (Array.isArray(node)) return node.map((item) => this.moveAll(item, by));
     if (!node || typeof node !== "object") return node;
     const moved = Object.fromEntries(
@@ -120,6 +122,16 @@ export class Calendar {
       const weekday = at.weekday ? `${WEEKDAYS[new Date(utc([y, m, d])).getUTCDay()].slice(0, 3)} ` : "";
       return `${weekday}${d} ${SHORT_MONTHS[m - 1]}`;
     });
+  }
+
+  /** A moment written as a number, in ms or in s. Nothing else on this tank is that large. */
+  private moveEpoch(value: number): number {
+    const unit = value > 1e12 ? 1 : 1000;
+    if (value < 1e9) return value;
+    const at = new Date(value * unit);
+    const local = new Date(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate() + this.days, at.getUTCHours(),
+      at.getUTCMinutes(), at.getUTCSeconds(), at.getUTCMilliseconds());
+    return local.getTime() / unit;
   }
 
   private weekFrom(first: Day): string {

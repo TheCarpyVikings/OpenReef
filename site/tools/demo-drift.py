@@ -87,7 +87,7 @@ def main() -> int:
         with open(FIXTURES, encoding="utf-8") as fh:
             generated_at = json.load(fh).get("generatedAt", "")
         dt = datetime.fromisoformat(generated_at.replace("Z", "+00:00"))
-        fixture_days = (datetime.now(timezone.utc) - dt).total_seconds() / 86400
+        fixture_days = max(0, (datetime.now(timezone.utc) - dt).total_seconds() / 86400)
     except (ValueError, OSError, json.JSONDecodeError):
         pass
 
