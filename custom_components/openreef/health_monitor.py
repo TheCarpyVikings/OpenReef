@@ -217,8 +217,9 @@ class Monitor:
     @callback
     def _refresh_trends(self) -> None:
         if self._reading is None:
+            # Started eagerly, a round with nothing due ends before it is kept here and blocks every later one.
             self._reading = self.entry.async_create_background_task(
-                self.hass, self._read_trends(), "openreef reef health trends")
+                self.hass, self._read_trends(), "openreef reef health trends", eager_start=False)
 
     async def _read_trends(self) -> None:
         try:

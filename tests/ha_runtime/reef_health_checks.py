@@ -13,10 +13,12 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import os
 import sqlite3
 import sys
 import tempfile
 import time
+import traceback
 from pathlib import Path
 
 from homeassistant import bootstrap
@@ -117,6 +119,16 @@ async def check(folder: Path, count: int, raw: bool) -> None:
     assert not [word for word in ("entity_id", "notes") if word in state.attributes]
 
     monitor = hass.data["openreef"][health_monitor.KEY]
+    first = len(reads)
+    for _ in range(2):  # beats with nothing due must not stop the next hour's reading
+        monitor._beat()
+        await asyncio.sleep(0.05)
+    monitor._history = {entity: (*row[:2], 0) for entity, row in monitor._history.items()}
+    monitor._beat()
+    began = time.perf_counter()
+    while len(reads) < 2 * first:
+        assert time.perf_counter() - began < 15, f"history was never read again: {len(reads)} reads"
+        await asyncio.sleep(0.05)
     scoring = []
     for _ in range(30):
         began = time.thread_time()
@@ -136,7 +148,7 @@ async def check(folder: Path, count: int, raw: bool) -> None:
     assert own == ["sensor.openreef_reef_health"], own
     await hass.async_stop(force=True)
     kind = "raw rows every 30 s" if raw else "hourly statistics"
-    print(f"{count:>2} sensors, {kind}: first score after {took:.1f} s; reading history {sum(reads) * 1000:.0f} ms "
+    print(f"{count:>2} sensors, {kind}: first score after {took:.1f} s; reading history {sum(reads[:first]) * 1000:.0f} ms "
           f"in all, {max(reads) * 1000:.1f} ms the longest; one score {sorted(scoring)[15] * 1000:.1f} ms; "
           f"longest wait on the main loop {lag[0] * 1000:.0f} ms", flush=True)
 
@@ -144,4 +156,9 @@ async def check(folder: Path, count: int, raw: bool) -> None:
 if __name__ == "__main__":
     many = int(sys.argv[1]) if len(sys.argv) > 1 else 5
     with tempfile.TemporaryDirectory(prefix="openreef-health-", ignore_cleanup_errors=True) as tmp:
-        asyncio.run(asyncio.wait_for(check(Path(tmp) / "config", many, sys.argv[2:] == ["raw"]), 60))
+        try:
+            asyncio.run(asyncio.wait_for(check(Path(tmp) / "config", many, sys.argv[2:] == ["raw"]), 60))
+        except BaseException:
+            traceback.print_exc()
+            sys.stderr.flush()
+            os._exit(1)  # the recorder's thread would keep a failed check alive

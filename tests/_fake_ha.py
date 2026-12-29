@@ -164,8 +164,9 @@ class FakeEntry:
         self.update_listeners.append(listener)
         return lambda: self.update_listeners.remove(listener)
 
-    def async_create_background_task(self, hass, coro, name):
-        return asyncio.get_running_loop().create_task(coro, name=name)
+    def async_create_background_task(self, hass, target, name, eager_start=True):
+        """Eager by default, like the real one: it runs to its first wait before this returns."""
+        return asyncio.Task(target, loop=asyncio.get_running_loop(), name=name, eager_start=eager_start)
 
 
 class FakeHass:
