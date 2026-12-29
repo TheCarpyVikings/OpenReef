@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1210" height="720" viewBox="0 0 1210 720">
+<title>Which way a Wago's wire end points</title>
+<rect x="0" y="0" width="1210" height="720" rx="0" fill="#ffffff" stroke="none" stroke-width="2"/>
+<rect x="604.0" y="40" width="2" height="640" rx="0" fill="#dfe4ea" stroke="none" stroke-width="2"/>
+<text x="302" y="60" font-family="Oxanium, sans-serif" font-size="30" font-weight="700" fill="#1d2433" text-anchor="middle">HIVE MIND</text>
+<text x="302" y="92" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="18" font-weight="400" fill="#5b6678" text-anchor="middle">seen from above</text>
+<rect x="52" y="112" width="500" height="30" rx="0" fill="#c9d1dc" stroke="none" stroke-width="2"/>
+<text x="302" y="134" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="18" font-weight="600" fill="#1d2433" text-anchor="middle">wall</text>
+<path d="M92 590 V152 H512 V590" fill="#f6f8fa" stroke="#33404f" stroke-width="12"/>
+<rect x="76" y="590" width="452" height="16" rx="3" fill="#33404f" stroke="none" stroke-width="2"/>
+<text x="302" y="632" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="18" font-weight="600" fill="#1d2433" text-anchor="middle">face plate</text>
+<text x="302" y="676" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="24" font-weight="700" fill="#1d2433" text-anchor="middle">you</text>
+<path d="M210.0 306 V214" stroke="#1f2633" stroke-width="9" stroke-linecap="round"/>
+<path d="M256.0 306 V214" stroke="#1f2633" stroke-width="9" stroke-linecap="round"/>
+<path d="M302.0 306 V214" stroke="#1f2633" stroke-width="9" stroke-linecap="round"/>
+<path d="M348.0 306 V214" stroke="#1f2633" stroke-width="9" stroke-linecap="round"/>
+<path d="M394.0 306 V214" stroke="#1f2633" stroke-width="9" stroke-linecap="round"/>
+<rect x="180.0" y="300" width="244" height="150" rx="8" fill="#e7eaee" stroke="#8a929c" stroke-width="2.5"/>
+<path d="M193.0 406 V329.0 A17.0 17.0 0 0 1 227.0 329.0 V406 Z" fill="#f08c00" stroke="#a35200" stroke-width="2.5"/>
+<path d="M239.0 406 V329.0 A17.0 17.0 0 0 1 273.0 329.0 V406 Z" fill="#f08c00" stroke="#a35200" stroke-width="2.5"/>
+<path d="M285.0 406 V329.0 A17.0 17.0 0 0 1 319.0 329.0 V406 Z" fill="#f08c00" stroke="#a35200" stroke-width="2.5"/>
+<path d="M331.0 406 V329.0 A17.0 17.0 0 0 1 365.0 329.0 V406 Z" fill="#f08c00" stroke="#a35200" stroke-width="2.5"/>
+<path d="M377.0 406 V329.0 A17.0 17.0 0 0 1 411.0 329.0 V406 Z" fill="#f08c00" stroke="#a35200" stroke-width="2.5"/>
+<text x="302" y="186" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="20" font-weight="700" fill="#0b6b57" text-anchor="middle">wires go in at the rounded ends</text>
+<text x="302" y="492" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="18" font-weight="400" fill="#5b6678" text-anchor="middle">the other end faces you</text>
+<text x="908" y="60" font-family="Oxanium, sans-serif" font-size="30" font-weight="700" fill="#1d2433" text-anchor="middle">Pump cups</text>
+<text x="908" y="92" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="18" font-weight="400" fill="#5b6678" text-anchor="middle">seen from above</text>
+<rect x="658" y="112" width="500" height="30" rx="0" fill="#c9d1dc" stroke="none" stroke-width="2"/>
+<text x="908" y="134" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="18" font-weight="600" fill="#1d2433" text-anchor="middle">wall</text>
+<path d="M698 590 V152 H1118 V590" fill="#f6f8fa" stroke="#33404f" stroke-width="12"/>
+<rect x="682" y="590" width="452" height="16" rx="3" fill="#33404f" stroke="none" stroke-width="2"/>
+<text x="908" y="632" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="18" font-weight="600" fill="#1d2433" text-anchor="middle">face plate</text>
+<text x="908" y="676" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="24" font-weight="700" fill="#1d2433" text-anchor="middle">you</text>
+<path d="M862.0 444 V536" stroke="#1f2633" stroke-width="9" stroke-linecap="round"/>
+<path d="M908.0 444 V536" stroke="#1f2633" stroke-width="9" stroke-linecap="round"/>
+<path d="M954.0 444 V536" stroke="#1f2633" stroke-width="9" stroke-linecap="round"/>
+<rect x="832.0" y="300" width="152" height="150" rx="8" fill="#e7eaee" stroke="#8a929c" stroke-width="2.5"/>
+<path d="M845.0 344 V421.0 A17.0 17.0 0 0 0 879.0 421.0 V344 Z" fill="#f08c00" stroke="#a35200" stroke-width="2.5"/>
+<path d="M891.0 344 V421.0 A17.0 17.0 0 0 0 925.0 421.0 V344 Z" fill="#f08c00" stroke="#a35200" stroke-width="2.5"/>
+<path d="M937.0 344 V421.0 A17.0 17.0 0 0 0 971.0 421.0 V344 Z" fill="#f08c00" stroke="#a35200" stroke-width="2.5"/>
+<text x="908" y="566" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="20" font-weight="700" fill="#0b6b57" text-anchor="middle">wires go in at the rounded ends</text>
+<text x="908" y="262" font-family="Outfit, 'DejaVu Sans', sans-serif" font-size="18" font-weight="400" fill="#5b6678" text-anchor="middle">the other end faces the wall</text>
+</svg>
