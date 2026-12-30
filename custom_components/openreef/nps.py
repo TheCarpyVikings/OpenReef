@@ -3318,6 +3318,7 @@ def feed_log(now_local: datetime, *, products: dict[str, Any], channels: dict[st
                         continue
                     add(item.get("at"), how="hand", source=f"culture:{jid}", name=name,
                         ml=round(_f(item.get("tankMl")), 1) or None,
+                        **({"size": str(item["size"])} if kind == "brine" and item.get("size") else {}),
                         note=("a split straight from the vessel into the flow" if phyto
                               else f"a {item.get('size')} harvest, netted by hand" if kind == "brine" and item.get("size")
                               else "sieved harvest straight into the tank; culture water discarded" if bottled

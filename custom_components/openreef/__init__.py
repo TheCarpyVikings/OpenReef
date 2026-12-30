@@ -19880,8 +19880,8 @@ def _feeding_normalise(raw: Any) -> dict[str, Any]:
     raw = raw if isinstance(raw, dict) else {}
     rows = []
     strings = ("id", "at", "name", "source", "sourceId", "sourceLabel", "foodId", "unit",
-               "from", "via", "productId", "slot", "note", "undoneAt", "updatedAt", "how", "to")
-    flags = ("live", "liveKnown", "undone", "extra", "drip", "running")
+               "from", "via", "productId", "slot", "note", "undoneAt", "updatedAt", "how", "to", "size")
+    flags = ("live", "liveKnown", "undone", "extra", "drip", "running", "pastBest")
     for item in raw.get("rows", []) if isinstance(raw.get("rows"), list) else []:
         if not isinstance(item, dict) or not item.get("id") or feeding_engine._stamp(item.get("at")) is None:
             continue

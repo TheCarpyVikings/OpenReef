@@ -2478,6 +2478,7 @@ test("the colony tile shows three dates and no single age, a size-word harvest a
     assert(!tile.includes("top-up due") && !tile.includes("topup due"), "a top-up is never nagged for");
     assert(tile.includes("Look at the colour, then feed"), "the next action is the colony's own");
     assert(html.includes("The brine shrimp colony, on its own clock"), "a colony-only rack is headed as one");
+    assert(/culture-tl-legend[^<]*band = the water as last reported \(<span[^>]*>densely coloured<\/span> · <span[^>]*>lightly coloured<\/span> · <span[^>]*>clear<\/span>\)/.test(html), "a colony-only timeline is keyed in the colony's colour words");
     assert(!html.includes("Rotifer bottle") && !html.includes("The rig — live"), "a colony-only rack has no rotifer bottle card and no cone rig");
   } finally { restore(); }
 });
@@ -2506,6 +2507,7 @@ test("an idle colony vessel offers Start the colony; a crashed one offers Start 
     assert(html.includes(">Start the colony<") && html.includes("Fill 5000 ml"), "the start tap and its fill line are missing");
     assert(html.includes("Or start it from a batch"), "the batch route is offered");
     assert(!html.includes("cultures-colony-harvest"), "nothing to harvest before it starts");
+    assert(!html.includes("The day the parcel lands") && !/rotifer/i.test(html), "a colony-only rack gets no rotifer parcel guide");
     panel = await culturesPanel(colonyConfig(), summaryFixture([colonyJar({ state: { ...colonyJar().state, status: "crashed" }, due: [] })]));
     html = panel._culturesTab();
     assert(html.includes(">Start again<") && html.includes("crashed"), "a crashed colony starts again");
@@ -2590,6 +2592,22 @@ test("changing a rotifer vessel to brine drops its reminders and takes the colon
   const { tasks, completions } = panel._config.maintenance;
   assert(!tasks.culture_c1_feed && !tasks.culture_c1_restart && !completions.culture_c1_feed, "the rotifer reminders and their history are not the colony's");
   assert(tasks.culture_c2_feed && completions.culture_c2_feed, "another vessel's reminders are left alone");
+});
+
+test("a vessel still on its made-up name is renamed with the colony; an owner's own name is kept", async () => {
+  const change = async (name) => {
+    const panel = await culturesPanel();
+    panel._config.nps.cultures.jars.c1.name = name;
+    const handlers = {};
+    panel.shadowRoot = { addEventListener: (type, handler) => { handlers[type] = handler; }, querySelector: () => null, querySelectorAll: () => [] };
+    panel.addEventListener = () => {};
+    panel._attachEvents();
+    handlers.change({ target: { dataset: { scope: "nps-culture-jar", id: "c1", field: "species" }, value: "brine_adult", type: "select-one" }, type: "change" });
+    return panel._config.nps.cultures.jars.c1.name;
+  };
+  assert(await change("Rotifers A") === "Brine colony", "a made-up rotifer name must not sit on the colony");
+  assert(await change("Culture 3") === "Brine colony", "a made-up culture name is replaced too");
+  assert(await change("Window shelf") === "Window shelf", "an owner's own name is theirs");
 });
 
 test("colony reminders: look and feed, harvest by size, water change; no restart", async () => {

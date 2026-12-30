@@ -3087,6 +3087,7 @@ class OpenReefPanel extends HTMLElement {
             // A vessel changed to or from the colony starts with no reminders:
             // the old species' chores and their history are not the new one's.
             this._culturesDropReminders(id);
+            if (kinds[1] === "brine" && /^(Rotifers [A-Z]|Culture( \d+)?)$/.test(jar.name || "")) jar.name = "Brine colony";
           }
           jar.species = value;
           // A new species means its own cadence — overrides from the old one
@@ -10989,6 +10990,13 @@ class OpenReefPanel extends HTMLElement {
     return Number(value).toLocaleString(undefined, { maximumFractionDigits: 2 });
   }
 
+  // A colony harvest is logged by a size word, never an amount.
+  _feedingRowQuantity(row) {
+    const size = String(row?.size || "");
+    if (row?.amount == null && size) return `${size[0].toUpperCase()}${size.slice(1)} harvest`;
+    return this._feedingQuantity(row?.amount, row?.unit);
+  }
+
   _feedingQuantity(amount, unit) {
     if (amount == null || !Number.isFinite(Number(amount))) return "Quantity unrecorded";
     const n = Number(amount);
@@ -11394,7 +11402,7 @@ class OpenReefPanel extends HTMLElement {
     return `<article class="panel stack feed-overview-log"><div class="feed-overview-head"><h3>Feeding log</h3><small>Actual feeding times</small></div>
       ${shown.length ? shown.map((row) => `<div class="feed-overview-log-row ${row.undone ? "undone" : ""}">
         <small>${esc(row.date === st.data?.date ? "Today" : row.date)}<br>${esc(row.time || "")}</small>
-        <div><strong>${esc(row.name)} · ${esc(this._feedingQuantity(row.amount, row.unit))}</strong><small>${esc(row.sourceLabel || row.from || row.source || "")}${row.slot && row.slot !== "extra" ? ` · ${esc(row.slot === "anytime" ? "Any-time" : row.slot)} slot${row.plannedAmount != null ? ` · ${esc(this._feedingQuantity(row.plannedAmount, row.unit))} planned` : ""}` : row.how === "pump" || row.drip ? " · Automatic feed" : row.extra === true ? " · Extra feed" : " · Recorded feed"}${row.undone ? " · Undone" : ""}</small></div>
+        <div><strong>${esc(row.name)} · ${esc(this._feedingRowQuantity(row))}</strong><small>${esc(row.sourceLabel || row.from || row.source || "")}${row.pastBest ? " · past its best" : ""}${row.slot && row.slot !== "extra" ? ` · ${esc(row.slot === "anytime" ? "Any-time" : row.slot)} slot${row.plannedAmount != null ? ` · ${esc(this._feedingQuantity(row.plannedAmount, row.unit))} planned` : ""}` : row.how === "pump" || row.drip ? " · Automatic feed" : row.extra === true ? " · Extra feed" : " · Recorded feed"}${row.undone ? " · Undone" : ""}</small></div>
         <div class="button-row">${row.editable && !row.undone ? `<button class="secondary compact-button" data-action="feeding-overview-edit" data-id="${esc(row.id)}" ${st.busy ? "disabled" : ""}>Edit</button>` : ""}${row.undoable && !row.undone ? `<button class="secondary compact-button" data-action="feeding-overview-undo" data-id="${esc(row.id)}" ${st.busy ? "disabled" : ""}>Undo</button>` : ""}</div></div>`).join("") : `<p class="hint">No feeding records in this period.</p>`}
       ${rows.length > shown.length ? `<button class="secondary compact-button" data-action="feeding-overview-more">Show more (${rows.length - shown.length})</button>` : ""}
       ${st.data?.truncated ? `<small>The newest entries are shown here; totals include all retained records in this period.</small>` : ""}</article>`;
@@ -11439,7 +11447,7 @@ class OpenReefPanel extends HTMLElement {
     const selected = this._feedingState().timelineSelected === event.key;
     const suggested = named && (this._feedingState().data?.rotation?.suggestedFoodIds || []).includes(event.foodId);
     const method = event.how === "pump" ? "Pump" : event.how === "system" ? "Equipment" : "By hand";
-    const quantity = event.kind === "context" && event.amount == null ? "" : this._feedingQuantity(event.amount, event.unit);
+    const quantity = event.kind === "context" && event.amount == null ? "" : this._feedingRowQuantity(event);
     return `<button class="feed-timeline-event ${esc(event.status)}" data-action="feeding-overview-timeline-event" data-id="${esc(event.key)}" aria-pressed="${selected}" aria-label="${esc(`${event.name} · ${event.clock} · ${quantity} · ${this._feedingTimelineStatus(event)} · ${method}`)}"${style ? ` style="${style}"` : ""}>
       ${named ? `<strong>${esc(event.name)}</strong>` : ""}<span>${esc(event.clock)}${quantity ? ` · ${esc(quantity)}` : ""}</span>
       <small>${esc(this._feedingTimelineStatus(event))} · ${method}</small>${suggested ? `<small class="feed-rotation-suggested">Suggested today</small>` : ""}</button>`;
@@ -11495,7 +11503,7 @@ class OpenReefPanel extends HTMLElement {
     const slot = event.slot && event.slot !== "extra" ? `${event.slot === "anytime" ? "Any-time" : event.slot} slot${event.plannedAmount != null ? ` · ${this._feedingQuantity(event.plannedAmount, event.unit)} planned` : ""}` : event.extra ? "Extra feed · does not complete a planned slot" : "";
     return `<div class="feed-timeline-card stack" data-feeding-timeline-card tabindex="-1" role="region" aria-label="Feed details">
       <div class="feed-overview-head"><strong>${esc(event.name)} · ${esc(event.clock)}</strong><button class="secondary compact-button" data-action="feeding-overview-timeline-event" data-id="${esc(event.key)}" aria-label="Close feed details">Close</button></div>
-      <span>${esc(this._feedingTimelineStatus(event))}${event.kind !== "context" || event.amount != null ? ` · ${esc(this._feedingQuantity(event.amount, event.unit))}${event.kind === "context" && event.how === "pump" ? " scheduled" : ""}` : ""}</span>
+      <span>${esc(this._feedingTimelineStatus(event))}${event.kind !== "context" || event.amount != null ? ` · ${esc(this._feedingRowQuantity(event))}${event.kind === "context" && event.how === "pump" ? " scheduled" : ""}` : ""}</span>
       <small>${esc(event.sourceLabel || event.from || event.source || "By hand")}${slot ? ` · ${esc(slot)}` : ""}</small>
       ${event.drip ? `<small>Running daily pump total; the individual delivery times are not recorded here.</small>` : ""}
       ${event.note ? `<small>${esc(event.note)}</small>` : ""}${event.truce ? `<small>Equipment pause after this dose: ${esc(event.truce)}</small>` : ""}
@@ -11537,7 +11545,7 @@ class OpenReefPanel extends HTMLElement {
     if (!data) return `<section class="stack feed-overview">${head}${notice}${this._feedingEditor()}<article class="panel"><p class="hint">${st.loading ? "Loading feeding records…" : "Feeding records will appear here."}</p></article></section>`;
     const foods = this._feedingFoods(), totals = data.totals || [];
     const cards = totals.map((total) => `<button class="feed-overview-total" data-action="feeding-overview-detail" data-id="${esc(total.foodId)}" aria-pressed="${st.selected === total.foodId}">
-      <span>${esc(total.name)}</span><strong>${esc(this._feedingQuantity(total.amount, total.unit))}</strong><small>${Number(total.feeds) || 0} recorded feeds${total.unknownAmount ? ` · ${Number(total.unknownAmount)} unquantified` : ""}</small>
+      <span>${esc(total.name)}</span><strong>${esc(total.amount == null && total.sized && !total.unknownAmount ? "Logged by size" : this._feedingQuantity(total.amount, total.unit))}</strong><small>${Number(total.feeds) || 0} recorded feeds${total.unknownAmount ? ` · ${Number(total.unknownAmount)} unquantified` : ""}</small>
       ${total.live && total.unit === "ml" && total.tankVolumePct != null ? `<small class="feed-overview-percent">${esc(this._feedingPercent(total.tankVolumePct))} of tank volume added</small>` : ""}</button>`).join("");
     const selected = totals.find((total) => total.foodId === st.selected);
     const selectedFood = this._feedingFood(st.selected);
@@ -14745,7 +14753,7 @@ class OpenReefPanel extends HTMLElement {
       ${staleGateLine ? `<div class="feeding-alerts"><small>${staleGateLine}</small></div>` : ""}
       ${this._feedingActions(hatchButtons, ["nps-hand-feed"])}
       ${this._feedingDetails("hatchery-container-care", "Refrigerate, enrich & batch details", `<small>${hatchReservoirLine}</small>${enrichedShelfLine ? `<small>${enrichedShelfLine}</small>` : ""}<div class="button-row">${fridgeButton}</div>${this._feedingActions(hatchButtons, ["nps-enrich"])}`)}
-      ${!containerStale && Number(reservoirSum.remainingMl) > 0 ? this._feedingDetails("hatchery-discard", "Move or throw away brine", '<p>Grow some on in the colony, or log brine you threw away. What you leave keeps its clock.</p><button class="secondary compact-button" data-action="nps-brine-resolve" data-id="container">Where did it go?</button>') : ""}
+      ${!containerStale && Number(reservoirSum.remainingMl) > 0 ? this._feedingDetails("hatchery-discard", "Move or throw away brine", `<p>${hatch.resolve?.colony ? "Grow some on in the colony, or log brine you threw away." : "Log brine you threw away."} What you leave keeps its clock.</p>` + '<button class="secondary compact-button" data-action="nps-brine-resolve" data-id="container">Where did it go?</button>') : ""}
       ${this._npsHarvestRepairForm(hatch)}
     </article>`;
     return `
@@ -16570,6 +16578,7 @@ const rigSteps = [
         ${ticks.filter((t) => t.label).map((t) => `<text x="${x(t.ms)}" y="13" text-anchor="${t.ms === ticks[0].ms ? "end" : "middle"}" font-size="11" fill="#90a4ae">${esc(t.label)}</text>`).join("")}
       </svg>`;
     const glyph = { restart: "↻", seeded: "●", split: "⑂", crashed: "✕", sign: "!", water_change: "≈" };
+    const tintWords = jars.every((j) => j.kind === "brine") ? ["densely coloured", "lightly coloured"] : ["green", "clearing"];
     const lanes = jars.map((j) => {
       const tl = j.timeline || {};
       const marks = (tl.marks || []).filter((m) => Date.parse(m.at) >= since && Date.parse(m.at) <= now);
@@ -16623,7 +16632,7 @@ const rigSteps = [
           <div class="button-row">${rangeButtons}</div>
         </div>
         <div class="culture-tl">${axis}${lanes}</div>
-        <small class="culture-tl-legend">band = the water as last reported (<span style="color:#43a047">green</span> · <span style="color:#9ccc65">clearing</span> · <span style="color:#4fc3f7">clear</span>) · ▲ fed · ▽ looked, feed skipped · ◆ harvested · ↻ restart · ! sign · ✕ crash · blue bar = feed → clear, in hours (dashed = still clearing) · hover a mark for its story</small>
+        <small class="culture-tl-legend">band = the water as last reported (<span style="color:#43a047">${tintWords[0]}</span> · <span style="color:#9ccc65">${tintWords[1]}</span> · <span style="color:#4fc3f7">clear</span>) · ▲ fed · ▽ looked, feed skipped · ◆ harvested · ↻ restart · ! sign · ✕ crash · blue bar = feed → clear, in hours (dashed = still clearing) · hover a mark for its story</small>
       </article>`;
   }
 
@@ -17159,7 +17168,7 @@ const rigSteps = [
     const step = (title, body) => { stepNo += 1; return `<small><strong>${stepNo}. ${title}</strong> ${body}</small>`; };
     const phytoStep = phytoJar ? step("Phyto into the vessel.",
       `Look at the starter under a light first — rich green and clean seeds; grey, brown, cloudy or smelling does not (contact the supplier). Then the starter page's recipe: <strong>${this._escape(String(sg.starterMl || 250))} ml into ${this._escape(String(sg.freshMl || 1000))} ml of ${this._escape(String(phytoJar.salinityPpt || 35))} ppt water + ${this._escape(String(sg.nutrientMl ?? 1.5))} ml f/2</strong> in the ${this._escape(String(phytoJar.volumeL || 4))} L container (${this._escape(String(sg.workingL || 1.25))} L working — small volumes green faster under window light; the kit's ${this._escape(String(kitG.workingL || 3.5))} L is the other button). Gentle air, the lamp 10–15 cm away for 16 h — or the window while the days are long. <em>Hygiene, said once:</em> ${this._escape(phytoJar.hygiene || "its own airline, syringe and jug — never the rotifer kit")}. Tap <em>Seed from a starter</em>: look once a day, it reads dark in about a week, and the fridge bottle joins the food shelf with the tank's daily dose.`) : "";
-    const welcome = virgin ? `
+    const welcome = virgin && !onlyColony ? `
       <article class="panel stack" style="border-color:rgba(38,166,154,0.4);">
         <p class="eyebrow" style="margin:0;">The day the parcel lands</p>
         ${phytoStep}
@@ -38609,7 +38618,7 @@ ${parts.buttons}
         .equipment-editor.armed-editor .mapping-card.entity-card { border-color: color-mix(in srgb, var(--openreef-accent) 34%, #3b4257); }
         .equipment-group { display: grid; gap: 12px; border: 1px solid #223447; border-radius: 8px; padding: 14px; background: #0b1724; }
         .trend-dialog { max-width: 900px; }
-        .brine-resolve-dialog { max-width: 440px; gap: 14px; }
+        .brine-resolve-dialog { max-width: 440px; gap: 14px; align-self: center; align-content: start; }
         .brine-resolve-form { display: grid; gap: 10px; }
         .brine-resolve-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; align-items: center; margin: 0; font-size: 15px; font-weight: 600; }
         .brine-resolve-row .unit { display: inline-flex; align-items: center; gap: 6px; }

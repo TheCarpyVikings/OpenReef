@@ -86,6 +86,8 @@ class ResolveContainer(unittest.TestCase):
         row = log["rows"][0]
         self.assertEqual((row["source"], row["ml"], row["pastBest"]), ("brine", 300, True))
         self.assertEqual(log["counts"]["hand"], 1)
+        kept = integration._feeding_normalise({"rows": [{**row, "id": "f1"}]})["rows"][0]
+        self.assertIs(kept["pastBest"], True, "the feeding history keeps the past-its-best mark")
         self.assertTrue(any("300 ml fed to the tank past its best" in row["message"]
                             for row in config["activity"]))
 

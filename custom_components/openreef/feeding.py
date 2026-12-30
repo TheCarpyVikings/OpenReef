@@ -416,7 +416,7 @@ def summarize(now_local: datetime, rows: Any, catalog: Any, *, days: Any = 7,
         key = (row["foodId"], row["unit"])
         bucket = totals.setdefault(key, {
             "foodId": row["foodId"], "name": row["name"], "unit": row["unit"],
-            "amount": None, "feeds": 0, "unknownAmount": 0, "live": row["live"],
+            "amount": None, "feeds": 0, "unknownAmount": 0, "sized": 0, "live": row["live"],
             "liveLiquidMl": 0.0, "tankVolumePct": None, "sources": {},
         })
         bucket["feeds"] += 1
@@ -425,17 +425,22 @@ def summarize(now_local: datetime, rows: Any, catalog: Any, *, days: Any = 7,
         bucket["live"] = bucket["live"] or row["live"]
         source = bucket["sources"].setdefault(row["sourceId"], {
             "id": row["sourceId"], "label": row["sourceLabel"], "unit": row["unit"],
-            "amount": None, "feeds": 0, "unknownAmount": 0,
+            "amount": None, "feeds": 0, "unknownAmount": 0, "sized": 0,
         })
         source["feeds"] += 1
         day_food = daily.setdefault(row["date"], {}).setdefault(key, {
             "foodId": row["foodId"], "unit": row["unit"], "amount": None,
-            "feeds": 0, "unknownAmount": 0, "liveLiquidMl": 0.0,
+            "feeds": 0, "unknownAmount": 0, "sized": 0, "liveLiquidMl": 0.0,
         })
         day_food["feeds"] += 1
         amount = row["amount"]
+        # A colony harvest is logged by a size word and netted, so it is a
+        # feed with no volume: neither a missing quantity nor added liquid.
+        sized = amount is None and bool(row.get("size"))
         for target in (bucket, source, day_food):
-            if amount is None:
+            if sized:
+                target["sized"] += 1
+            elif amount is None:
                 target["unknownAmount"] += 1
             else:
                 target["amount"] = (target["amount"] or 0.0) + amount
@@ -444,7 +449,7 @@ def summarize(now_local: datetime, rows: Any, catalog: Any, *, days: Any = 7,
                 live_ml += amount
                 bucket["liveLiquidMl"] += amount
                 day_food["liveLiquidMl"] += amount
-            else:
+            elif not sized:
                 unknown_live += 1
         elif not row.get("liveKnown") and row["unit"] == "ml" and amount is not None:
             unclassified_ml += amount
@@ -473,7 +478,7 @@ def summarize(now_local: datetime, rows: Any, catalog: Any, *, days: Any = 7,
         for food in ordered:
             key = (food["foodId"], food["unit"])
             item = by_food.get(key, {"foodId": key[0], "unit": key[1], "amount": None,
-                                     "feeds": 0, "unknownAmount": 0, "liveLiquidMl": None})
+                                     "feeds": 0, "unknownAmount": 0, "sized": 0, "liveLiquidMl": None})
             entries.append({**item, "amount": rounded(item["amount"]),
                             "liveLiquidMl": rounded(item["liveLiquidMl"])})
         per_day.append({"date": date, "foods": entries, "hasRecords": bool(by_food),

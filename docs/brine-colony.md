@@ -103,7 +103,9 @@ no figures.
   again. Uneaten food and moults foul the water easily.
 - **Harvest.** A harvest is logged in those three words only. It is never
   turned into a number of shrimp, a volume or a dose. It counts as a feed in
-  the feeding history. There is no fridge bottle and no pump.
+  the feeding history, where it reads "Medium harvest" and the day's total
+  reads "Logged by size". It adds nothing to the live-feed liquid estimate.
+  There is no fridge bottle and no pump.
 - **Temperature.** With a sensor set, the page advises when the water is
   outside 25–28 °C. It is advice only.
 - **Warning signs** bring the water change forward. **Crashed**, **Start

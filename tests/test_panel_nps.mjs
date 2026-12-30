@@ -992,6 +992,11 @@ test("fresh brine can be discarded and harvest recovery appears on the container
   let html = panel._hatcheryTab();
   assert(html.includes("Move or throw away brine") && html.includes('data-action="nps-brine-resolve" data-id="container"'), "fresh brine can be moved or thrown away before staleness");
   assert(html.includes("What you leave keeps its clock"), "explain what moving it records");
+  const moveRow = (h) => h.slice(h.indexOf("Move or throw away brine"), h.indexOf('data-action="nps-brine-resolve" data-id="container"'));
+  assert(!/colony/i.test(moveRow(html)), "an owner with no colony is not told about one on the container card");
+  panel._nps.summary.hatchery.resolve = { container: { remainingMl: 250, pastWindow: false, soaking: false, enriched: false },
+    bottle: { remainingMl: 0, pastWindow: false, soaking: false, enriched: false }, colony: { jarId: "b1", name: "Colony", running: true, volumeL: 5 } };
+  assert(moveRow(panel._hatcheryTab()).includes("Grow some on in the colony"), "with a colony vessel the card offers growing on");
   assert(html.includes("Correct or undo latest harvest") && html.includes("I emptied the container before this harvest"), "current-record correction is discoverable");
   panel._nps.summary.hatchery.reservoir.remainingMl = 0;
   html = panel._hatcheryTab();

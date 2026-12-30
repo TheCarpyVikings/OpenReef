@@ -289,6 +289,9 @@ class ColonyDay(unittest.TestCase):
         self.assertEqual((fed["source"], fed["how"], fed["ml"], fed["note"]),
                          ("culture:c1", "hand", None, "a medium harvest, netted by hand"))
         self.assertEqual(feed_log["counts"]["hand"], 1)
+        self.assertEqual(fed["size"], "medium")
+        kept = integration._feeding_normalise({"rows": [{**fed, "id": "h1"}]})["rows"][0]
+        self.assertEqual(kept["size"], "medium", "the feeding history keeps the size word")
 
     def test_a_harvest_can_be_logged_before_the_two_weeks_are_up(self):
         entry = self.running(days=3)
