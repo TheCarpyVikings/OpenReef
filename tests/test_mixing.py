@@ -18,6 +18,7 @@ import copy
 import os
 import sys
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(_HERE)
@@ -696,6 +697,128 @@ def test_cadence_turned_off_mid_burst_still_stops_the_pumps():
     batch = _mix_state(entry)["batch"]
     assert batch["circulateUntil"] == ""
     assert batch["nextCirculateAt"] == ""       # cadence 0 = honestly off, no next burst
+
+
+def _stirring_station(**over):
+    """A 20 L batch with a scheduled stir really under way: pumps on, stop leg armed."""
+    from datetime import datetime as _dt, timezone as _tz
+    scheduler = install_scheduler(integration)
+    hass, entry = _station({
+        "vessels": {"rodi": {"volumeLitres": 50, "estimatedLitres": 40},
+                    "mix": {"volumeLitres": 50, "estimatedLitres": 20, "contents": "salt"}},
+        "batch": _stored_batch(nextCirculateAt=(_dt.now(_tz.utc) + timedelta(hours=1)).isoformat()),
+        **over})
+
+    async def _start():
+        await integration._async_schedule_mixing_circulation(
+            hass, entry, integration._config_from_entry(entry))
+        leg = next(r for r in scheduler.scheduled if not r["cancelled"])
+        leg["cancelled"] = True  # fired, so no longer waiting
+        await leg["callback"](leg["run_at"])
+    run(_start())
+    assert _pumps_on(hass) == [True, True]
+    return hass, entry, scheduler
+
+
+def _pumps_on(hass):
+    return [_switch_calls(hass, pump)[-1][0] == "turn_on"
+            for pump in ("switch.mix_pump_a", "switch.mix_pump_b")]
+
+
+def _live_mixing_legs(scheduler):
+    return [r for r in scheduler.scheduled
+            if not r["cancelled"] and "mixing_circulation" in r["callback"].__qualname__]
+
+
+def test_using_up_a_batch_mid_stir_switches_the_pumps_off():
+    # Every way a batch is used up while the pumps stir it. The batch closing
+    # used to take the stop timer with it, and the pumps ran on in an empty vessel.
+    async def by_service(hass, entry):
+        config = integration._config_from_entry(entry)
+        config["maintenance"]["tasks"]["water_change"]["enabled"] = True
+        entry.options = {**entry.options, CONF_SETTINGS: config}
+        await integration._handle_record_task_completion(hass, SimpleNamespace(
+            data={"task_id": "water_change", "volume": 20, "volume_unit": "L"},
+            return_response=False, context=None))
+
+    async def by_mark_used(hass, entry):
+        await integration.websocket_mixing_mark_used(hass, FakeConnection(), {"id": 1, "litres": 20})
+
+    async def by_debit(hass, entry):
+        # The automatic change, the container refill and the hatchery all land here.
+        async with integration._mixing_lock(hass):
+            config = integration._config_from_entry(entry)
+            integration._mixing_debit_batch(hass, config, 25, "the water change")
+            await integration._async_save_config(hass, entry, config)
+
+    for use_up in (by_service, by_mark_used, by_debit):
+        hass, entry, scheduler = _stirring_station()
+        run(use_up(hass, entry))
+        assert _mix_state(entry)["batch"]["state"] == "idle", use_up.__name__
+        assert _pumps_on(hass) == [False, False], use_up.__name__
+        assert _live_mixing_legs(scheduler) == [], use_up.__name__
+
+
+def test_part_of_a_batch_used_mid_stir_leaves_the_stir_and_its_stop_alone():
+    hass, entry, scheduler = _stirring_station()
+    run(integration.websocket_mixing_mark_used(hass, FakeConnection(), {"id": 1, "litres": 5}))
+    assert _mix_state(entry)["batch"]["state"] == "storing"
+    assert _pumps_on(hass) == [True, True]
+    (stop,) = _live_mixing_legs(scheduler)
+
+    async def _fire():
+        await stop["callback"](stop["run_at"])
+    run(_fire())
+    assert _pumps_on(hass) == [False, False]
+
+
+def test_a_batch_used_up_but_not_saved_keeps_the_stop_timer():
+    # Nothing on the way to the save may drop the timer: if the save never
+    # lands, the timer is all that still stops the pumps.
+    hass, entry, scheduler = _stirring_station()
+    config = integration._config_from_entry(entry)
+    integration._mixing_debit_batch(hass, config, 20, "the water change")
+    (stop,) = _live_mixing_legs(scheduler)
+
+    # The batch is gone from the books, yet the schedule pass never ran.
+    entry.options = {**entry.options, CONF_SETTINGS: config}
+
+    async def _fire():
+        await stop["callback"](stop["run_at"])
+    run(_fire())
+    assert _pumps_on(hass) == [False, False]
+
+
+def test_a_stir_whose_end_time_is_gone_is_stopped():
+    hass, entry, scheduler = _stirring_station()
+
+    async def _lose_it():
+        async with integration._mixing_lock(hass):
+            config = integration._config_from_entry(entry)
+            config["mixingStation"]["batch"]["circulateUntil"] = ""
+            await integration._async_save_config(hass, entry, config)
+    run(_lose_it())
+    assert _mix_state(entry)["batch"]["state"] == "storing"
+    assert _pumps_on(hass) == [False, False]
+
+
+def test_a_retest_that_goes_back_to_mixing_keeps_the_pumps_on():
+    hass, entry, scheduler = _stirring_station()
+    run(integration.websocket_mixing_log_salinity(hass, FakeConnection(), {"id": 1, "ppt": 38.0}))
+    assert _mix_state(entry)["batch"]["state"] == "salting"
+    assert _pumps_on(hass) == [True, True]
+
+
+def test_an_idle_station_never_switches_a_pump_openreef_did_not_start():
+    # A save on an idle station says nothing to the pump plugs: the keeper may
+    # be running one by hand.
+    install_scheduler(integration)
+    hass, entry = _station()
+
+    async def _save():
+        await integration._async_save_config(hass, entry, integration._config_from_entry(entry))
+    run(_save())
+    assert _switch_calls(hass, "switch.mix_pump_a") == []
 
 
 def test_turning_the_cadence_on_heals_a_ready_batch_with_no_schedule():

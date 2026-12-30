@@ -378,6 +378,7 @@ ACTIVITY_MAX_ENTRIES = 200
 
 MIXING_STATE_LOCK = "mixing_state_lock"
 MIXING_CIRC_UNSUB = "mixing_circ_unsub"  # storing-circulation chain (start OR stop leg)
+MIXING_CIRC_STIRRING = "mixing_circ_stirring"  # a stop leg is armed: OpenReef has the pumps stirring
 MIXING_RODI_UNSUB = "mixing_rodi_unsub"  # RODI draw stop leg OR calibration cap (mutually exclusive)
 MIXING_ALERT_UNSUB = "mixing_alert_unsub"  # near-full heads-up leg for the active RODI run
 MIXING_RUNTIME = "mixing_runtime"        # sim switch states (mirrors AWC_RUNTIME)
@@ -25329,7 +25330,9 @@ def _mixing_run_stop_roles(cfg: dict[str, Any]) -> tuple[str, ...]:
 
 
 def _clear_mixing_circ_timer(hass: HomeAssistant) -> None:
-    unsub = hass.data.setdefault(DOMAIN, {}).pop(MIXING_CIRC_UNSUB, None)
+    store = hass.data.setdefault(DOMAIN, {})
+    store.pop(MIXING_CIRC_STIRRING, None)
+    unsub = store.pop(MIXING_CIRC_UNSUB, None)
     if unsub is not None:
         unsub()
 
@@ -25346,17 +25349,24 @@ async def _async_schedule_mixing_circulation(
     stir the stored batch for circulateForMin every circulateEveryH, never
     continuously (doc §5). The callbacks only stamp-and-save; the save pass
     re-enters here and arms whichever leg the stamps now call for, which is
-    what makes the chain restart-proof: the stamps ARE the schedule."""
+    what makes the chain restart-proof: the stamps ARE the schedule. A batch
+    that left the books mid-burst (used up by a water change, say) has no
+    stamps left to arm a stop leg, so this pass stops its pumps itself."""
+    stirring = hass.data.setdefault(DOMAIN, {}).get(MIXING_CIRC_STIRRING)
     _clear_mixing_circ_timer(hass)
     cfg = _mixing_cfg(config)
     batch = cfg.get("batch") if isinstance(cfg.get("batch"), dict) else {}
     storage = cfg.get("storage") if isinstance(cfg.get("storage"), dict) else {}
     every_h = _awc_num(storage.get("circulateEveryH"), 0, 0, MIXING_CIRCULATE_EVERY_MAX_H)
-    if str(batch.get("state") or "idle") not in ("ready", "storing"):
-        return
+    state = str(batch.get("state") or "idle")
+    stored = state in ("ready", "storing")
     now = datetime.now(timezone.utc)
     store = hass.data.setdefault(DOMAIN, {})
     until = _parse_datetime(batch.get("circulateUntil"))
+    if stirring and state != "salting" and not (stored and until is not None and until > now):
+        await _async_mixing_stop_switches(hass, config, ("mixPumpA", "mixPumpB"), None)
+    if not stored:
+        return
     if until is not None and until > now:
         # A burst is in flight — arm its stop leg no matter what the cadence
         # or enabled flag says NOW: this pass just cleared the old timer, and
@@ -25366,15 +25376,18 @@ async def _async_schedule_mixing_circulation(
         async def _stop(_now: datetime) -> None:
             latest = _first_entry(hass)
             async with _mixing_lock(hass):
-                hass.data.setdefault(DOMAIN, {}).pop(MIXING_CIRC_UNSUB, None)
+                _clear_mixing_circ_timer(hass)
                 if latest is None:
                     return
                 cfg2 = _config_from_entry(latest)
                 batch2 = _mixing_cfg(cfg2).get("batch", {})
-                if str(batch2.get("state") or "idle") not in ("ready", "storing"):
+                state2 = str(batch2.get("state") or "idle")
+                if state2 == "salting":
                     return
                 await _async_mixing_stop_switches(
                     hass, cfg2, ("mixPumpA", "mixPumpB"), None)
+                if state2 not in ("ready", "storing"):
+                    return
                 stamp = datetime.now(timezone.utc)
                 batch2["circulateUntil"] = ""
                 batch2["lastCirculatedAt"] = stamp.isoformat()
@@ -25385,6 +25398,7 @@ async def _async_schedule_mixing_circulation(
                 await _async_save_config(hass, latest, cfg2)  # save re-arms the start leg
 
         store[MIXING_CIRC_UNSUB] = async_track_point_in_time(hass, _stop, until)
+        store[MIXING_CIRC_STIRRING] = True
         return
     if not cfg.get("enabled") or every_h <= 0:
         return
@@ -25486,11 +25500,12 @@ def _mixing_sync_reminders(config: dict[str, Any], now: datetime, event: str) ->
 
 
 def _mixing_close_batch(hass: HomeAssistant, config: dict[str, Any]) -> None:
-    """The one way a MIX RUN leaves the books: circulation stopped, the run
-    reset to idle, the keeper's retest chore stood down. What happens to the
-    vessel's water is the CALLER's decision (discard empties it; an exhausted
-    debit already emptied it; a stopped heat run keeps its RODI)."""
-    _clear_mixing_circ_timer(hass)
+    """The one way a MIX RUN leaves the books: the run reset to idle, the
+    keeper's retest chore stood down. A stir under way keeps its stop timer
+    until the save's schedule pass switches the pumps off, so no caller can
+    leave them running. What happens to the vessel's water is the CALLER's
+    decision (discard empties it; an exhausted debit already emptied it; a
+    stopped heat run keeps its RODI)."""
     _mixing_cfg(config)["batch"] = {
         "state": "idle", "startedAt": "", "stageAt": "",
         "litres": 0, "doseLitres": 0, "loggedPpt": 0, "testedAt": "",
@@ -30888,9 +30903,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: OpenReefConfigEntry) ->
     if _nps_drain is not None:
         _nps_drain()
     # The circulation chain likewise: its stamps re-arm it on the next setup.
-    _mixing_circ = _store.pop(MIXING_CIRC_UNSUB, None)
-    if _mixing_circ is not None:
-        _mixing_circ()
+    _clear_mixing_circ_timer(hass)
     # RODI draws were interrupted without credit above; a stopped calibration
     # retains its measurement window for the next setup.
     _mixing_rodi = _store.pop(MIXING_RODI_UNSUB, None)
