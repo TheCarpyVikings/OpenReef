@@ -56,7 +56,8 @@ because logging them goes further:
 - **Hatchery, culture, food shelf, hand feeding and dosing line jobs.** Each has its own
   button in OpenReef, which also moves a clock, a bottle or a pump's record.
 - **A water change that uses up the mixed saltwater.** Closing the batch ends its
-  stirring schedule, so the mixing pump would stop.
+  stirring schedule, so the mixing pump would stop. The same goes for one that takes
+  the vessel below your lowest level for the pumps while they are stirring.
 - **A water amount taken from mixed saltwater that your automatic water changes
   depend on.** This applies when the mixing station is set to block changes, or when
   changes draw straight from the vessel. Fewer litres could stop a change, or let
@@ -207,7 +208,7 @@ A refusal has a status, a code and one sentence to show:
 | 409 | `taken_back` | That job was logged and then taken back |
 | 409 | `deleted` | That was saved, and then deleted in OpenReef |
 | 409 | `too_late` | The job was logged more than 10 minutes ago |
-| 409 | `empties_batch`, `guards_water_changes` | The water could stop a pump or a water change. See above |
+| 409 | `empties_batch`, `stops_the_stir`, `guards_water_changes` | The water could stop a pump or a water change. See above |
 | 409 | `history_full` | OpenReef already has 250 newer results for this test |
 | 422 | `unknown_job`, `unknown_test` | OpenReef doesn't track that job, or has no such test |
 | 422 | `not_from_here` | The job has its own button in OpenReef |

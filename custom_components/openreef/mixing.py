@@ -266,6 +266,30 @@ def litres_left(cfg: Any, litres: float) -> float:
     return round(max(0.0, mix_vessel_litres(cfg) - litres), 2)
 
 
+def low_water(cfg: Any) -> dict[str, float] | None:
+    """The mix vessel holding less than the keeper's lowest level for its pumps
+    and heater, as the two figures; None while there is enough water or no
+    level is set. Run dry, a pump seizes and a heater cracks, so every start
+    of one asks here first. Judged on the counted litres."""
+    cfg = cfg if isinstance(cfg, dict) else {}
+    vessels = cfg.get("vessels") if isinstance(cfg.get("vessels"), dict) else {}
+    mix_v = vessels.get("mix") if isinstance(vessels.get("mix"), dict) else {}
+    lowest = max(0.0, _f(mix_v.get("lowestLitres")))
+    litres = mix_vessel_litres(cfg)
+    if litres >= lowest:
+        return None
+    return {"litres": round(litres, 2), "lowestLitres": round(lowest, 2)}
+
+
+def low_water_reason(cfg: Any) -> str:
+    """Why the pumps and heater stay off, or empty while they may run."""
+    low = low_water(cfg)
+    if low is None:
+        return ""
+    return (f"The vessel holds {low['litres']:g} L, below your lowest level of "
+            f"{low['lowestLitres']:g} L, so its pumps and heater stay off")
+
+
 def mix_vessel_fresh_litres(cfg: Any) -> float:
     """Fresh RODI that has landed ON standing saltwater since the batch was
     last salted (doc §32) — the litres the next dose is for. The vessel's own
@@ -774,6 +798,8 @@ def mix_guard_reasons(cfg: Any) -> list[str]:
     if contents not in ("rodi", "salt") or litres <= 0:
         reasons.append("The vessel holds no RODI water yet — "
                        "transfer or fill some in first")
+    elif low_water(cfg):
+        reasons.append(low_water_reason(cfg))
     rodi = _rodi_cfg(cfg)
     draw = rodi.get("draw") if isinstance(rodi.get("draw"), dict) else {}
     if draw.get("active") and str(draw.get("destination") or "") == "mix":
@@ -841,6 +867,8 @@ def stir_guard_reasons(cfg: Any, now: datetime) -> list[str]:
         reasons.append("A mix run is under way — its pumps stir the batch from the salt going in")
     elif state not in ("ready", "storing"):
         reasons.append("Nothing to stir — the vessel holds no finished batch")
+    elif low_water(cfg):
+        reasons.append(low_water_reason(cfg))
     until = _parse_iso(batch.get("circulateUntil"))
     if until is not None and until > now:
         mins = max(1, _half_up((until - now).total_seconds() / 60.0))
@@ -954,6 +982,8 @@ def summary(cfg: Any, now: datetime) -> dict[str, Any]:
         "layout": str(cfg.get("layout") or "dual"),
         "batch": state,
         "levels": vessel_levels(cfg),
+        # Below the keeper's lowest level: both figures, else None.
+        "lowWater": low_water(cfg),
         "dose": _dose(litres),
         "doseGuide": guide,
         # The keeper's measure, or None for a grams keeper (doc §33).
