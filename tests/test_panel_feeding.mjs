@@ -469,6 +469,21 @@ test("log intent labels distinguish explicit extras, automatic delivery and unsp
   }
 });
 
+test("a colony harvest reads by its size word and an old batch is marked past its best", async () => {
+  const data = summary();
+  data.rows[0] = { ...data.rows[0], name: "Live Brine shrimp colony", amount: null, size: "medium", sourceLabel: "Colony", how: "hand", slot: "" };
+  data.rows[1] = { ...(data.rows[1] || data.rows[0]), id: "old-brine", name: "Live brine", amount: 300, unit: "ml", size: undefined, pastBest: true, how: "hand", slot: "" };
+  data.totals.push({ foodId: "culture-species:brine_adult", name: "Live Brine shrimp colony", unit: "ml", amount: null, feeds: 1, sized: 1, unknownAmount: 0, live: true, sources: [] });
+  const p = await panel(data);
+  const log = p._feedingOverviewLog();
+  assert(log.includes("Live Brine shrimp colony · Medium harvest"), "the size word is the quantity");
+  assert(!log.includes("Quantity unrecorded"), "a size word is not a missing quantity");
+  assert(/Live brine · 300 ml<\/strong><small>[^<]*past its best/.test(log), "an old batch fed to the tank says so in the log");
+  assert(p._feedingTimelineButton({ key: "k", name: "Colony", clock: "01:09", kind: "record", status: "done", how: "hand", amount: null, unit: "ml", size: "medium" }, { named: true }).includes("01:09 · Medium harvest"), "the timeline uses the size word too");
+  const overview = p._feedingOverview();
+  assert(overview.includes("Logged by size") && !/Live Brine shrimp colony<\/span><strong>Quantity unrecorded/.test(overview), "the total says how it was logged");
+});
+
 test("food preferences save custom portions and explicitly classify native live liquid", async () => {
   const p = await panel(); let sent;
   p._feedingCommand = (message) => { sent = message; };

@@ -36,10 +36,14 @@ TINTS: tuple[str, ...] = ("green", "clearing", "clear")
 # harvest colour; off (grey, yellow, brown) is a sign in itself — never
 # harvest an off-colour vessel into anything. Every reader asks tints_for().
 PHYTO_TINTS: tuple[str, ...] = ("pale", "green", "dark", "off")
-ALL_TINTS: tuple[str, ...] = TINTS + PHYTO_TINTS
+# The brine shrimp colony reads its FOOD too, on its own words: the feed keeps
+# the water "lightly but not densely coloured" (Reefphyto, Brine Shrimp Feed),
+# so light is the target, dense is "let it clear", clear is hungry.
+BRINE_TINTS: tuple[str, ...] = ("dense", "light", "clear")
+ALL_TINTS: tuple[str, ...] = TINTS + PHYTO_TINTS + tuple(t for t in BRINE_TINTS if t not in TINTS)
 # bottle = a lit carboy / the Reefphyto 4 L container; reactor = a purpose-
 # built lit tube with a drain tap (drawn differently, same clocks).
-VESSEL_KINDS: tuple[str, ...] = ("cone", "tub", "jar", "bottle", "reactor")
+VESSEL_KINDS: tuple[str, ...] = ("cone", "tub", "jar", "bottle", "reactor", "cylinder")
 # Vessels with a bottom draw-off (0.7.211): the hatchery cone's tip and a
 # column reactor's drain tap (the Clear Tides P360) — the settled detritus
 # is bled off before the harvest; a tub or a jar has nowhere to bleed from.
@@ -110,9 +114,12 @@ PH_TREND_DAYS = 3                  # daily pH maxima compared over this many day
 PH_FLAT_DELTA = 0.05               # pH per day under which the curve is flat
 LEARN_SAMPLES = 3          # rolling window, the hatch clock's contract
 SLOW_FACTOR = 1.5          # two slower clearing observations prompt inspection
-# Supplier-specific soak default; storage/boost windows are scheduling estimates,
-# not assays of DHA or viability. See docs/cultures-audit-2026-09-10.md.
-ENRICH_SOAK_H = 6.0
+# The rotifer soak's default for a vessel that has never saved one: the top
+# of Reefphyto's "2–4 hours for rotifers" (Rotifer & Artemia Enrichment page,
+# read 2026-12-29). A saved soak time is the keeper's and is left alone.
+# Storage/boost windows are scheduling estimates, not assays of DHA or
+# viability. See docs/cultures-audit-2026-09-10.md.
+ENRICH_SOAK_H = 4.0
 ENRICH_DROPS = 3
 ENRICH_DROP_ML = 0.05
 BOOST_WARM_H = 8.0
@@ -128,6 +135,23 @@ STARTER_PPT = 27.0             # culture target only; NEVER a measured shipping 
 ACCLIMATE_STEP_PPT = 5.0       # FAO flags transfers differing by more than 5 ppt
 ACCLIMATE_WAIT_MIN = 15       # handling guideline, not a validated acclimation time
 ACCLIMATE_STEPS_MAX = 4
+# The standing brine shrimp colony. A harvest is netted by hand and logged in
+# these words only: never a count of shrimp, a volume or a dose.
+HARVEST_SIZES: tuple[str, ...] = ("small", "medium", "large")
+BRINE_TINT_WORDS = {"dense": "densely coloured", "light": "lightly coloured", "clear": "clear"}
+# How many nauplii a colony vessel is stocked to, as a guide. Planas et al.
+# 2017, "Ongrowing and enhancement of n-3 HUFA profile in adult Artemia:
+# short- vs long-time enrichment" (abstract, as indexed at
+# agris.fao.org/search/en/records/679ba4ca969e37f4376eec9b; the full text was
+# not open to read) grew Artemia to adult in 25-100 L from 1, 2 and 3 nauplii
+# per ml and report the intermediate density as best overall. FAO Fisheries Technical Paper 361
+# section 4.4 gives 5,000 larvae per litre (5 per ml) as the ceiling for a
+# stagnant batch culture "without interference on survival".
+COLONY_STOCK_NAUPLII_PER_ML = 2.0
+# Nauplii count towards that figure while they grow out: adult "in about two
+# weeks" at 25-28 C (Reefphyto, Brine Shrimp Feed). The same two weeks set
+# the preset's first harvest.
+COLONY_GROW_OUT_DAYS = 14.0
 
 # Species presets. tempMin/MaxC = the productive band; tempHardMaxC = the
 # line above which the copy stops advising and starts warning (Reece's
@@ -158,7 +182,7 @@ SPECIES: tuple[dict[str, Any], ...] = (
      "purgeMl": 50.0,
      "tintTarget": "leafy green — spinach, not pea soup",
      "feedProduct": "Rotifer Feed Concentrate",
-     "enrichSoakH": 6.0, "enrichDrops": "1–5", "boostWarmH": 8.0, "boostColdH": 24.0,
+     "enrichSoakH": ENRICH_SOAK_H, "enrichDrops": "1–5 per 3 L", "boostWarmH": 8.0, "boostColdH": 24.0,
      "note": "Room temperature, no light, an open rigid airline to the cone tip at 1–2 bubbles/s "
              "(no airstone). Feed the concentrate to a leafy green, little and often: inspect "
              "activity when clear, and check before adding food when still green. Before a harvest: air off, settle, bleed "
@@ -236,6 +260,37 @@ SPECIES: tuple[dict[str, Any], ...] = (
              "3–4 splits. Its own airline, syringe and jug — never the rotifer kit. The bottle keeps "
              "2–3 weeks in the fridge, shaken every day or two; the starter itself is best used "
              "within four weeks. Tint and days do not count cells."},
+    # The standing brine shrimp colony: adult Artemia grown on from hatched
+    # nauplii, netted by hand straight into the tank. One colony, topped up
+    # from later batches, so it has no single age. Sources: Reefphyto's Brine
+    # Shrimp Feed page (adult in about two weeks at 25-28 C, fed daily to a
+    # light colour) and FAO Fisheries Technical Paper 361 section 4.4
+    # (25-28 C optimal; soluble waste leaves only by diluting the water).
+    # The weekly harvest and the weekly 25 % water change are reminder
+    # defaults for the keeper to change, not measured figures. No heat tiers:
+    # no source read here gives a limit, so the copy only advises the band.
+    {"id": "brine_adult", "name": "Brine shrimp colony", "kind": "brine",
+     "latin": "Artemia",
+     "vesselKind": "cylinder",
+     "tempMinC": 25.0, "tempMaxC": 28.0,
+     "salinityPpt": 35.0,
+     "feedIntervalH": 24.0,
+     "harvestIntervalDays": 7.0,
+     "restartIntervalDays": 0.0,
+     "waterChangeIntervalDays": 7.0, "waterChangePct": 25.0,
+     "firstHarvestDays": COLONY_GROW_OUT_DAYS, "splitMinAgeDays": 0.0,
+     "sieveUm": 0, "adultSieveUm": 0, "bottleShelfDays": 0.0,
+     "purgeMl": 0.0,
+     "tintTarget": "lightly coloured, never dense",
+     "feedProduct": "Brine Shrimp Feed",
+     "enrichSoakH": 0.0, "enrichDrops": "", "boostWarmH": 0.0, "boostColdH": 0.0,
+     "note": "Adult brine shrimp, grown on from hatched nauplii. Tank water, gentle air, 25–28 °C. "
+             "Feed daily to a light colour, never a dense one. Uneaten food and moults foul the "
+             "water easily: if it is densely coloured, let it clear before you feed again. Change "
+             "some water every week, and sooner after any warning sign. Adults come in about two "
+             "weeks. Net what the tank will eat and feed it straight in. Top up from a later "
+             "batch whenever you like; a colony may also breed by itself. Enrichment never goes "
+             "in the colony: netted adults soak in a separate small tub."},
 )
 _SPECIES_BY_ID = {s["id"]: s for s in SPECIES}
 CADENCE_FIELDS: tuple[str, ...] = (
@@ -269,10 +324,17 @@ def species_kind(species_id: Any) -> str:
     return str(species_preset(species_id).get("kind") or "rotifer")
 
 
+def takes_phyto_doses(species_id: Any) -> bool:
+    """A rotifer or pod jar: a vessel a phyto split or a home bottle can feed.
+    The brine colony is fed by eye to a light colour and takes no ml dose."""
+    return species_kind(species_id) in ("rotifer", "copepod")
+
+
 def tints_for(species_id: Any) -> tuple[str, ...]:
     """The tint scale a species is read on: the food in the water for the
     animals, the culture's own colour for phyto (§5.1) — every reader asks."""
-    return PHYTO_TINTS if species_kind(species_id) == "phyto" else TINTS
+    kind = species_kind(species_id)
+    return PHYTO_TINTS if kind == "phyto" else BRINE_TINTS if kind == "brine" else TINTS
 
 
 def signs_for(species_id: Any) -> tuple[str, ...]:
@@ -281,8 +343,10 @@ def signs_for(species_id: Any) -> tuple[str, ...]:
 
 def phyto_seed_tint(species_id: Any) -> str:
     """The water's colour the moment a ceremony ends: an animal's jar is fed
-    (green); a freshly seeded or split phyto vessel is diluted (pale)."""
-    return "pale" if species_kind(species_id) == "phyto" else "green"
+    (green); a freshly seeded or split phyto vessel is diluted (pale); a
+    brine colony has not been looked at yet (blank)."""
+    kind = species_kind(species_id)
+    return "pale" if kind == "phyto" else "" if kind == "brine" else "green"
 
 
 def cadence_for(species_id: Any, overrides: Any) -> dict[str, float]:
@@ -305,7 +369,8 @@ def cadence_for(species_id: Any, overrides: Any) -> dict[str, float]:
         merged["feedIntervalH"] = _f(preset["feedIntervalH"])
     if merged["harvestIntervalDays"] <= 0:
         merged["harvestIntervalDays"] = _f(preset["harvestIntervalDays"])
-    merged["harvestPct"] = merged["harvestPct"] or _f(preset["harvestPct"])
+    if "harvestPct" in merged:              # a netted colony harvest has no percentage
+        merged["harvestPct"] = merged["harvestPct"] or _f(preset["harvestPct"])
     for key, (lo, hi) in CADENCE_CAPS.items():
         if key in merged:
             merged[key] = min(hi, max(lo, merged[key]))
@@ -350,6 +415,39 @@ def harvest_ready(state: dict[str, Any], *, phyto: bool = False) -> bool:
                 and (state.get("restart") or {}).get("reason") not in ("sign", "slow")
                 and (state.get("waterChange") or {}).get("reason") != "sign"
                 and (not phyto or harvest.get("reason") == "dark"))
+
+
+def colony_stocked_nauplii(history: Any, now: datetime) -> dict[str, Any]:
+    """Nauplii put into the colony that are still growing out: every start
+    and top-up of the current run inside COLONY_GROW_OUT_DAYS. ``known`` is
+    False when one of those rows carried no hatch figures."""
+    total, known = 0.0, True
+    for at, row in reversed(_chronological(history)):
+        if at > now:
+            continue
+        event = row.get("event")
+        if event == "crashed" or (now - at).total_seconds() > COLONY_GROW_OUT_DAYS * 86400:
+            break
+        if event in ("seeded", "topup") and _f(row.get("ml")) > 0:
+            if _f(row.get("nauplii")) > 0:
+                total += _f(row.get("nauplii"))
+            else:
+                known = False
+    return {"nauplii": round(total), "known": known}
+
+
+def colony_stock_guide(volume_l: Any, nauplii_per_ml: Any, history: Any, now: datetime) -> dict[str, Any]:
+    """How much of a batch to grow on, in ml: the room left under
+    COLONY_STOCK_NAUPLII_PER_ML for this vessel, at the batch's own estimated
+    density. A guide the keeper may overrule. With no hatch figures for the
+    batch, or for something already put in, it suggests nothing."""
+    volume, density = _f(volume_l), _f(nauplii_per_ml)
+    stocked = colony_stocked_nauplii(history, now)
+    if volume <= 0 or density <= 0 or not stocked["known"]:
+        return {"available": False, "ml": None, "naupliiPerMl": round(density) if density > 0 else None}
+    room = max(0.0, COLONY_STOCK_NAUPLII_PER_ML * volume * 1000.0 - stocked["nauplii"])
+    return {"available": True, "ml": math.floor(room / density), "naupliiPerMl": round(density),
+            "targetPerMl": COLONY_STOCK_NAUPLII_PER_ML, "stockedNauplii": stocked["nauplii"]}
 
 
 def culture_state(jar: dict[str, Any], now: datetime) -> dict[str, Any]:
@@ -443,7 +541,7 @@ def culture_state(jar: dict[str, Any], now: datetime) -> dict[str, Any]:
                                "at": (sign_at if signed else now).isoformat(),
                                "hoursOverdue": round((now - sign_at).total_seconds() / 3600, 1) if signed else 0.0,
                                "reason": "sign" if signed else "slow"})
-    elif species["kind"] == "copepod" and cad["waterChangePct"] > 0 and sign_at is not None \
+    elif species["kind"] in ("copepod", "brine") and cad["waterChangePct"] > 0 and sign_at is not None \
             and wc_anchor <= sign_at <= now:
         out["waterChange"] = {"available": True, "due": True, "at": sign_at.isoformat(),
                               "hoursUntil": 0.0, "hoursOverdue": round(max(0.0, (now - sign_at).total_seconds() / 3600.0), 1),
@@ -451,7 +549,7 @@ def culture_state(jar: dict[str, Any], now: datetime) -> dict[str, Any]:
     # A species with a percentage but no interval changes water on a SIGN
     # (drift, ammonia, cloudy water) — no clock, but the ceremony exists.
     out["waterChangeOnDemand"] = (cad["waterChangeIntervalDays"] <= 0 < cad["waterChangePct"])
-    out["splitEligible"] = (age_days >= _f(species["splitMinAgeDays"])
+    out["splitEligible"] = (species["kind"] != "brine" and age_days >= _f(species["splitMinAgeDays"])
                             and str(state.get("lastTint") or "") in ("green", "clearing")
                             and not signed and not slow)
     # The next chore the keeper should expect (soonest "at"), due ones first.
@@ -1408,6 +1506,16 @@ def feed_advice(tint: Any, feed_clock: dict[str, Any], harvest_clock: Any = None
     Tint and elapsed time do not measure population, oxygen or ammonia."""
     tint = str(tint or "")
     due = bool(feed_clock.get("due"))
+    if species_kind(species_id) == "brine":
+        if tint == "dense":
+            return {"action": "skip" if due else "wait",
+                    "reason": "densely coloured — let it clear before you feed again"}
+        if tint == "light":
+            return {"action": "feed_now" if due else "wait",
+                    "reason": "lightly coloured — on target; feed enough to keep it so"}
+        if tint == "clear":
+            return {"action": "feed_now", "reason": "clear — feed until the water is lightly coloured"}
+        return {"action": "check" if due else "wait", "reason": "no colour logged yet — look at the water before feeding"}
     if species_preset(species_id)["kind"] == "rotifer" and isinstance(harvest_clock, dict) and harvest_clock.get("due") and _f(harvest_interval_h) > 0 \
             and _f(harvest_clock.get("hoursOverdue")) >= _f(harvest_interval_h):
         return {"action": "harvest_first",
@@ -1430,19 +1538,20 @@ def temperature_advice(temp_c: Any, species_id: Any) -> dict[str, Any]:
     middle tier (warn 28 / act 30 / critical 32 for Tigriopus).
     These precautionary tiers do not measure animal tolerance or water quality."""
     species = species_preset(species_id)
+    hard = species.get("tempHardMaxC")      # the colony's preset has no heat tiers
     base = {"minC": species["tempMinC"], "maxC": species["tempMaxC"],
-            "hardMaxC": species["tempHardMaxC"],
-            "actC": species.get("tempActC", species["tempHardMaxC"]),
-            "criticalC": species.get("tempCriticalC", species["tempHardMaxC"])}
+            "hardMaxC": hard,
+            "actC": species.get("tempActC", hard),
+            "criticalC": species.get("tempCriticalC", hard)}
     try:
         t = float(temp_c)
     except (TypeError, ValueError):
         return {"available": False, "status": "unknown", "tempC": None, "act": False, **base}
     if isinstance(temp_c, bool) or not math.isfinite(t) or not -50 <= t <= 60:
         return {"available": False, "status": "unknown", "tempC": None, "act": False, **base}
-    if t >= _f(base["criticalC"]):
+    if base["criticalC"] is not None and t >= _f(base["criticalC"]):
         status = "critical"
-    elif t >= _f(species["tempHardMaxC"]):
+    elif hard is not None and t >= _f(hard):
         status = "hot"
     elif t > _f(species["tempMaxC"]):
         status = "warm"
@@ -1451,7 +1560,7 @@ def temperature_advice(temp_c: Any, species_id: Any) -> dict[str, Any]:
     else:
         status = "ok"
     return {"available": True, "status": status, "tempC": round(t, 1),
-            "act": t >= _f(base["actC"]), **base}
+            "act": base["actC"] is not None and t >= _f(base["actC"]), **base}
 
 
 def water_care_guide(jar: dict[str, Any], mix_ppt: Any, ml: Any = None, *,
@@ -1548,7 +1657,7 @@ def harvest_guide(jar: dict[str, Any], mix_ppt: Any = 35.0, ml: Any = None,
     """Harvest volume is separate from the purge; replace both withdrawals.
     Stage C: ``phyto_ml`` at ``phyto_ppt`` rides the refill (the three-way jug)."""
     cad = cadence_for(jar.get("species"), jar.get("cadence"))
-    harvest = round(_f(ml, _f(jar.get("volumeL")) * cad["harvestPct"] * 10), 1)
+    harvest = round(_f(ml, _f(jar.get("volumeL")) * cad.get("harvestPct", 0.0) * 10), 1)
     purge = max(0.0, _f(jar.get("purgeMl"))) if jar.get("vesselKind") in PURGE_VESSELS else 0.0
     refill = refill_guide((harvest + purge) / 1000, 100, jar.get("salinityPpt"), mix_ppt, phyto_ml, phyto_ppt)
     removal_pct = (harvest + purge) / max(1.0, _f(jar.get("volumeL")) * 1000) * 100
@@ -1676,7 +1785,7 @@ def rig_state(jars: Any, bottle: Any) -> dict[str, Any]:
             "scaleUp": bool(guide.get("scaleUp")),
         })
     for j in jars:
-        if str(j.get("kind") or "") == "phyto":
+        if str(j.get("kind") or "") in ("phyto", "brine"):   # the colony stands apart from the rack
             continue
         v = _vessel(j)
         if v["kind"] == "tub":
@@ -2233,7 +2342,7 @@ def risk_line(jar: dict[str, Any], st: dict[str, Any], temp: dict[str, Any], now
 # --------------------------------------------------------------------------- #
 def soak_state(started_iso: Any, soak_h: Any, warm_h: Any, now: datetime) -> dict[str, Any]:
     """Where the enrichment portion sits: ``none``, ``soaking`` (percent and
-    hours left), ``done`` (rinse and bottle — the warm boost window is
+    hours left), ``done`` (ready to bottle — the warm boost window is
     ticking) or ``fading`` (the warm window is spent; bottle it anyway, it is
     still live food, just no longer enriched food)."""
     started = _parse_iso(started_iso)

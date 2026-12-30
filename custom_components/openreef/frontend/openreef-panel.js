@@ -582,6 +582,7 @@ class OpenReefPanel extends HTMLElement {
 
   _setDirty(dirty = true) {
     this._configDirty = dirty;
+    if (!dirty) this._culturesSpeciesTries = {};
     const saveButton = this.shadowRoot.querySelector("[data-action='save']");
     if (saveButton) saveButton.textContent = dirty ? "Save changes" : "Saved";
     const saveState = this.shadowRoot.querySelector(".save-state");
@@ -2124,6 +2125,8 @@ class OpenReefPanel extends HTMLElement {
       if (action === "cultures-add-phyto") this._culturesAddJar("nanno");
       if (action === "nps-product-shaken") this._npsCall({ type: "openreef/consumable_mark_shaken", product_id: id },
         "Shaken — the bottle's stir clock restarted.");
+      if (action === "cultures-colony-harvest") this._culturesColonyHarvest(id, target.dataset.size);
+      if (action === "nps-resolve-guide") this._brineResolveUseGuide();
       if (action === "cultures-fed") this._culturesLog(id, true, false);
       if (action === "cultures-looked") this._culturesLog(id, false, false);
       if (action === "cultures-skip-feed") this._culturesLog(id, false, false, "", true);
@@ -2148,16 +2151,16 @@ class OpenReefPanel extends HTMLElement {
       if (action === "cultures-add-jar") this._culturesAddJar();
       if (action === "cultures-remove-jar") this._culturesRemoveJar(id);
       if (action === "cultures-add-reminders") this._culturesSeedReminders();
-      if (action === "nps-discard-brine") this._npsCall({ type: "openreef/nps_reservoir_discard" },
-        "Old brine discarded — the container is empty and ready for the fresh batch.");
+      if (action === "nps-brine-resolve") this._brineResolveOpen(id);
+      if (action === "nps-resolve-close") { this._brineResolve = null; this._render(); }
+      if (action === "nps-resolve-all") this._brineResolveAll(target.dataset.to);
+      if (action === "nps-resolve-log") this._brineResolveSubmit();
       if (action === "nps-fridge-in") this._npsCall({ type: "openreef/nps_fridge_bottle", action: "fill" },
         "Drained into the feeding bottle — its clock runs at the 48 h rate from now.");
       if (action === "nps-fridge-feed") this._npsCall({ type: "openreef/nps_fridge_bottle", action: "feed", ...(target.dataset.slot ? { slot: target.dataset.slot } : {}) },
         target.dataset.slot ? `Fed from the bottle — filed as the ${target.dataset.slot} feed.` : "Fed from the bottle — logged.");
       if (action === "nps-fridge-return") this._npsCall({ type: "openreef/nps_fridge_bottle", action: "return" },
         "Bottle poured back into the container — the cold hours stay banked.");
-      if (action === "nps-fridge-empty") this._npsCall({ type: "openreef/nps_fridge_bottle", action: "empty" },
-        "Feeding bottle emptied.");
       if (action === "nps-enrich") this._npsCall({ type: "openreef/nps_hatch_enrich" },
         "Enrichment engaged on the loaded brine — the dose reminder is anchored to this batch's age. The running hatch is untouched.");
       if (action === "nps-enrich-loaded") this._npsCall({ type: "openreef/nps_enrich_loaded" },
@@ -2259,6 +2262,13 @@ class OpenReefPanel extends HTMLElement {
       const id = target.dataset.id;
       const field = target.dataset.field;
       const value = target.type === "checkbox" ? target.checked : target.type === "number" ? Number(target.value) : target.value;
+
+      if (target.dataset.brineResolve && this._brineResolve) {
+        this._brineResolve[target.dataset.brineResolve] = target.value;
+        if (target.dataset.brineResolve === "discard") this._brineResolve.discardTyped = true;
+        this._brineResolveRefresh();
+        return;
+      }
 
       if (target.dataset.culturesCareField) {
         const jarId = target.dataset.culturesCareJar, kind = target.dataset.culturesCareKind;
@@ -3073,6 +3083,24 @@ class OpenReefPanel extends HTMLElement {
           jar.cadence = jar.cadence || {};
           jar.cadence[field] = Math.max(0, Number(value) || 0);
         } else if (field === "species") {
+          const kinds = [jar.species, value].map((sid) => (this._culturesPresetFallback(sid) || {}).kind);
+          if (kinds.includes("brine") && kinds[0] !== kinds[1]) {
+            // A vessel changed to or from the colony starts with no reminders:
+            // the old species' chores and their history are not the new one's.
+            // Trying the other species and changing back before a save
+            // puts back the name and the reminders the try took.
+            const tries = this._culturesSpeciesTries || (this._culturesSpeciesTries = {});
+            const tried = tries[id];
+            const dropped = this._culturesDropReminders(id);
+            if (tried && tried.species === value) {
+              for (const bucket of ["tasks", "completions"]) Object.assign(this._config.maintenance[bucket] || (this._config.maintenance[bucket] = {}), tried[bucket]);
+              if (jar.name === "Brine colony") jar.name = tried.name;
+              delete tries[id];
+            } else {
+              tries[id] = { species: jar.species, name: jar.name, ...dropped };
+              if (kinds[1] === "brine" && /^(Rotifers [A-Z]|Culture( \d+)?)$/.test(jar.name || "")) jar.name = "Brine colony";
+            }
+          }
           jar.species = value;
           // A new species means its own cadence — overrides from the old one
           // would silently run a copepod jar on rotifer clocks.
@@ -8506,6 +8534,7 @@ class OpenReefPanel extends HTMLElement {
         ${this._coralDiaryOpen ? this._coralDiaryDialog() : ""}
         ${this._coralCheckinOpen ? this._coralCheckinDialog() : ""}
         ${this._cultureIndexOpen ? this._cultureIndexDialog() : ""}
+        ${this._brineResolve ? this._brineResolveDialog() : ""}
         ${this._coralFeedOpen ? this._coralFeedDialog() : ""}
         ${this._npsLibraryDialogOpen ? this._npsLibraryDialog() : ""}
         ${this._maintenanceTasksDialogOpen ? this._maintenanceTasksDialog() : ""}
@@ -10973,6 +11002,13 @@ class OpenReefPanel extends HTMLElement {
     return Number(value).toLocaleString(undefined, { maximumFractionDigits: 2 });
   }
 
+  // A colony harvest is logged by a size word, never an amount.
+  _feedingRowQuantity(row) {
+    const size = String(row?.size || "");
+    if (row?.amount == null && size) return `${size[0].toUpperCase()}${size.slice(1)} harvest`;
+    return this._feedingQuantity(row?.amount, row?.unit);
+  }
+
   _feedingQuantity(amount, unit) {
     if (amount == null || !Number.isFinite(Number(amount))) return "Quantity unrecorded";
     const n = Number(amount);
@@ -11378,7 +11414,7 @@ class OpenReefPanel extends HTMLElement {
     return `<article class="panel stack feed-overview-log"><div class="feed-overview-head"><h3>Feeding log</h3><small>Actual feeding times</small></div>
       ${shown.length ? shown.map((row) => `<div class="feed-overview-log-row ${row.undone ? "undone" : ""}">
         <small>${esc(row.date === st.data?.date ? "Today" : row.date)}<br>${esc(row.time || "")}</small>
-        <div><strong>${esc(row.name)} · ${esc(this._feedingQuantity(row.amount, row.unit))}</strong><small>${esc(row.sourceLabel || row.from || row.source || "")}${row.slot && row.slot !== "extra" ? ` · ${esc(row.slot === "anytime" ? "Any-time" : row.slot)} slot${row.plannedAmount != null ? ` · ${esc(this._feedingQuantity(row.plannedAmount, row.unit))} planned` : ""}` : row.how === "pump" || row.drip ? " · Automatic feed" : row.extra === true ? " · Extra feed" : " · Recorded feed"}${row.undone ? " · Undone" : ""}</small></div>
+        <div><strong>${esc(row.name)} · ${esc(this._feedingRowQuantity(row))}</strong><small>${esc(row.sourceLabel || row.from || row.source || "")}${row.pastBest ? " · past its best" : ""}${row.slot && row.slot !== "extra" ? ` · ${esc(row.slot === "anytime" ? "Any-time" : row.slot)} slot${row.plannedAmount != null ? ` · ${esc(this._feedingQuantity(row.plannedAmount, row.unit))} planned` : ""}` : row.how === "pump" || row.drip ? " · Automatic feed" : row.extra === true ? " · Extra feed" : " · Recorded feed"}${row.undone ? " · Undone" : ""}</small></div>
         <div class="button-row">${row.editable && !row.undone ? `<button class="secondary compact-button" data-action="feeding-overview-edit" data-id="${esc(row.id)}" ${st.busy ? "disabled" : ""}>Edit</button>` : ""}${row.undoable && !row.undone ? `<button class="secondary compact-button" data-action="feeding-overview-undo" data-id="${esc(row.id)}" ${st.busy ? "disabled" : ""}>Undo</button>` : ""}</div></div>`).join("") : `<p class="hint">No feeding records in this period.</p>`}
       ${rows.length > shown.length ? `<button class="secondary compact-button" data-action="feeding-overview-more">Show more (${rows.length - shown.length})</button>` : ""}
       ${st.data?.truncated ? `<small>The newest entries are shown here; totals include all retained records in this period.</small>` : ""}</article>`;
@@ -11423,7 +11459,7 @@ class OpenReefPanel extends HTMLElement {
     const selected = this._feedingState().timelineSelected === event.key;
     const suggested = named && (this._feedingState().data?.rotation?.suggestedFoodIds || []).includes(event.foodId);
     const method = event.how === "pump" ? "Pump" : event.how === "system" ? "Equipment" : "By hand";
-    const quantity = event.kind === "context" && event.amount == null ? "" : this._feedingQuantity(event.amount, event.unit);
+    const quantity = event.kind === "context" && event.amount == null ? "" : this._feedingRowQuantity(event);
     return `<button class="feed-timeline-event ${esc(event.status)}" data-action="feeding-overview-timeline-event" data-id="${esc(event.key)}" aria-pressed="${selected}" aria-label="${esc(`${event.name} · ${event.clock} · ${quantity} · ${this._feedingTimelineStatus(event)} · ${method}`)}"${style ? ` style="${style}"` : ""}>
       ${named ? `<strong>${esc(event.name)}</strong>` : ""}<span>${esc(event.clock)}${quantity ? ` · ${esc(quantity)}` : ""}</span>
       <small>${esc(this._feedingTimelineStatus(event))} · ${method}</small>${suggested ? `<small class="feed-rotation-suggested">Suggested today</small>` : ""}</button>`;
@@ -11479,7 +11515,7 @@ class OpenReefPanel extends HTMLElement {
     const slot = event.slot && event.slot !== "extra" ? `${event.slot === "anytime" ? "Any-time" : event.slot} slot${event.plannedAmount != null ? ` · ${this._feedingQuantity(event.plannedAmount, event.unit)} planned` : ""}` : event.extra ? "Extra feed · does not complete a planned slot" : "";
     return `<div class="feed-timeline-card stack" data-feeding-timeline-card tabindex="-1" role="region" aria-label="Feed details">
       <div class="feed-overview-head"><strong>${esc(event.name)} · ${esc(event.clock)}</strong><button class="secondary compact-button" data-action="feeding-overview-timeline-event" data-id="${esc(event.key)}" aria-label="Close feed details">Close</button></div>
-      <span>${esc(this._feedingTimelineStatus(event))}${event.kind !== "context" || event.amount != null ? ` · ${esc(this._feedingQuantity(event.amount, event.unit))}${event.kind === "context" && event.how === "pump" ? " scheduled" : ""}` : ""}</span>
+      <span>${esc(this._feedingTimelineStatus(event))}${event.kind !== "context" || event.amount != null ? ` · ${esc(this._feedingRowQuantity(event))}${event.kind === "context" && event.how === "pump" ? " scheduled" : ""}` : ""}</span>
       <small>${esc(event.sourceLabel || event.from || event.source || "By hand")}${slot ? ` · ${esc(slot)}` : ""}</small>
       ${event.drip ? `<small>Running daily pump total; the individual delivery times are not recorded here.</small>` : ""}
       ${event.note ? `<small>${esc(event.note)}</small>` : ""}${event.truce ? `<small>Equipment pause after this dose: ${esc(event.truce)}</small>` : ""}
@@ -11521,7 +11557,7 @@ class OpenReefPanel extends HTMLElement {
     if (!data) return `<section class="stack feed-overview">${head}${notice}${this._feedingEditor()}<article class="panel"><p class="hint">${st.loading ? "Loading feeding records…" : "Feeding records will appear here."}</p></article></section>`;
     const foods = this._feedingFoods(), totals = data.totals || [];
     const cards = totals.map((total) => `<button class="feed-overview-total" data-action="feeding-overview-detail" data-id="${esc(total.foodId)}" aria-pressed="${st.selected === total.foodId}">
-      <span>${esc(total.name)}</span><strong>${esc(this._feedingQuantity(total.amount, total.unit))}</strong><small>${Number(total.feeds) || 0} recorded feeds${total.unknownAmount ? ` · ${Number(total.unknownAmount)} unquantified` : ""}</small>
+      <span>${esc(total.name)}</span><strong>${esc(total.amount == null && total.sized && !total.unknownAmount ? "Logged by size" : this._feedingQuantity(total.amount, total.unit))}</strong><small>${Number(total.feeds) || 0} recorded feeds${total.unknownAmount ? ` · ${Number(total.unknownAmount)} unquantified` : ""}</small>
       ${total.live && total.unit === "ml" && total.tankVolumePct != null ? `<small class="feed-overview-percent">${esc(this._feedingPercent(total.tankVolumePct))} of tank volume added</small>` : ""}</button>`).join("");
     const selected = totals.find((total) => total.foodId === st.selected);
     const selectedFood = this._feedingFood(st.selected);
@@ -11753,7 +11789,7 @@ class OpenReefPanel extends HTMLElement {
     const confirmation = review && available ? `
       <p>${empty
         ? `Confirm that you physically emptied the old brine before harvesting ${this._escape(name)}. The handling clock will start from ${this._escape(at)}, when that harvest was logged. Recorded volume and water use stay unchanged.`
-        : `Undo the harvest from ${this._escape(name)} at ${this._escape(at)}? This restores its previous batch, container contents and water accounting. You can then log a discard and harvest again.`}</p>
+        : `Undo the harvest from ${this._escape(name)} at ${this._escape(at)}? This restores its previous batch, container contents and water accounting. You can then log where the old brine went and harvest again.`}</p>
       <div class="button-row"><button class="secondary compact-button" data-action="nps-hatch-repair-save" data-id="${empty ? "emptied" : "undo"}"${pending ? " disabled" : ""}>${pending ? "Saving…" : empty ? "Yes, I emptied it — correct the clock" : "Yes, undo this harvest"}</button>
       <button class="secondary compact-button" data-action="nps-hatch-repair-cancel"${pending ? " disabled" : ""}>Cancel</button></div>` : `
       <p>Latest harvest: ${this._escape(name)} · ${this._escape(at)}.</p>
@@ -11786,7 +11822,7 @@ class OpenReefPanel extends HTMLElement {
       if (result?.config) this._config = result.config;
       this._nps.message = action === "emptied"
         ? "Corrected — the container clock now starts at the logged harvest time."
-        : "Harvest undone — the previous batch and container records are restored. Log the discard before harvesting again.";
+        : "Harvest undone — the previous batch and container records are restored. Log where the old brine went before harvesting again.";
       this._nps.error = "";
       this._npsHarvestRepairReview = "";
       if (this._feedingUi) { this._feedingUi.at = 0; this._feedingLoad(true); }
@@ -12276,7 +12312,8 @@ class OpenReefPanel extends HTMLElement {
             : es.hoursLeft == null
               ? "SOAKING — holding in clean water until instar II (or dose now)"
               : `ENRICHING — ${es.hoursLeft} h of soak left`)
-          : "ENRICHMENT DONE — mesh cycle to rinse, then load" };
+          : this._enrichGuide(this._nps?.summary?.hatchery?.enrichment).rinse
+            ? "ENRICHMENT DONE — mesh cycle to rinse, then load" : "ENRICHMENT DONE — feed without rinsing" };
     }
     if (hs.status === "ready" || hs.status === "overdue") {
       return { ...base, stage: "ready", hatchPct: 100,
@@ -12496,7 +12533,7 @@ class OpenReefPanel extends HTMLElement {
 
   // The enrichment vessel: a beaker mid-soak — oily swirl, bubbles, % of the
   // soak done. Only drawn while a batch is actually enriching.
-  _npsEnrichVesselSvg(state) {
+  _npsEnrichVesselSvg(state, guide) {
     const pct = Math.max(0, Math.min(100, Number(state?.percent) || 0));
     const fillH = Math.round(58 * 0.8);
     const doneish = state?.status === "done" || state?.status === "overdue";
@@ -12511,7 +12548,7 @@ class OpenReefPanel extends HTMLElement {
         <circle cx="58" cy="78" r="1.8" fill="#ffcc80" opacity="0.7" class="nps-bub"></circle>
         <circle cx="52" cy="96" r="2" fill="#ffe0b2" opacity="0.6" class="nps-bub"></circle>
         <text x="52" y="60" text-anchor="middle" font-size="14">🧪</text>
-        <text x="52" y="120" text-anchor="middle" font-size="10" fill="#90a4ae">${this._escape(doneish ? "rinse & load" : `${Math.round(pct)}%`)}</text>
+        <text x="52" y="120" text-anchor="middle" font-size="10" fill="#90a4ae">${this._escape(doneish ? (guide.rinse ? "rinse & load" : "ready to feed") : `${Math.round(pct)}%`)}</text>
       </svg>`;
   }
 
@@ -14000,6 +14037,206 @@ class OpenReefPanel extends HTMLElement {
       available: Number(batch.remainingMl) > 0 && ["fresh", "aging"].includes(freshness?.status) && !soaking };
   }
 
+  // Soak advice follows the linked bottle's own page. Running soaks read the
+  // summary's guide; the settings form reads the shelf library for whatever
+  // bottle is picked, saved or not, by the backend's rule (name and brand).
+  // A bottle with no page figures keeps the cautious rinse.
+  _enrichGuide(block) {
+    return block?.guide && typeof block.guide === "object" ? block.guide : { known: false, rinse: true };
+  }
+
+  _enrichGuideFor(productId, animal) {
+    const product = (this._config?.consumables?.products || {})[productId];
+    const key = (v) => String(v || "").toLowerCase();
+    const item = product && (this._nps?.summary?.library || []).find((p) => p.enrichGuide?.soakH?.[animal]
+      && key(p.name) === key(product.name) && key(p.brand) === key(product.brand));
+    if (!item) return { known: false, rinse: true };
+    const [minH, maxH] = item.enrichGuide.soakH[animal];
+    return { known: true, product: item.name, brand: item.brand, minH, maxH, rinse: !!item.enrichGuide.rinse, dose: item.enrichGuide.dose };
+  }
+
+  // The settings line under a soak field: the page's dose, range and rinse
+  // rule, and the saved time when it sits outside that range. The saved time
+  // itself is the owner's and is never changed here.
+  _enrichGuideHint(guide, animalWord, hours) {
+    if (!guide.known) return "";
+    const outside = Number(hours) < guide.minH || Number(hours) > guide.maxH;
+    return `<small class="awc-hint" data-enrich-guide>${this._escape(guide.brand)}'s page for ${this._escape(guide.product)}: ${this._escape(guide.dose)}. Allow ${this._escape(String(guide.minH))}–${this._escape(String(guide.maxH))} h for ${animalWord}, then ${guide.rinse ? "rinse before feeding" : "feed without rinsing"}.${outside ? ` <strong>This soak is set to ${this._escape(String(hours))} h.</strong> Change it above if you use this bottle.` : ""}</small>`;
+  }
+
+  // "Where did it go?" (the container or the fridge bottle): fed to the tank
+  // by hand, grown on in the colony, thrown away — one batch, split in one go.
+  // The backend decides whether the batch is past its window and holds the
+  // ledgers; this only adds up what the owner typed.
+  _brineResolveBatch(source) {
+    const hatch = this._nps?.summary?.hatchery || {};
+    const served = hatch.resolve?.[source];
+    if (served) return { ...served, colony: (!served.soaking && hatch.resolve.colony) || null, hasColony: !!hatch.resolve.colony };
+    const batch = (source === "bottle" ? hatch.fridgeBottle : hatch.reservoir) || {};
+    return { remainingMl: Number(batch.remainingMl) || 0, pastWindow: batch.freshness?.status === "stale",
+      soaking: false, enriched: !!batch.lastLoadEnriched, colony: null };
+  }
+
+  _brineResolveSums(draft, batch) {
+    const ml = (value) => {
+      const n = Number(value);
+      return Number.isFinite(n) && n > 0 ? Math.round(n * 10) / 10 : 0;
+    };
+    const there = Math.round((Number(batch.remainingMl) || 0) * 10) / 10;
+    const fed = ml(draft.fed), colony = batch.colony ? ml(draft.colony) : 0;
+    const typed = Math.round((fed + colony) * 10) / 10;
+    // A batch past its time has to be placed in full: what is not fed or
+    // grown on is thrown away unless the owner typed their own figure.
+    const discard = batch.pastWindow && !draft.discardTyped
+      ? Math.max(0, Math.round((there - typed) * 10) / 10) : ml(draft.discard);
+    const total = Math.round((typed + discard) * 10) / 10;
+    const left = Math.round((there - total) * 10) / 10;
+    // What a timed pump leaves behind: too little to type, but old brine all the same.
+    const trace = !!batch.pastWindow && there === 0 && Number(batch.remainingMl) > 0;
+    if (trace) return { fed: 0, colony: 0, discard: 0, total: 0, left: 0, ok: true, line: "", there, trace };
+    const ok = total > 0 && (batch.pastWindow ? left === 0 : left >= 0);
+    const line = left < 0 ? `That is ${-left} ml more than is there.`
+      : batch.pastWindow ? (left > 0 ? `${left} ml still to place.` : `Adds up to ${there} ml.`)
+        : total > 0 ? `${left} ml stays, on the clock it has.` : "Enter how much went where.";
+    return { fed, colony, discard, total, left, ok, line, there };
+  }
+
+  _brineResolveOpen(source) {
+    this._brineResolve = { source: source === "bottle" ? "bottle" : "container", fed: "", colony: "", discard: "", discardTyped: false, error: "", busy: false };
+    this._render();
+  }
+
+  _brineResolveAll(to) {
+    const draft = this._brineResolve;
+    if (!draft) return;
+    const there = this._brineResolveSums(draft, this._brineResolveBatch(draft.source)).there;
+    Object.assign(draft, { fed: "", colony: "", discard: "", discardTyped: true, error: "" }, { [to === "fed" ? "fed" : "discard"]: String(there) });
+    this._render();
+  }
+
+  _brineResolveUseGuide() {
+    const draft = this._brineResolve;
+    if (!draft) return;
+    const batch = this._brineResolveBatch(draft.source);
+    if (!batch.colony || !batch.guide?.available) return;
+    draft.colony = String(Math.min(Number(batch.guide.ml) || 0, Number(batch.remainingMl) || 0));
+    draft.error = "";
+    this._render();
+  }
+
+  _brineResolveRefresh() {
+    const draft = this._brineResolve;
+    const root = this.shadowRoot;
+    if (!draft || !root) return;
+    const sums = this._brineResolveSums(draft, this._brineResolveBatch(draft.source));
+    const line = root.querySelector("[data-brine-resolve-line]");
+    if (line) { line.textContent = sums.line; line.dataset.ok = sums.ok ? "1" : "0"; }
+    const discard = root.querySelector('[data-brine-resolve="discard"]');
+    if (discard && !draft.discardTyped && root.activeElement !== discard) discard.value = sums.discard ? String(sums.discard) : "";
+    const log = root.querySelector('[data-action="nps-resolve-log"]');
+    if (log) log.disabled = !sums.ok;
+  }
+
+  async _brineResolveSubmit() {
+    const draft = this._brineResolve;
+    if (!draft || draft.busy) return;
+    const sums = this._brineResolveSums(draft, this._brineResolveBatch(draft.source));
+    if (!sums.ok) { draft.error = sums.line; this._render(); return; }
+    // The answer lands on the hatchery card, where the tap was, not in the
+    // tab's top banner a phone has scrolled past.
+    this._nps.noticeScope = "hatchery";
+    if (this._nps.demo) {
+      this._brineResolve = null;
+      this._nps.message = "Demo view — the buttons are for show. Exit the demo to run the real thing.";
+      this._render();
+      return;
+    }
+    draft.busy = true;
+    try {
+      await this._callWS({ type: "openreef/nps_brine_resolve", source: draft.source,
+        fed_ml: sums.fed, colony_ml: sums.colony, discard_ml: sums.discard });
+      this._brineResolve = null;
+      this._nps.error = "";
+      this._nps.message = sums.trace ? "The trace of old brine is cleared."
+        : [sums.fed ? `${sums.fed} ml fed to the tank` : "", sums.colony ? `${sums.colony} ml grown on` : "",
+          sums.discard ? `${sums.discard} ml thrown away` : ""].filter(Boolean).join(", ") + " — logged.";
+      if (this._feedingUi) { this._feedingUi.at = 0; this._feedingLoad(true); }
+      if (this._cultures) { this._cultures.at = 0; if (this._culturesEnabled()) this._culturesLoadSummary(true); }
+      this._npsLoadSummary(true);
+    } catch (err) {
+      draft.busy = false;
+      draft.error = (err && err.message) || "That didn't work — try again.";
+      this._render();
+    }
+  }
+
+  _brineResolveDialog() {
+    const draft = this._brineResolve;
+    const esc = (v) => this._escape(v == null ? "" : String(v));
+    const batch = this._brineResolveBatch(draft.source);
+    const sums = this._brineResolveSums(draft, batch);
+    const where = draft.source === "bottle" ? "the fridge bottle" : "the container";
+    if (sums.trace) {
+      return `
+      <div class="modal">
+        <section class="wizard brine-resolve-dialog">
+          <button class="close" data-action="nps-resolve-close" aria-label="Close">×</button>
+          <div>
+            <p class="eyebrow" style="margin:0;">Where did it go?</p>
+            <h3 style="margin:2px 0;">A trace of old brine in ${esc(where)}</h3>
+            <small class="muted">Under 0.1 ml, past its time. Clear it so the next batch can go in.</small>
+          </div>
+          ${draft.error ? `<small style="color:var(--error-color,#e5484d)">${esc(draft.error)}</small>` : ""}
+          <div class="button-row">
+            <button class="primary compact-button" data-action="nps-resolve-log">Clear it</button>
+            <button class="secondary compact-button" data-action="nps-resolve-close">Cancel</button>
+          </div>
+        </section>
+      </div>`;
+    }
+    const row = (key, label, hint, value) => `
+      <label class="brine-resolve-row">${esc(label)}<span class="unit"><input type="number" inputmode="decimal" min="0" max="${esc(sums.there)}" step="1" placeholder="0" value="${esc(value)}" data-brine-resolve="${key}"><small class="muted">ml</small></span>${hint ? `<small class="muted">${esc(hint)}</small>` : ""}</label>`;
+    const guide = batch.guide || {};
+    const guideMl = Math.min(Number(guide.ml) || 0, sums.there);
+    // The guide is the room left in the colony at this batch's estimated
+    // density. No hatch figures, no guide: the owner types.
+    const guideLine = !batch.colony ? ""
+      : guide.available && guideMl > 0 ? `<p class="brine-resolve-guide" data-brine-resolve-guide><button class="secondary compact-button" data-action="nps-resolve-guide">Use the guide: ${esc(guideMl)} ml</button><small class="muted">About ${esc(guide.naupliiPerMl)} nauplii per ml by the cyst guide. A guide only: change it if you like.</small></p>`
+        : guide.available ? `<p class="brine-resolve-guide" data-brine-resolve-guide><small class="muted">By the guide the colony has all the nauplii it can raise for now. You can still add some.</small></p>`
+          : `<p class="brine-resolve-guide" data-brine-resolve-guide><small class="muted">No hatch figures to go on, so no guide. Type an amount.</small></p>`;
+    const colonyRow = batch.colony
+      ? row("colony", "Grown on", `into ${batch.colony.name}${batch.colony.running ? "" : ". This starts the colony."}${batch.enriched ? " Net and rinse it first: enrichment stays out of the colony." : ""}`, draft.colony) + guideLine
+      : batch.hasColony ? `<p class="brine-resolve-row muted">Grown on <small>Not while a soak is running. Enrichment never goes in the colony.</small></p>`
+        : `<p class="brine-resolve-row muted" data-brine-resolve-no-colony>Grown on <small>No colony yet. Add a brine shrimp vessel in Culture settings.</small></p>`;
+    return `
+      <div class="modal">
+        <section class="wizard brine-resolve-dialog">
+          <button class="close" data-action="nps-resolve-close" aria-label="Close">×</button>
+          <div>
+            <p class="eyebrow" style="margin:0;">Where did it go?</p>
+            <h3 style="margin:2px 0;">${esc(sums.there)} ml in ${esc(where)}</h3>
+            <small class="muted">${batch.pastWindow ? "This brine is past its time. Say where all of it went." : "Move some. The rest stays where it is."}</small>
+          </div>
+          ${batch.soaking ? `<small class="awc-hint">A soak is running. ${batch.pastWindow ? "Logging this batch ends it." : "Finish or cancel it first, or throw it all away."}</small>` : ""}
+          <div class="button-row">
+            <button class="secondary compact-button" data-action="nps-resolve-all" data-to="fed">Fed it all</button>
+            <button class="secondary compact-button" data-action="nps-resolve-all" data-to="discard">Threw it all away</button>
+          </div>
+          <div class="brine-resolve-form">
+            ${row("fed", "Fed to the tank", batch.pastWindow ? "logged as a feed, past its best" : "logged as a feed", draft.fed)}
+            ${colonyRow}
+            ${row("discard", "Thrown away", "", draft.discardTyped ? draft.discard : (sums.discard || ""))}
+          </div>
+          <small data-brine-resolve-line data-ok="${sums.ok ? "1" : "0"}" aria-live="polite">${esc(sums.line)}</small>
+          ${draft.error ? `<small style="color:var(--error-color,#e5484d)">${esc(draft.error)}</small>` : ""}
+          <div class="button-row">
+            <button class="primary compact-button" data-action="nps-resolve-log" ${sums.ok ? "" : "disabled"}>Log it</button>
+            <button class="secondary compact-button" data-action="nps-resolve-close">Cancel</button>
+          </div>
+        </section>
+      </div>`;
+  }
+
   _npsLiveBrineCard(pid, product, state) {
     const esc = (v) => this._escape(v == null ? "" : String(v));
     const eid = esc(pid);
@@ -14270,7 +14507,7 @@ class OpenReefPanel extends HTMLElement {
         : prime.status === "prime"
           ? `🦐 About ${this._escape(String(prime.primeLeftHours))} h remain in the post-load handling window. Unfed nauplii lose energy from hatch onward; the load time does not establish their biological age.`
           : prime.status === "fading"
-            ? `🦐 This unenriched load was recorded ${this._escape(String(prime.ageHours))} h ago and is outside its planned handling window. Discard it and prepare a fresh batch.`
+            ? `🦐 This unenriched load was recorded ${this._escape(String(prime.ageHours))} h ago and is outside its planned handling window. Log where it went and prepare a fresh batch.`
             : bottleSumMl > 0
               ? `🦐 Container is empty — the feeding bottle holds the live food (${this._escape(String(Math.round(bottleSumMl)))} ml${bottleSum.lastLoadEnriched ? ", enriched" : ""}${bottleSum.freshness?.hoursLeft != null ? `, ~${this._escape(String(bottleSum.freshness.hoursLeft))} h left` : ""}). The next harvest reloads the container.`
               : `🦐 No hatch loaded yet — tap "Hatched &amp; loaded" once the reservoir is filled.`;
@@ -14308,6 +14545,9 @@ class OpenReefPanel extends HTMLElement {
       && Number(reservoirSum.remainingMl) > 0;
     const enrichSum = hatch.enrichment || {};
     const enrichState = enrichSum.state || {};
+    const enrichGuide = this._enrichGuide(enrichSum);
+    const enrichRange = enrichGuide.known
+      ? `${this._escape(enrichGuide.brand)}'s page allows ${this._escape(String(enrichGuide.minH))}–${this._escape(String(enrichGuide.maxH))} h for Artemia` : "";
     const enrichIdle = !enrichState.status || enrichState.status === "none";
     // May a ripe harvest join the soak? The backend's verdict (0.7.169) —
     // the tile draws it, never its own arithmetic, so what it says is what
@@ -14350,7 +14590,7 @@ class OpenReefPanel extends HTMLElement {
             ? `<small style="color:var(--warning-color,#f5a524)" title="A harvest needs at least ${this._escape(String(join.minHours))} h of soak to load; this soak has ~${joinLeft} h left. Let it finish, tap Soak done, feed or refrigerate the enriched batch, then harvest — or cancel the soak.">soak too far along to join (~${joinLeft} h left) — wait for Soak done</small>`
             : `<small style="color:var(--warning-color,#f5a524)" title="The soak has finished. Tap Soak done, then feed or refrigerate the enriched batch before harvesting — or cancel the soak.">soak finished — tap Soak done first</small>`;
       const joinTitle = hasBatch && join.active && join.ok
-        ? ` The container is soaking: this harvest joins the soak and the newest nauplii get ${join.holding ? "the whole soak once the dose goes in" : `~${joinLeft} h of it`} (a live-algae enrichment needs 6–12 h; an oil emulsion still waits for their molt).`
+        ? ` The container is soaking: this harvest joins the soak and the newest nauplii get ${join.holding ? "the whole soak once the dose goes in" : `~${joinLeft} h of it`} (${enrichRange || "an oil emulsion still waits for their molt"}).`
         : "";
       const buttons = [
         vs.status === "none" || !vs.status
@@ -14454,7 +14694,7 @@ class OpenReefPanel extends HTMLElement {
         : "";
     }).filter(Boolean).join("<br>");
     const staleGateLine = containerStale
-      ? `<span style="color:var(--error-color,#e5484d)">🛑 The container still holds brine past its shelf life — discard it before loading a fresh batch.</span> <button class="danger-text compact-button" data-action="nps-discard-brine">Discard old brine</button>`
+      ? `<span style="color:var(--error-color,#e5484d)">🛑 This brine is past its time. Say where it went before loading a fresh batch.</span> <button class="primary compact-button" data-action="nps-brine-resolve" data-id="container">Where did it go?</button>`
       : "";
     const containerFeed = this._npsBrineFeedSource("container");
     const handFeedBtn = containerFeed.available
@@ -14482,14 +14722,14 @@ class OpenReefPanel extends HTMLElement {
           : " The soak has finished — tap Soak done, then feed or refrigerate the enriched batch before the next harvest."
       : "";
     const soakAvailability = !enrichIdle
-      ? `The container is in an enrichment cycle${enrichState.hoursLeft != null && Number(enrichState.hoursLeft) > 0 ? ` with ~${this._escape(String(enrichState.hoursLeft))} h left` : ""}. Finish and rinse before feeding; use another food source meanwhile.${joinCopy} The rack forecast assumes plain harvests and does not schedule this soak.`
+      ? `The container is in an enrichment cycle${enrichState.hoursLeft != null && Number(enrichState.hoursLeft) > 0 ? ` with ~${this._escape(String(enrichState.hoursLeft))} h left` : ""}. ${enrichGuide.rinse ? "Finish and rinse before feeding" : "Finish the soak before feeding"}; use another food source meanwhile.${joinCopy} The rack forecast assumes plain harvests and does not schedule this soak.`
       : "";
     const hatchReservoirLine = `${soakAvailability || primeLine}${!soakAvailability && freshLine ? ` · ${freshLine}` : ""}${fxCfg.channelId
       ? "" : ` · Hand-dosing mode — link a live-food pump in Settings to automate the dosing.`}`;
     // The enrichment vessel tile — only while a batch is soaking.
     const enrichTile = !enrichIdle ? `
       <div class="feeding-tile" data-enrich-vessel>
-        ${this._npsEnrichVesselSvg(enrichState)}
+        ${this._npsEnrichVesselSvg(enrichState, enrichGuide)}
         <small><strong>Enrichment</strong> · ${enrichSum.productName ? this._escape(enrichSum.productName) : "no bottle linked — pick one in Settings"}</small>
         <small>${enrichState.status === "enriching"
           ? (enrichState.firstDoseDue
@@ -14499,7 +14739,7 @@ class OpenReefPanel extends HTMLElement {
               : `~${this._escape(String(enrichState.hoursLeft))} h of soak left${Number(enrichState.moltInHours) > 0 ? ` · dosed early — feeding stage (instar II) in ~${this._escape(String(enrichState.moltInHours))} h` : ""}`)
           : enrichState.status === "overdue"
             ? `<span style="color:var(--warning-color,#f5a524)">load now — the boost is draining</span>`
-            : "<strong>done</strong> — rinse &amp; load"}</small>
+            : `<strong>done</strong> — ${enrichGuide.rinse ? "rinse &amp; load" : "feed without rinsing"}`}</small>
         ${enrichState.secondDoseDue ? `<small><span style="color:var(--warning-color,#f5a524)">Top-up due</span></small>` : ""}
         ${enrichSum.pauseReason ? `<small class="awc-hint">${this._escape(enrichSum.pauseReason)}</small>` : ""}
         <div class="button-row" style="flex-wrap:wrap;justify-content:center;">
@@ -14508,10 +14748,10 @@ class OpenReefPanel extends HTMLElement {
             // goes in with freshly hatched nauplii. Same core as "Add dose";
             // the soak clock runs from the dose.
             : !enrichSum.pauseReason && enrichState.status === "enriching" && enrichState.hoursLeft == null
-              ? `<button class="secondary compact-button" data-action="nps-enrich-dose" title="Start the soak before the planned +${this._escape(String(enrichSum.batchDoseDelayH ?? enrichSum.doseDelayH ?? 8))} h. ReefPhyto's Rotifer &amp; Artemia Enrichment is live algae: their page says to add it to freshly hatched nauplii and allow 6–12 h (12 h loads the most DHA). An oil emulsion such as Selcon should wait for instar II — dosed before the molt it only fouls the water. The soak clock runs from the dose.">Dose now</button>`
+              ? `<button class="secondary compact-button" data-action="nps-enrich-dose" title="Start the soak before the planned +${this._escape(String(enrichSum.batchDoseDelayH ?? enrichSum.doseDelayH ?? 8))} h. Products differ${enrichRange ? `: ${enrichRange}` : ", so check your bottle's own page"}. An oil emulsion such as Selcon should wait for instar II — dosed before the molt it only fouls the water. The soak clock runs from the dose.">Dose now</button>`
               : ""}
           ${!enrichSum.pauseReason && enrichState.secondDoseDue ? `<button class="secondary compact-button" data-action="nps-enrich-second-dose">Log top-up</button>` : ""}
-          <button class="secondary compact-button" data-action="nps-enrich-loaded" ${enrichState.status === "enriching" ? "disabled" : ""} title="Confirm the completed soak. The boost window starts at the planned soak end. Rinse before feeding.">Soak done</button>
+          <button class="secondary compact-button" data-action="nps-enrich-loaded" ${enrichState.status === "enriching" ? "disabled" : ""} title="Confirm the completed soak. The boost window starts at the planned soak end. ${enrichGuide.rinse ? "Rinse before feeding." : "Feed without rinsing."}">Soak done</button>
           <button class="danger-text compact-button" data-action="nps-enrich-cancel">Cancel</button>
         </div>
       </div>` : "";
@@ -14522,7 +14762,7 @@ class OpenReefPanel extends HTMLElement {
     const bottle = hatch.fridgeBottle || {};
     const bottleMl = Math.max(0, Number(bottle.remainingMl) || 0);
     const bottleLife = bottle.freshness?.status === "stale"
-      ? `<span style="color:var(--error-color,#e5484d)">past its shelf life — empty it</span>`
+      ? `<span style="color:var(--error-color,#e5484d)">past its time — say where it went</span>`
       : bottle.freshness?.hoursLeft != null
         ? `~${this._escape(String(bottle.freshness.hoursLeft))} h of life left`
         : "clock at the 48 h rate";
@@ -14534,7 +14774,7 @@ class OpenReefPanel extends HTMLElement {
         <div class="button-row" style="flex-wrap:wrap;justify-content:center;">
           ${this._npsBrineFeedSource("bottle").available ? `<button class="secondary compact-button" data-action="nps-fridge-feed" title="Debits the bottle, stamps the feed on the strip, and logs the hand-feed reminder done if you have one">Fed ${this._escape(String(Math.min(hatch.handFeed?.defaultDoseMl ?? 30, bottleMl)))} ml</button>` : ""}
           <button class="secondary compact-button" data-action="nps-fridge-return" title="Pour the bottle back into the container — the cold hours stay banked, the clock returns to the room rate from now.">Back in container</button>
-          <button class="danger-text compact-button" data-action="nps-fridge-empty">Empty</button>
+          <button class="${bottle.freshness?.status === "stale" ? "primary" : "secondary"} compact-button" data-action="nps-brine-resolve" data-id="bottle" title="Fed to the tank, grown on or thrown away">Where did it go?</button>
         </div>
       </div>` : "";
     const enrichedShelfLine = reservoirSum.lastLoadEnriched && Number(reservoirSum.remainingMl) > 0
@@ -14545,12 +14785,12 @@ class OpenReefPanel extends HTMLElement {
     const containerCard = `<article class="feeding-tile" data-brine-container>
       <div class="feeding-card-head">${this._npsBrineContainerSvg(reservoirSum, true)}<div class="culture-head"><strong>Brine container</strong><small>${containerFeed.available ? "Available to feed" : !enrichIdle ? "Enrichment in progress" : Number(reservoirSum.remainingMl) > 0 ? "Food unavailable" : "Empty"}</small></div></div>
       ${this._feedingFacts([[containerFeed.available ? "Available / capacity" : "Stored / capacity", `${Math.round(Number(reservoirSum.remainingMl) || 0)} / ${Math.round(Number(reservoirSum.volumeMl) || 0)} ml`], ["Handling window left", reservoirSum.freshness?.hoursLeft != null ? `About ${reservoirSum.freshness.hoursLeft} h` : "Check batch details"]])}
-      <div class="feeding-next"><p class="eyebrow">Next action</p><strong>${containerFeed.available ? "Feed from the container" : !enrichIdle ? "Finish the enrichment cycle" : containerStale ? "Discard the old batch" : "Wait for a usable harvest"}</strong>
+      <div class="feeding-next"><p class="eyebrow">Next action</p><strong>${containerFeed.available ? "Feed from the container" : !enrichIdle ? "Finish the enrichment cycle" : containerStale ? "Log where the old batch went" : "Wait for a usable harvest"}</strong>
         <small>${this._escape(containerFeed.pauseReason || (containerFeed.available ? "Check activity before use. Log the amount actually fed." : "Feed only after loading a fresh, usable batch."))}</small></div>
       ${staleGateLine ? `<div class="feeding-alerts"><small>${staleGateLine}</small></div>` : ""}
       ${this._feedingActions(hatchButtons, ["nps-hand-feed"])}
       ${this._feedingDetails("hatchery-container-care", "Refrigerate, enrich & batch details", `<small>${hatchReservoirLine}</small>${enrichedShelfLine ? `<small>${enrichedShelfLine}</small>` : ""}<div class="button-row">${fridgeButton}</div>${this._feedingActions(hatchButtons, ["nps-enrich"])}`)}
-      ${!containerStale && Number(reservoirSum.remainingMl) > 0 ? this._feedingDetails("hatchery-discard", "Discard remaining brine", '<p>Only log this after physically emptying the container. This clears its recorded contents and handling clock.</p><button class="secondary compact-button" data-action="nps-discard-brine">I emptied it — discard remaining brine</button>') : ""}
+      ${!containerStale && Number(reservoirSum.remainingMl) >= 0.05 ? this._feedingDetails("hatchery-discard", "Move or throw away brine", `<p>${hatch.resolve?.colony ? "Grow some on in the colony, or log brine you threw away." : "Log brine you threw away."} What you leave keeps its clock.</p>` + '<button class="secondary compact-button" data-action="nps-brine-resolve" data-id="container">Where did it go?</button>') : ""}
       ${this._npsHarvestRepairForm(hatch)}
     </article>`;
     return `
@@ -14638,6 +14878,11 @@ const rigSteps = [
                firstHarvestDays: 7, splitPct: 60, splitIntervalDays: 8, restartCycles: 4, lightHours: 16,
                nutrientMlPerL: 1.5, starterMl: 250, volumeL: 4, seedWorkingL: 1.25, kitWorkingL: 3.5, bottleShelfDays: 21,
                tintTarget: "dense, dark green — the harvest colour; grey, yellow or cloudy is a sign" },
+      // The standing brine shrimp colony: no harvest percentage, no restart.
+      brine_adult: { id: "brine_adult", name: "Brine shrimp colony", kind: "brine", vesselKind: "cylinder", salinityPpt: 35,
+                     feedIntervalH: 24, harvestIntervalDays: 7, restartIntervalDays: 0,
+                     waterChangeIntervalDays: 7, waterChangePct: 25, sieveUm: 0, adultSieveUm: 0, purgeMl: 0,
+                     firstHarvestDays: 14, tintTarget: "lightly coloured, never dense" },
     })[speciesId] || null;
   }
 
@@ -14873,8 +15118,9 @@ const rigSteps = [
       bottle: { status: "fresh", remainingMl: 480, hoursLeft: 88, filledAt: iso(26), volumeMl: 1000, doseMl: 20, shelfDays: 5,
         enriched: true, boost: { status: "gutloaded", hoursLeft: 19.5 }, usageMlDay: 160,
         history: [{ event: "fed_tank", at: iso(15), ml: 40, slot: "dusk" }, { event: "enriched", at: iso(5), ml: 625 }, { event: "filled", at: iso(26), ml: 625 }] },
-      enrichment: { productId: "demo_enrich", productName: "Rotifer & Artemia Enrichment", drops: 3, soakH: 6, boostWarmH: 8, boostColdH: 24,
-        soak: { status: "soaking", percent: 55, hoursLeft: 2.7, hoursElapsed: 3.3 }, portionMl: 300, jarId: "a", jarName: "Rotifers A" },
+      enrichment: { productId: "demo_enrich", productName: "Rotifer & Artemia Enrichment", drops: 3, soakH: 4, boostWarmH: 8, boostColdH: 24,
+        guide: { known: true, product: "Rotifer & Artemia Enrichment", brand: "Reefphyto", minH: 2, maxH: 4, rinse: false, dose: "1–5 drops per 3 litres, enough to turn the water a light brown" },
+        soak: { status: "soaking", percent: 55, hoursLeft: 1.8, hoursElapsed: 2.2 }, portionMl: 300, jarId: "a", jarName: "Rotifers A" },
       nextHarvest: { status: "wait", hoursUntil: 14, driver: "depletion" },
       backup: [
         { species: "rotifer_L", speciesName: rot.name || "Rotifers (L-type)", running: 2, backedUp: true, continuityDays: 23 },
@@ -15026,10 +15272,18 @@ const rigSteps = [
       const phytoMl = phytoBox && phytoBox.value !== "" ? Number(phytoBox.value) : NaN;
       if (Number.isFinite(phytoMl) && phytoMl > 0) msg.phyto_ml = phytoMl;
     }
-    const phyto = ((this._cultures?.summary?.jars || []).find((j) => j.id === jarId) || {}).kind === "phyto";
+    const kind = ((this._cultures?.summary?.jars || []).find((j) => j.id === jarId) || {}).kind;
+    const phyto = kind === "phyto";
     if (!fed && !harvested && !msg.skip_feed && !tint && !("egg_ratio" in msg) && !("secchi_cm" in msg)) {
-      this._cultures.message = phyto ? "Pick the colour you saw first — pale, green, dark or off." : "Pick the water you saw first — green, clearing or clear.";
+      this._cultures.message = phyto ? "Pick the colour you saw first — pale, green, dark or off."
+        : kind === "brine" ? "Pick the colour you saw first." : "Pick the water you saw first — green, clearing or clear.";
       this._render();
+      return;
+    }
+    if (kind === "brine") {
+      this._culturesCall(msg, fed ? "Feed logged. Wrong tap? Undo it from the journal for a day."
+        : msg.skip_feed ? "Feed skipped. The reminder holds until the next look."
+          : "Colour logged. Nothing else moved.", ["culturesTint"]);
       return;
     }
     if (phyto) {
@@ -15923,17 +16177,23 @@ const rigSteps = [
       return;
     }
     delete jars[jarId];
-    // The jar's reminders go with it (the v1 orphan): every culture_<id>_*
-    // task and its completions, in the same save.
+    this._culturesDropReminders(jarId);
+    this._setDirty(true);
+    this._render();
+  }
+
+  // A jar's reminders (the v1 orphan): every culture_<id>_* task and its
+  // completions, in the same save.
+  _culturesDropReminders(jarId) {
     const maintenance = this._config.maintenance || {};
     const prefix = `culture_${jarId}_`;
+    const dropped = { tasks: {}, completions: {} };
     for (const bucket of ["tasks", "completions"]) {
       const map = maintenance[bucket];
       if (!map || typeof map !== "object") continue;
-      Object.keys(map).filter((k) => k.startsWith(prefix)).forEach((k) => { delete map[k]; });
+      Object.keys(map).filter((k) => k.startsWith(prefix)).forEach((k) => { dropped[bucket][k] = map[k]; delete map[k]; });
     }
-    this._setDirty(true);
-    this._render();
+    return dropped;
   }
 
   // Custom maintenance tasks per jar (evaluation, snooze, notify, history all
@@ -16024,8 +16284,11 @@ const rigSteps = [
       const feedH = Math.max(1, Number(cad.feedIntervalH) || preset.feedIntervalH);
       const feedId = `culture_${jid}_feed`;
       tasks[feedId] = {
-        ...(tasks[feedId] || { label: `Feed ${name}`, enabled: true, notify: true,
-          notes: "Look at the water first: green = skip, clearing = feed, clear = feed now. Tap Fed on the Cultures tab to log it." }),
+        ...(tasks[feedId] || (preset.kind === "brine"
+          ? { label: `Look at ${name} and feed`, enabled: true, notify: true,
+              notes: "Lightly coloured is the target. If it is densely coloured, let it clear before you feed again. Tap Fed on the Cultures tab." }
+          : { label: `Feed ${name}`, enabled: true, notify: true,
+              notes: "Look at the water first: green = skip, clearing = feed, clear = feed now. Tap Fed on the Cultures tab to log it." })),
         cadenceDays: Math.max(1, Math.round(feedH / 24)), criticalAfterDays: Math.max(2, Math.round(feedH / 12)),
         cadenceHours: feedH, criticalAfterHours: feedH * 2,
       };
@@ -16034,7 +16297,9 @@ const rigSteps = [
       const harvestId = `culture_${jid}_harvest`;
       tasks[harvestId] = {
         ...(tasks[harvestId] || { label: `Harvest ${name}`, enabled: true, notify: true,
-          notes: `${cad.harvestPct || preset.harvestPct}% through ${preset.sieveUm} µm, culture water to waste (never the tank), refill with fresh saltwater. Tap Harvested on the Cultures tab.` }),
+          notes: preset.kind === "brine"
+            ? "Net what the tank will eat and feed it straight in. Tap Small, Medium or Large on the Cultures tab."
+            : `${cad.harvestPct || preset.harvestPct}% through ${preset.sieveUm} µm, culture water to waste (never the tank), refill with fresh saltwater. Tap Harvested on the Cultures tab.` }),
         cadenceDays: harvestDays, criticalAfterDays: harvestDays * 2,
         cadenceHours: harvestDays * 24, criticalAfterHours: harvestDays * 48,
       };
@@ -16057,7 +16322,9 @@ const rigSteps = [
       if (wcDays > 0) {
         tasks[wcId] = {
           ...(tasks[wcId] || { label: `Water change ${name}`, enabled: true, notify: true,
-            notes: `${cad.waterChangePct || preset.waterChangePct}% — siphon while harvesting, top up with matched saltwater. Tap Water change on the Cultures tab.` }),
+            notes: preset.kind === "brine"
+            ? `${cad.waterChangePct || preset.waterChangePct}% out, the same in as matched saltwater. Tap Water change on the Cultures tab.`
+            : `${cad.waterChangePct || preset.waterChangePct}% — siphon while harvesting, top up with matched saltwater. Tap Water change on the Cultures tab.` }),
           cadenceDays: wcDays, criticalAfterDays: wcDays + 7,
           cadenceHours: wcDays * 24, criticalAfterHours: (wcDays + 7) * 24,
         };
@@ -16327,7 +16594,8 @@ const rigSteps = [
     const since = now - days * 86400000;
     const W = 1000; const PAD = 10; const LANE_H = 76;
     const x = (ms) => Math.round(10 * (PAD + (W - 2 * PAD) * Math.max(0, Math.min(1, (ms - since) / (now - since))))) / 10;
-    const tintColor = { green: "#43a047", clearing: "#9ccc65", clear: "#4fc3f7", pale: "#c5e1a5", dark: "#1b5e20", off: "#8d6e63" };
+    const tintColor = { green: "#43a047", clearing: "#9ccc65", clear: "#4fc3f7", pale: "#c5e1a5", dark: "#1b5e20", off: "#8d6e63",
+      dense: "#43a047", light: "#9ccc65" };
     const esc = (v) => this._escape(String(v ?? ""));
     const when = (iso) => this._formatActivityTime(iso);
     const hoursWord = (h) => `${Number(h) < 10 ? Math.round(Number(h) * 10) / 10 : Math.round(Number(h))} h`;
@@ -16349,6 +16617,7 @@ const rigSteps = [
         ${ticks.filter((t) => t.label).map((t) => `<text x="${x(t.ms)}" y="13" text-anchor="${t.ms === ticks[0].ms ? "end" : "middle"}" font-size="11" fill="#90a4ae">${esc(t.label)}</text>`).join("")}
       </svg>`;
     const glyph = { restart: "↻", seeded: "●", split: "⑂", crashed: "✕", sign: "!", water_change: "≈" };
+    const tintWords = jars.every((j) => j.kind === "brine") ? ["densely coloured", "lightly coloured"] : ["green", "clearing"];
     const lanes = jars.map((j) => {
       const tl = j.timeline || {};
       const marks = (tl.marks || []).filter((m) => Date.parse(m.at) >= since && Date.parse(m.at) <= now);
@@ -16402,7 +16671,7 @@ const rigSteps = [
           <div class="button-row">${rangeButtons}</div>
         </div>
         <div class="culture-tl">${axis}${lanes}</div>
-        <small class="culture-tl-legend">band = the water as last reported (<span style="color:#43a047">green</span> · <span style="color:#9ccc65">clearing</span> · <span style="color:#4fc3f7">clear</span>) · ▲ fed · ▽ looked, feed skipped · ◆ harvested · ↻ restart · ! sign · ✕ crash · blue bar = feed → clear, in hours (dashed = still clearing) · hover a mark for its story</small>
+        <small class="culture-tl-legend">band = the water as last reported (<span style="color:#43a047">${tintWords[0]}</span> · <span style="color:#9ccc65">${tintWords[1]}</span> · <span style="color:#4fc3f7">clear</span>) · ▲ fed · ▽ looked, feed skipped · ◆ harvested · ↻ restart · ! sign · ✕ crash · blue bar = feed → clear, in hours (dashed = still clearing) · hover a mark for its story</small>
       </article>`;
   }
 
@@ -16413,7 +16682,7 @@ const rigSteps = [
       ["Settle", "air OFF for 15–30 min — crud and dead rotifers sink to the cone tip, the live ones stay up."],
       ["Purge: crack ①", "mesh half OFF — the first ~50 ml of tip crud runs straight to waste. Mesh half back ON."],
       ["Harvest: ① part-open", "25 % of the cone through the 50 µm net — the water to waste (never the tank), every rotifer stays on the net."],
-      ["Bottle (or enrich)", "rinse the net into the fridge bottle; its 5-day clock starts. A crop for the corals can take 1–5 drops of enrichment for 6 h first."],
+      ["Bottle (or enrich)", "rinse the net into the fridge bottle; its 5-day clock starts. A crop for the corals can soak in the enrichment first: Reefphyto's page says 1–5 drops per 3 litres and 2–4 h for rotifers."],
       ["Refill", "the same volume back in as fresh 1.020 — mix + RODI per the jug, from the mixing vessel."],
       ["Feed", "air ON · concentrate to leafy green, little and often. Tap \"Harvested + fed\" with the tint."],
       ["Fortnightly restart", "settle, purge, then the WHOLE cone through the net into a clean one — the split into B rides this step."],
@@ -16444,9 +16713,9 @@ const rigSteps = [
     const status = jar?.state?.status || "none";
     const tint = jar?.tint || "";
     const stroke = ({ producing: "#66bb6a", establishing: "#f5a524", crashed: "#e5484d" })[status] || "#455a64";
-    const level = status === "none" ? 0 : ({ green: 78, clearing: 52, clear: 30 })[tint] || 60;
-    const fill = ({ green: "#43a047", clearing: "#9ccc65", clear: "#b0bec5" })[tint] || "#66bb6a";
-    const opacity = tint === "clear" ? 0.18 : tint === "clearing" ? 0.28 : 0.38;
+    const level = status === "none" ? 0 : ({ green: 78, clearing: 52, clear: 30, dense: 78, light: 52 })[tint] || 60;
+    const fill = ({ green: "#43a047", clearing: "#9ccc65", clear: "#b0bec5", dense: "#43a047", light: "#9ccc65" })[tint] || "#66bb6a";
+    const opacity = tint === "clear" ? 0.18 : tint === "clearing" || tint === "light" ? 0.28 : 0.38;
     const liquidH = Math.round(84 * level / 100);
     const liquid = level > 0 ? `
       <clipPath id="culJar-${this._escape(jar.id)}"><rect x="27" y="17" width="50" height="88" rx="7"></rect></clipPath>
@@ -16455,9 +16724,10 @@ const rigSteps = [
     const bubbles = status === "producing" || status === "establishing" ? `
       <circle class="nps-bub" cx="50" cy="98" r="2.2" fill="#e0f2f1"></circle>
       <circle class="nps-bub" cx="58" cy="100" r="1.6" fill="#e0f2f1" style="animation-delay:.7s"></circle>` : "";
-    const glyph = status === "crashed" ? "☠" : jar?.kind === "copepod" ? "🦐" : status === "none" ? "" : "•";
+    const glyph = status === "crashed" ? "☠" : jar?.kind === "copepod" || jar?.kind === "brine" ? "🦐" : status === "none" ? "" : "•";
     const caption = status === "none" ? "empty"
       : status === "crashed" ? "crashed"
+        : jar?.kind === "brine" ? "colony"      // mixed ages: never a day count
         : jar?.state?.percent != null ? `day ${Math.round(jar.state.daysSinceCare ?? jar.state.daysSinceRestart ?? 0)} / ${Math.round(jar.state.cadence?.restartIntervalDays || jar.cadence?.restartIntervalDays || 14)}`
           : `day ${Math.round(jar.state?.ageDays || 0)}`;
     return `
@@ -16482,7 +16752,7 @@ const rigSteps = [
   // The vessel's own word (0.7.211): the hatchery's cone, a column reactor
   // with a drain tap (the Clear Tides P360), a tub, a jar.
   _culturesVesselWord(jar) {
-    return ({ cone: "cone", reactor: "reactor", tub: "tub", bottle: "vessel" })[jar?.vesselKind] || "jar";
+    return ({ cone: "cone", reactor: "reactor", tub: "tub", bottle: "vessel", cylinder: "cylinder" })[jar?.vesselKind] || "jar";
   }
 
   _culturesChoreWord(jar, key) {
@@ -16523,6 +16793,14 @@ const rigSteps = [
   }
 
   _cultureNextTitle(jar) {
+    if (jar.kind === "brine") {
+      if (!["producing", "establishing"].includes(jar.state?.status)) return jar.state?.status === "crashed" ? "Clean the vessel and start again" : "Start the colony";
+      if (jar.state?.waterChange?.reason === "sign") return "Change some water";
+      if (jar.feedAdvice?.action === "skip" || jar.tint === "dense") return "Let it clear before you feed again";
+      if ((jar.due || []).includes("waterChange")) return "Change some water";
+      if ((jar.due || []).includes("harvest")) return "Net a harvest for the tank";
+      return "Look at the colour, then feed";
+    }
     if (!["producing", "establishing"].includes(jar.state?.status)) return "Prepare a clean vessel to seed";
     if (jar.kind === "phyto" && jar.refillAfterSeed && !jar.state?.harvestBlocked)
       return `Refill after seeding ${jar.refillAfterSeed.seededName}`;
@@ -16550,12 +16828,14 @@ const rigSteps = [
     const bottle = sum.bottle || {};
     const anyPhyto = jars.some((j) => j.kind === "phyto");
     const onlyPhyto = jars.length > 0 && jars.every((j) => j.kind === "phyto");
+    // A rack that is only the brine colony has no rotifer bottle and no cone rig.
+    const onlyColony = jars.length > 0 && jars.every((j) => j.kind === "brine");
 
     const head = `
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
         <div style="flex:1;min-width:260px;">
           <p class="eyebrow" style="margin:0 0 2px;">Cultures</p>
-          <h2 style="margin:0 0 4px;">${onlyPhyto ? "Phyto, on its own clock" : anyPhyto ? "Rotifers, pods and phyto, on their own clocks" : "Rotifers and pods, on their own clocks"}</h2>
+          <h2 style="margin:0 0 4px;">${onlyColony ? "The brine shrimp colony, on its own clock" : onlyPhyto ? "Phyto, on its own clock" : anyPhyto ? "Rotifers, pods and phyto, on their own clocks" : "Rotifers and pods, on their own clocks"}</h2>
           <p class="muted" style="margin:0;">${onlyPhyto
             ? "Check the colour before splitting. Recipes, light and measurements are below each vessel."
             : "Observe each culture, then choose its next action. Recipes and care details are below each vessel."}</p>
@@ -16641,7 +16921,7 @@ const rigSteps = [
     const phytoCard = anyPhyto ? this._missionSummaryCard("Phyto available", `${Math.round(phytoAvailable)} ml`,
       phytoAvailable > 0 ? "Harvested food in usable fridge bottles" : "No harvested phyto available — check the cultures below",
       phytoAvailable > 0 ? "ok" : "warning", "nps") : dueCard;
-    const summaryCards = `<div class="summary-grid feeding-summary">${bottleCard}${phytoCard}${tempCard}</div>`;
+    const summaryCards = `<div class="summary-grid feeding-summary">${onlyColony ? "" : bottleCard}${phytoCard}${tempCard}</div>`;
     const careOverview = this._feedingDetails("cultures-care-overview", "Care schedule & species backups", `<div class="summary-grid">${dueCard}${jarsCard}</div>`);
     const alerts = [
       ...actJars.map((j) => `${j.name}: ${j.risk.reason}`),
@@ -16655,6 +16935,7 @@ const rigSteps = [
     // --- The jar strip -------------------------------------------------------
     const tiles = jars.map((j) => {
       if (j.kind === "phyto") return this._culturesPhytoTile(j, sum, jars);
+      if (j.kind === "brine") return this._culturesColonyTile(j, sum);
       const s = j.state || {};
       const status = s.status || "none";
       const running = status === "producing" || status === "establishing";
@@ -16681,7 +16962,7 @@ const rigSteps = [
             <option value="bottle" ${(j.harvestTo || "bottle") !== "tank" ? "selected" : ""}>the fridge bottle</option>
             <option value="tank" ${j.harvestTo === "tank" ? "selected" : ""}>straight into the tank</option>
           </select></label>
-        <div class="culture-field"><span></span><label class="culture-tick" title="The DHA step: this crop goes into the soak (${this._escape(String(sum.enrichment?.drops ?? 3))} drops, ${this._escape(String(sum.enrichment?.soakH ?? 6))} h) instead of straight into the bottle. Rinse and bottle when the soak is done."><input type="checkbox" data-cultures-enrich="${this._escape(j.id)}" ${sum.enrichment?.pauseReason || (sum.enrichment?.soak?.status && sum.enrichment.soak.status !== "none") ? "disabled" : ""}> enrich this crop</label></div>
+        <div class="culture-field"><span></span><label class="culture-tick" title="The DHA step: this crop goes into the soak (${this._escape(String(sum.enrichment?.drops ?? 3))} drops, ${this._escape(String(sum.enrichment?.soakH ?? 4))} h) instead of straight into the bottle. ${this._enrichGuide(sum.enrichment).rinse ? "Rinse and bottle" : "Bottle it, no rinse,"} when the soak is done."><input type="checkbox" data-cultures-enrich="${this._escape(j.id)}" ${sum.enrichment?.pauseReason || (sum.enrichment?.soak?.status && sum.enrichment.soak.status !== "none") ? "disabled" : ""}> enrich this crop</label></div>
         ${sum.enrichment?.pauseReason ? `<small class="awc-hint">${this._escape(sum.enrichment.pauseReason)}</small>` : ""}
         <label class="culture-field" title="Fresh water used to rinse the retained crop into its bottle, soak or tank. Discard the sieved culture water. Enter the measured amount when drawing it from the saltwater vessel.">Rinsed in<span class="unit"><input type="number" min="1" max="20000" step="1" placeholder="fresh saltwater ml" data-cultures-bottle-ml="${this._escape(j.id)}"><small class="muted">ml</small></span></label>
         <label class="culture-tick"><input type="checkbox" data-cultures-rinse-from-vessel="${this._escape(j.id)}" ${this._culturesWaterFromVessel() ? "checked" : ""}> Rinse water from saltwater vessel</label>` : "";
@@ -16833,10 +17114,10 @@ const rigSteps = [
         </svg>
         <small><strong>Soak</strong> · ${this._escape(sum.enrichment?.jarName || "rotifers")}</small>
         <small>${soak.status === "soaking" ? `${this._escape(String(sum.enrichment?.drops ?? 3))} drops in · ~${this._escape(String(soak.hoursLeft))} h to go`
-          : soak.status === "done" ? `<span style="color:#7e57c2">done — rinse on the net and bottle · ~${this._escape(String(soak.hoursLeft))} h of warm boost left</span>`
+          : soak.status === "done" ? `<span style="color:#7e57c2">done — ${this._enrichGuide(sum.enrichment).rinse ? "rinse on the net and bottle" : "net and bottle, no rinse"} · ~${this._escape(String(soak.hoursLeft))} h of warm boost left</span>`
             : `<span style="color:var(--warning-color,#f5a524)">warm window spent — viability and enrichment are unverified</span>`}</small>
         <div class="button-row" style="flex-wrap:wrap;justify-content:center;">
-          <button class="${soak.status === "soaking" ? "secondary" : "primary"} compact-button" data-action="cultures-enrich-done" title="Rinse after the configured soak; the enrichment clock retains its original completion time" ${soak.status !== "done" ? "disabled" : ""}>Rinsed &amp; bottled</button>
+          <button class="${soak.status === "soaking" ? "secondary" : "primary"} compact-button" data-action="cultures-enrich-done" title="Bottle after the configured soak; the enrichment clock retains its original completion time" ${soak.status !== "done" ? "disabled" : ""}>${this._enrichGuide(sum.enrichment).rinse ? "Rinsed &amp; bottled" : "Bottled"}</button>
           <button class="secondary compact-button" data-action="cultures-enrich-plain" title="Give up on the soak: the portion goes into the bottle unenriched">Bottle it plain</button>
         </div>
       </div>` : "";
@@ -16890,7 +17171,7 @@ const rigSteps = [
             <tbody>${events.map((h) => `<tr${h.undoneAt ? ` class="culture-journal-undone" style="opacity:0.45;text-decoration:line-through;"` : ""}>
               <td style="padding:6px 10px;white-space:nowrap;">${this._escape(this._formatActivityTime(h.at))}</td>
               <td style="padding:6px 10px;">${this._escape(h.jar)}</td>
-              <td style="padding:6px 10px;">${this._escape(this._culturesJournalWhat(h, jars))}${h.from && h.from !== "bottle" ? ` (${this._escape((jars.find((x) => x.id === h.from) || {}).name || h.from)})` : h.from === "bottle" ? " (the fridge bottle)" : ""}${h.purgeMl ? ` · bled ${this._escape(String(Math.round(h.purgeMl)))} ml` : ""}${h.undoneAt ? ` · taken back` : ""}</td>
+              <td style="padding:6px 10px;">${this._escape(this._culturesJournalWhat(h, jars))}${h.from === "container" ? " (the container)" : h.from && h.from !== "bottle" ? ` (${this._escape((jars.find((x) => x.id === h.from) || {}).name || h.from)})` : h.from === "bottle" ? " (the fridge bottle)" : ""}${h.purgeMl ? ` · bled ${this._escape(String(Math.round(h.purgeMl)))} ml` : ""}${h.undoneAt ? ` · taken back` : ""}</td>
               <td style="padding:6px 10px;text-align:right;">${h.ml ? this._escape(String(Math.round(h.ml))) : ""}</td>
               <td style="padding:6px 10px;">${this._escape(h.tint || "")}</td>
               <td style="padding:6px 10px;color:var(--error-color,#e5484d);">${this._escape(h.sign ? (signWord[h.sign] || h.sign) : "")}</td>
@@ -16926,7 +17207,7 @@ const rigSteps = [
     const step = (title, body) => { stepNo += 1; return `<small><strong>${stepNo}. ${title}</strong> ${body}</small>`; };
     const phytoStep = phytoJar ? step("Phyto into the vessel.",
       `Look at the starter under a light first — rich green and clean seeds; grey, brown, cloudy or smelling does not (contact the supplier). Then the starter page's recipe: <strong>${this._escape(String(sg.starterMl || 250))} ml into ${this._escape(String(sg.freshMl || 1000))} ml of ${this._escape(String(phytoJar.salinityPpt || 35))} ppt water + ${this._escape(String(sg.nutrientMl ?? 1.5))} ml f/2</strong> in the ${this._escape(String(phytoJar.volumeL || 4))} L container (${this._escape(String(sg.workingL || 1.25))} L working — small volumes green faster under window light; the kit's ${this._escape(String(kitG.workingL || 3.5))} L is the other button). Gentle air, the lamp 10–15 cm away for 16 h — or the window while the days are long. <em>Hygiene, said once:</em> ${this._escape(phytoJar.hygiene || "its own airline, syringe and jug — never the rotifer kit")}. Tap <em>Seed from a starter</em>: look once a day, it reads dark in about a week, and the fridge bottle joins the food shelf with the tank's daily dose.`) : "";
-    const welcome = virgin ? `
+    const welcome = virgin && !onlyColony ? `
       <article class="panel stack" style="border-color:rgba(38,166,154,0.4);">
         <p class="eyebrow" style="margin:0;">The day the parcel lands</p>
         ${phytoStep}
@@ -16935,7 +17216,7 @@ const rigSteps = [
         <small><strong>${++stepNo}. The shelf.</strong> ${phytoJar ? "Add Reefphyto's Phytoplankton Nutrient (f/2) from the presets and link it to the vessel below — every seed and split debits it by the fresh litres. " : ""}${anyRot || anyPod ? "Add the concentrate, the Copepod Feed and the enrichment from the Reefphyto presets in NPS settings, then link each jar's feed bottle below. " : ""}Reef Juice is a tank dose, nothing to do with the jars — it lives on the NPS food shelf with its own dose and reminder. Follow the supplier’s storage directions for unused starter; five days is an upper estimate for refrigerated rotifers, not a viability guarantee${phytoJar ? "; a phyto starter is best used within four weeks" : ""}.</small>
         <small><strong>${++stepNo}. Reminders.</strong> Once seeded, <em>Sync culture reminders</em> puts every chore on the phone, anchored on the real stamps.</small>
       </article>` : "";
-    const rigPanel = st.summary && jars.length ? this._culturesRigPanel() : "";
+    const rigPanel = st.summary && jars.length && !onlyColony ? this._culturesRigPanel() : "";
     const timelinePanel = st.summary && jars.length ? this._culturesTimelinePanel() : "";
 
     return `
@@ -16951,6 +17232,92 @@ const rigSteps = [
         ${this._feedingDetails("cultures-journal", "Culture timeline & journal", timelinePanel + journal)}
         ${this._feedingDetails("cultures-rig", "Rack diagram & care guides", rigPanel + notes)}
       </section>`;
+  }
+
+  // A colony harvest is a size word, never an amount.
+  _culturesColonyHarvest(jarId, size) {
+    return this._culturesCall({ type: "openreef/cultures_log", jar_id: jarId, harvested: true, size },
+      `A ${size} harvest logged. It counts as a feed.`);
+  }
+
+  // The standing brine shrimp colony's tile: three dates and no single age,
+  // the colour and a feed, a harvest by size word, the water change, signs.
+  // Top-ups come from a batch on the Brine hatchery page, so the tile only
+  // points there. Every clock and word shown is the backend's.
+  _culturesColonyTile(j, sum) {
+    const esc = (v) => this._escape(v == null ? "" : String(v));
+    const s = j.state || {};
+    const status = s.status || "none";
+    const running = status === "producing" || status === "establishing";
+    const due = j.due || [];
+    const c = j.colony || {};
+    const words = c.tintWords || {};
+    const day = (iso) => (iso ? new Date(iso).toLocaleDateString([], { day: "numeric", month: "short" }) : "");
+    const chips = due.map((d) => `<span class="pill warning" style="font-size:11px;">${esc(this._culturesChoreWord(j, d))} due${d === "waterChange" && s.waterChange?.reason === "sign" ? " · a warning sign" : ""}</span>`).join(" ");
+    const statusLine = status === "crashed" ? `<span style="color:var(--error-color,#e5484d)">crashed</span>`
+      : status === "establishing" ? `growing on · ${c.lastHarvestAt ? "harvest reminders start" : "first harvest"} in ~${esc(Math.round((s.harvest?.hoursUntil || 0) / 24))} d`
+        : status === "producing" ? "<strong>standing</strong>" : "not started";
+    const facts = running || status === "crashed" ? this._feedingFacts([
+      ["Started", day(c.startedAt) || "—"],
+      ["Last top-up", day(c.lastTopUpAt) || "none yet"],
+      ["Last harvest", c.lastHarvestAt ? `${day(c.lastHarvestAt)}${c.lastHarvestSize ? ` · ${c.lastHarvestSize}` : ""}` : "none yet"],
+      ["Colour", words[j.tint] || "not checked"]]) : this._feedingFacts([["Vessel", `${j.volumeL} L`]]);
+    const advice = running ? `<small class="muted">${esc(j.feedAdvice?.reason || "")}</small>` : "";
+    const skippedLine = running && s.feed?.skipped && !due.includes("feed")
+      ? `<small class="muted" data-culture-skipped="${esc(j.id)}">feed skipped · next look in ~${esc(Math.round(Number(s.feed.hoursUntil) || 0))} h</small>` : "";
+    const risk = running && j.risk && j.risk.level !== "ok"
+      ? `<small style="color:${j.risk.level === "act" ? "var(--error-color,#e5484d)" : "var(--warning-color,#f5a524)"}" data-culture-risk="${esc(j.risk.level)}">${esc(j.risk.reason || "")}</small>` : "";
+    const tempLine = running && j.temp?.available && j.temp.status !== "ok"
+      ? `<small style="color:var(--warning-color,#f5a524)" data-colony-temp>🌡️ ${esc(j.temp.tempC)} °C — ${j.temp.status === "cool" ? "cooler" : "warmer"} than the ${esc(j.temp.minC)} to ${esc(j.temp.maxC)} °C it grows best at.</small>` : "";
+    const colour = running ? `
+      <label class="culture-field" title="Aim for ${esc(j.tintTarget || "lightly coloured")}">Colour<select data-cultures-tint="${esc(j.id)}"><option value="" ${!j.tint ? "selected" : ""}>Not checked</option>
+        ${(j.tints || []).map((t) => `<option value="${esc(t)}" ${t === (j.tint || "") ? "selected" : ""}>${esc(words[t] || t)}</option>`).join("")}
+      </select></label>` : "";
+    const harvest = running ? `
+      <div class="culture-field" title="Net what the tank will eat and feed it straight in. It counts as a feed."><span>Harvest</span>
+        <div class="culture-signs">${(c.sizes || []).map((size) => `<button class="${due.includes("harvest") ? "primary" : "secondary"} compact-button" data-action="cultures-colony-harvest" data-id="${esc(j.id)}" data-size="${esc(size)}">${esc(size[0].toUpperCase() + size.slice(1))}</button>`).join("")}</div>
+      </div>` : "";
+    const signs = running ? `
+      <div class="culture-field" title="A warning sign brings the water change forward. Tap the one you see."><span>Signs</span>
+        <div class="culture-signs">${(j.signs || []).map((sg) => `<button class="secondary compact-button"${j.lastSign === sg.id ? ' style="border-color:var(--error-color,#e5484d);"' : ""} data-action="cultures-sign" data-id="${esc(j.id)}" data-sign="${esc(sg.id)}">${esc(sg.id)}</button>`).join("")}</div>
+      </div>` : "";
+    const fg = j.fillGuide || {};
+    const fillLine = running ? "" : fg.available === false ? `<small class="muted">${esc(fg.reason)}</small>`
+      : Number(fg.totalMl) > 0 ? `<small class="muted">Fill ${esc(fg.totalMl)} ml: ${esc(fg.mixMl)} ml of ${esc(fg.mixPpt ?? 35)} ppt mix${Number(fg.rodiMl) > 0 ? ` + ${esc(fg.rodiMl)} ml RODI` : ""}.</small>` : "";
+    const topUp = `<small class="muted" data-colony-topup>${running ? "Top up from a batch any time" : "Or start it from a batch"}: on the Brine hatchery page tap “Where did it go?”, then Grown on.</small>`;
+    const buttons = [
+      !running ? `<button class="primary compact-button" data-action="cultures-seed" data-id="${esc(j.id)}">${status === "crashed" ? "Start again" : "Start the colony"}</button>` : "",
+      running ? `<button class="primary compact-button" data-action="cultures-looked" data-id="${esc(j.id)}" title="Logs the colour you saw. Nothing else moves.">Log colour</button>` : "",
+      running ? `<button class="secondary compact-button" data-action="cultures-fed" data-id="${esc(j.id)}" title="Logs the colour and a feed">Fed</button>` : "",
+      running && due.includes("feed") ? `<button class="secondary compact-button" data-action="cultures-skip-feed" data-id="${esc(j.id)}" title="Looked, not feeding: the reminder holds until the next look">Skip feed</button>` : "",
+      running ? `<button class="secondary compact-button" data-action="cultures-water-change" data-id="${esc(j.id)}">Water change</button>` : "",
+      `<button class="secondary compact-button" data-action="tab" data-id="hatchery">Brine hatchery</button>`,
+      running ? `<button class="danger-text compact-button" data-action="cultures-crash" data-id="${esc(j.id)}">Crashed</button>` : "",
+    ].filter(Boolean);
+    return `
+      <article class="culture-tile" data-culture="${esc(j.id)}" data-colony>
+        <div class="feeding-card-head">
+          <div class="culture-jar">${this._culturesJarSvg(j)}</div>
+          <div class="culture-head">
+            <strong>${esc(j.name)}</strong>
+            <small>${esc(j.speciesName)}</small>
+            <small>${statusLine}</small>
+            ${chips ? `<div class="pill-row">${chips}</div>` : ""}
+          </div>
+        </div>
+        ${facts}
+        <div class="feeding-next"><p class="eyebrow">Next action</p><strong>${esc(this._cultureNextTitle(j))}</strong>${advice}${skippedLine}</div>
+        <div class="feeding-alerts">${risk}${tempLine}</div>
+        ${running ? `<div class="culture-form">${colour}</div>` : `<div class="culture-notes">${fillLine}</div>`}
+        ${this._feedingActions(buttons, ["cultures-seed", "cultures-looked", "cultures-fed", "cultures-skip-feed"])}
+        ${running ? `<div class="culture-form">${harvest}</div>` : ""}
+        <div class="culture-notes">${topUp}</div>
+        ${this._feedingActions(buttons, ["tab", "cultures-water-change"])}
+        ${running ? this._feedingDetails(`culture-${j.id}-water-change`, "Water change",
+          this._culturesWaterCareForm(j, "water-change"), due.includes("waterChange")) : ""}
+        ${running ? this._feedingDetails(`culture-${j.id}-care`, "Signs & crash",
+          `<div class="culture-form">${signs}</div>${this._feedingActions(buttons, ["cultures-crash"])}`, s.waterChange?.reason === "sign") : ""}
+      </article>`;
   }
 
   // The journal's "what" for one row (0.7.207): the animal words for a jar,
@@ -16970,6 +17337,14 @@ const rigSteps = [
     }
     const eventLabel = { seeded: "seeded", feed: "fed", tint: "looked", skip: "feed skipped", harvest: "harvested", restart: "restarted", water_change: "water change", split: "split", crashed: "crashed", sign: "sign",
       enriched: "enriched & bottled", bottled: "bottled plain", filled: "filled", fed_tank: "fed to the tank", emptied: "emptied" };
+    if (kind === "brine") {
+      // The colony's own words: started, topped up (and from which batch), a
+      // harvest by its size word. An old batch says so.
+      const word = h.event === "seeded" ? "started" : h.event === "topup" ? "topped up"
+        : h.event === "harvest" ? `${h.size || ""} harvest, fed to the tank`.trim()
+          : h.skipped && h.event === "tint" ? "looked · feed skipped" : eventLabel[h.event] || h.event;
+      return `${word}${h.pastBest ? " · batch past its best" : ""}`;
+    }
     return h.skipped && h.event === "tint" ? "looked · feed skipped" : eventLabel[h.event] || h.event;
   }
 
@@ -17199,7 +17574,8 @@ const rigSteps = [
     const jars = cultures.jars || {};
     const products = this._config?.consumables?.products || {};
     const speciesList = (this._cultures?.summary?.species || [
-      this._culturesPresetFallback("rotifer_L"), this._culturesPresetFallback("tigriopus"), this._culturesPresetFallback("nanno")]).filter(Boolean);
+      this._culturesPresetFallback("rotifer_L"), this._culturesPresetFallback("tigriopus"), this._culturesPresetFallback("nanno"),
+      this._culturesPresetFallback("brine_adult")]).filter(Boolean);
     const numberField = (jid, key, label, value, min, max, step = 1, hint = "") => `
       <label title="${this._escape(hint)}">${this._escape(label)}<input type="number" min="${min}" max="${max}" step="${step}" data-scope="nps-culture-cadence" data-id="${this._escape(jid)}" data-field="${key}" value="${this._escape(String(value))}"></label>`;
     const jarRows = Object.entries(jars).map(([jid, jar]) => {
@@ -17207,15 +17583,41 @@ const rigSteps = [
       const cad = { ...preset, ...(jar?.cadence || {}) };
       const running = !!(jar?.state?.startedAt && !jar?.state?.crashedAt);
       if (preset.kind === "phyto") return this._culturesPhytoSettingsRow(jid, jar, preset, cad, running, speciesList, products, numberField);
+      // One standing colony: another vessel cannot be set to it as well.
+      const colonyTaken = Object.entries(jars).some(([other, j]) => other !== jid && (this._culturesPresetFallback(j?.species) || {}).kind === "brine");
+      const speciesOptions = speciesList.map((s) => `<option value="${this._escape(s.id)}" ${(jar?.species || "rotifer_L") === s.id ? "selected" : ""} ${s.kind === "brine" && colonyTaken ? "disabled" : ""}>${this._escape(s.name)}</option>`).join("");
+      if (preset.kind === "brine") return `
+        <div class="stack" style="gap:6px;padding:8px 0;border-top:1px solid rgba(255,255,255,0.06);" data-colony-settings="${this._escape(jid)}">
+          <div class="mini-grid">
+            <label>Name<input data-scope="nps-culture-jar" data-id="${this._escape(jid)}" data-field="name" value="${this._escape(jar?.name || "")}" maxlength="40"></label>
+            <label>Species<select data-scope="nps-culture-jar" data-id="${this._escape(jid)}" data-field="species" ${running ? "disabled" : ""}>${speciesOptions}</select></label>
+            <label>Vessel<select data-scope="nps-culture-jar" data-id="${this._escape(jid)}" data-field="vesselKind">
+              ${[["cylinder", "Cylinder"], ["tub", "Tub"], ["jar", "Jar"]].map(([v, l]) => `<option value="${v}" ${(jar?.vesselKind || preset.vesselKind) === v ? "selected" : ""}>${l}</option>`).join("")}
+            </select></label>
+            <label title="The guide for how much of a batch to grow on is worked out from this.">Vessel size (L)<input type="number" min="0.2" max="50" step="0.1" data-scope="nps-culture-jar" data-id="${this._escape(jid)}" data-field="volumeL" value="${this._escape(String(jar?.volumeL ?? 2.5))}"></label>
+            <label>Salinity (ppt)<input type="number" min="5" max="45" step="1" data-scope="nps-culture-jar" data-id="${this._escape(jid)}" data-field="salinityPpt" value="${this._escape(String(jar?.salinityPpt ?? preset.salinityPpt ?? 35))}"></label>
+            <label title="Optional. A sensor in the colony's own water. Advice only, at 25 to 28 °C.">Temperature sensor (optional)<input data-scope="nps-culture-jar" data-id="${this._escape(jid)}" data-field="light.tempEntity" value="${this._escape(jar?.light?.tempEntity || "")}" placeholder="sensor.colony_temperature"></label>
+          </div>
+          <small class="awc-hint">One standing colony. Tank water, gentle air, 25 to 28 °C. Feed by eye to a light colour, so there is no dose in ml. Top it up from a batch on the Brine hatchery page.</small>
+          <div class="mini-grid">
+            ${numberField(jid, "feedIntervalH", "Look and feed every (h)", cad.feedIntervalH, 1, 168, 1)}
+            ${numberField(jid, "harvestIntervalDays", "Harvest reminder every (days)", cad.harvestIntervalDays, 0.5, 30, 0.5, "The first harvest is offered two weeks after the colony starts")}
+            ${numberField(jid, "waterChangeIntervalDays", "Water change every (days, 0 = none)", cad.waterChangeIntervalDays, 0, 90, 1)}
+            ${numberField(jid, "waterChangePct", "Water change (%)", cad.waterChangePct, 0, 100, 1)}
+          </div>
+          <div class="button-row">
+            <button class="danger-text compact-button" data-action="cultures-remove-jar" data-id="${this._escape(jid)}" ${running ? 'title="Mark it crashed first"' : ""}>Remove vessel</button>
+          </div>
+        </div>`;
       return `
         <div class="stack" style="gap:6px;padding:8px 0;border-top:1px solid rgba(255,255,255,0.06);">
           <div class="mini-grid">
             <label>Name<input data-scope="nps-culture-jar" data-id="${this._escape(jid)}" data-field="name" value="${this._escape(jar?.name || "")}" maxlength="40"></label>
             <label>Species<select data-scope="nps-culture-jar" data-id="${this._escape(jid)}" data-field="species" ${running ? "disabled" : ""}>
-              ${speciesList.map((s) => `<option value="${this._escape(s.id)}" ${(jar?.species || "rotifer_L") === s.id ? "selected" : ""}>${this._escape(s.name)}</option>`).join("")}
+              ${speciesOptions}
             </select></label>
             <label>Vessel<select data-scope="nps-culture-jar" data-id="${this._escape(jid)}" data-field="vesselKind">
-              ${[["cone", "Cone — the hatchery's inverted bottle"], ["reactor", "Reactor — a column with a drain tap (P360)"], ["tub", "Tub — flat and wide (pods)"], ["jar", "Jar"]].map(([v, l]) => `<option value="${v}" ${(jar?.vesselKind || preset.vesselKind || "jar") === v ? "selected" : ""}>${l}</option>`).join("")}
+              ${[["cone", "Cone — the hatchery's inverted bottle"], ["reactor", "Reactor — a column with a drain tap (P360)"], ["tub", "Tub — flat and wide (pods)"], ["jar", "Jar"], ["cylinder", "Cylinder"]].map(([v, l]) => `<option value="${v}" ${(jar?.vesselKind || preset.vesselKind || "jar") === v ? "selected" : ""}>${l}</option>`).join("")}
             </select></label>
             <label title="Final working volume after sieving the starter into matched water. Harvests are percentages of this volume.">Working culture volume (L)<input type="number" min="0.2" max="50" step="0.1" data-scope="nps-culture-jar" data-id="${this._escape(jid)}" data-field="volumeL" value="${this._escape(String(jar?.volumeL ?? 2.5))}"></label>
             <label>Salinity (ppt)<input type="number" min="5" max="45" step="1" data-scope="nps-culture-jar" data-id="${this._escape(jid)}" data-field="salinityPpt" value="${this._escape(String(jar?.salinityPpt ?? preset.salinityPpt ?? 35))}"></label>
@@ -17271,8 +17673,9 @@ const rigSteps = [
           ${Object.entries(products).map(([pid, p]) => `<option value="${this._escape(pid)}" ${(cultures.enrichment?.productId || "") === pid ? "selected" : ""}>${this._escape(p?.name || pid)}</option>`).join("")}
         </select></label>
         <label>Drops per portion<input type="number" min="1" max="10" step="1" data-scope="nps-culture-enrich" data-field="drops" value="${this._escape(String(cultures.enrichment?.drops ?? 3))}"></label>
-        <label>Soak (h)<input type="number" min="2" max="12" step="0.5" data-scope="nps-culture-enrich" data-field="soakH" value="${this._escape(String(cultures.enrichment?.soakH ?? 6))}" title="Reefphyto's product page says 6–12 h, its culture guide 2–4 h — ask Darren; 6 h is the default"></label>
+        <label>Soak (h)<input type="number" min="2" max="12" step="0.5" data-scope="nps-culture-enrich" data-field="soakH" value="${this._escape(String(cultures.enrichment?.soakH ?? 4))}" title="How long a rotifer portion soaks. Reefphyto's page says 2–4 h for rotifers; another product may need longer."></label>
       </div>
+      ${this._enrichGuideHint(this._enrichGuideFor(cultures.enrichment?.productId || this._config?.nps?.hatchery?.enrichment?.productId, "rotifer"), "rotifers", cultures.enrichment?.soakH ?? 4)}
       <small class="awc-hint">Falls back to the brine hatchery's sensor when blank. Advisory only — the clocks never move with temperature, the copy does: a jar over its species' hard line gets a real warning (the heatwave lesson).</small>
       <small class="awc-hint"><strong>Jars</strong> (up to ${this._escape(String(this._cultures?.summary?.maxJars || 6))}). Start with ONE rotifer jar; when it is dense, "Split into B" on the Cultures tab seeds the second — a second culture; check the dates to stagger its restart. A phyto vessel is its own line: the split's B share seeds a windowsill backup.</small>
       ${jarRows}
@@ -17415,7 +17818,7 @@ const rigSteps = [
     // --- The mission row: four numbers that run the day -------------------
     const batchCard = (es.status && es.status !== "none")
       ? this._missionSummaryCard("Soak",
-        es.status === "enriching" ? (es.hoursLeft == null ? "holding" : `${es.hoursLeft} h left`) : "rinse & load",
+        es.status === "enriching" ? (es.hoursLeft == null ? "holding" : `${es.hoursLeft} h left`) : this._enrichGuide(hatch.enrichment).rinse ? "rinse & load" : "ready to feed",
         es.firstDoseDue ? "planned dose time — confirm instar II" : es.status === "enriching" ? (es.hoursLeft == null ? "holding in clean water — dose now, or wait for instar II" : "gut-loading in the vessel") : "the boost clock is running",
         es.status === "overdue" || es.firstDoseDue ? "warning" : "ok", "hatchery")
       : hs.status === "incubating"
@@ -17878,7 +18281,7 @@ const rigSteps = [
         const cnh = csum?.nextHarvest || {};
         // The phyto vessel's line (0.7.207): "Nanno A · day 5 · greening · split in ~2 d · bottle 620 ml, 15 d left".
         const phytoJars = (csum?.jars || []).filter((j) => j.kind === "phyto" && ["establishing", "producing"].includes(j.state?.status));
-        const anyAnimals = (csum?.jars || []).some((j) => j.kind !== "phyto");
+        const anyAnimals = (csum?.jars || []).some((j) => j.kind !== "phyto" && j.kind !== "brine");
         const phytoLines = phytoJars.map((j) => {
           const s = j.state || {};
           const hb = j.homeBottle || {};
@@ -22113,7 +22516,7 @@ const rigSteps = [
         const sum = this._cultures?.summary || {};
         const soak = sum.enrichment?.soak || {};
         if (soak.status === "done" || soak.status === "fading") {
-          push("cultures-soak", "Cultures", soak.status === "done" ? "Soak done — rinse and bottle the rotifers" : "The soak's warm window is spent",
+          push("cultures-soak", "Cultures", soak.status === "done" ? `Soak done — ${this._enrichGuide(sum.enrichment).rinse ? "rinse and bottle" : "bottle"} the rotifers` : "The soak's warm window is spent",
             soak.status === "done" ? `~${soak.hoursLeft} h of warm boost left before it fades.` : "Check viability and storage conditions; the elapsed timer cannot confirm live food.", "warning");
         } else if (sum.bottle?.boost?.status === "gutloaded") {
           push("cultures-boost", "Cultures", `Rotifer bottle: gut-loaded, ~${sum.bottle.boost.hoursLeft} h of boost left`, "Use promptly after checking activity; this is an estimated enrichment window.", "ok");
@@ -32983,7 +33386,8 @@ const rigSteps = [
         <label>Hatchery temp sensor (optional)<input data-scope="nps-hatchery" data-field="tempEntity" value="${this._escape(npsCfg.hatchery?.tempEntity || "")}" placeholder="sensor.hatchery_temperature"></label>
       </div>
       <small class="awc-hint">Use a water-temperature sensor where possible. 25–28 °C is a common hatching range. The 8% per degree model is an uncalibrated planning heuristic, not a validated biological equation; confirm hatch-out and use your product’s instructions.</small>
-      ${this._howItWorks("hatchery-enrichment", `<p><strong>Enrichment</strong> — "Enrich brine" starts a soak in the loaded holding container. Select the dose and duration for your product and nauplii density. Selcon’s manufacturer gives 1–12 h with aeration; 12 h is this app’s default. The 12 h warm / 48 h cold post-soak windows are planning limits, not guarantees of DHA retention or viability.</p><p><strong>First dose at +hours</strong> — instar I cannot feed; enrichment uptake starts at instar II, often several hours after hatching. This reminder counts from loading, which may happen well after hatch-out. Confirm the feeding stage; 0 means the batch can already feed. Cold storage delays development, so elapsed wall time alone cannot confirm readiness. A live-algae enrichment (ReefPhyto's Rotifer &amp; Artemia Enrichment) goes in with freshly hatched nauplii and needs 6–12 h — set 0 here, or tap "Dose now" on a holding soak; an oil emulsion should wait for the molt.</p>`)}
+      ${this._howItWorks("hatchery-enrichment", `<p><strong>Enrichment</strong> — "Enrich brine" starts a soak in the loaded holding container. Select the dose and duration for your product and nauplii density. Selcon’s manufacturer gives 1–12 h with aeration; 12 h is this app’s default. The 12 h warm / 48 h cold post-soak windows are planning limits, not guarantees of DHA retention or viability.</p><p><strong>First dose at +hours</strong> — instar I cannot feed; enrichment uptake starts at instar II, often several hours after hatching. This reminder counts from loading, which may happen well after hatch-out. Confirm the feeding stage; 0 means the batch can already feed. Cold storage delays development, so elapsed wall time alone cannot confirm readiness. Products differ: to dose before the planned hour set 0 here, or tap "Dose now" on a holding soak; an oil emulsion should wait for the molt. Reefphyto's Rotifer &amp; Artemia Enrichment page allows 4–6 h for Artemia and says not to rinse before feeding.</p>`)}
+      ${this._enrichGuideHint(this._enrichGuideFor(npsCfg.hatchery?.enrichment?.productId, "artemia"), "Artemia", npsCfg.hatchery?.enrichment?.hours ?? 12)}
       <div class="mini-grid">
         <label>Soak time (hours)<input type="number" min="1" max="36" data-scope="nps-enrichment" data-field="hours" value="${this._escape(String(npsCfg.hatchery?.enrichment?.hours ?? 12))}"></label>
         <label>Dose (ml)<input type="number" min="0.5" max="50" step="0.5" data-scope="nps-enrichment" data-field="doseMl" value="${this._escape(String(npsCfg.hatchery?.enrichment?.doseMl ?? 1))}"></label>
@@ -38253,6 +38657,15 @@ ${parts.buttons}
         .equipment-editor.armed-editor .mapping-card.entity-card { border-color: color-mix(in srgb, var(--openreef-accent) 34%, #3b4257); }
         .equipment-group { display: grid; gap: 12px; border: 1px solid #223447; border-radius: 8px; padding: 14px; background: #0b1724; }
         .trend-dialog { max-width: 900px; }
+        .brine-resolve-dialog { max-width: 440px; gap: 14px; align-self: center; align-content: start; }
+        .brine-resolve-form { display: grid; gap: 10px; }
+        .brine-resolve-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; align-items: center; margin: 0; font-size: 15px; font-weight: 600; }
+        .brine-resolve-row .unit { display: inline-flex; align-items: center; gap: 6px; }
+        .brine-resolve-row input { width: 96px; min-height: 44px; font-size: 16px; text-align: right; }
+        .brine-resolve-row > small { grid-column: 1 / -1; font-weight: 400; }
+        .brine-resolve-guide { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; }
+        .brine-resolve-dialog [data-brine-resolve-line][data-ok="0"] { color: var(--warning-color, #f5a524); }
+        .brine-resolve-dialog .button-row .compact-button { min-height: 44px; }
         .cam-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
         .cam-tile { position: relative; aspect-ratio: 16 / 9; border: 1px solid #24364a; border-radius: 10px; overflow: hidden; background: #0b1724; padding: 0; cursor: pointer; display: block; }
         .cam-tile:hover { border-color: var(--openreef-accent); }

@@ -1354,6 +1354,12 @@ def _normalise_cultures(raw: Any) -> dict[str, Any]:
                 **({"undoneAt": _awc_str(item.get("undoneAt"), 40)} if _awc_str(item.get("undoneAt"), 40) else {}),
                 **({"seedUndo": _cultures_seed_undo_record(item["seedUndo"])}
                    if isinstance(item.get("seedUndo"), dict) else {}),
+                # The brine colony: a netted harvest's size word (never a
+                # count or a volume); on a start or top-up, the estimated
+                # nauplii that went in and whether the batch was past its time.
+                **({"size": str(item.get("size"))} if str(item.get("size") or "") in cultures_engine.HARVEST_SIZES else {}),
+                **({"nauplii": round(_awc_num(item.get("nauplii"), 0, 0, 1e9))} if item.get("nauplii") is not None else {}),
+                **({"pastBest": True} if item.get("pastBest") is True else {}),
             })
         vessel_kind = str(raw_jar.get("vesselKind") or "")
         phyto = preset["kind"] == "phyto"
@@ -1431,6 +1437,8 @@ def _normalise_cultures(raw: Any) -> dict[str, Any]:
                 # interval without claiming a feed (culture_state reads it).
                 "lastFeedSkippedAt": _awc_str(raw_state.get("lastFeedSkippedAt"), 40),
                 "lastHarvestAt": _awc_str(raw_state.get("lastHarvestAt"), 40),
+                # The colony's last top-up: its own stamp, never a clock.
+                **({"lastTopUpAt": _awc_str(raw_state.get("lastTopUpAt"), 40)} if preset["kind"] == "brine" else {}),
                 "lastWaterChangeAt": _awc_str(raw_state.get("lastWaterChangeAt"), 40),
                 "lastLargeWaterChangeAt": _awc_str(raw_state.get("lastLargeWaterChangeAt"), 40),
                 "lastTint": tint if tint in cultures_engine.tints_for(species) else "",
@@ -1476,6 +1484,19 @@ def _normalise_cultures(raw: Any) -> dict[str, Any]:
             },
             "history": history[:600],
         }
+        # Another species' clocks and journal, set aside when this vessel
+        # changed to or from the brine colony (server-written: see
+        # _cultures_swap_species_runtime). Each is read as its own species.
+        raw_shelved = raw_jar.get("shelved") if isinstance(raw_jar.get("shelved"), dict) else {}
+        shelved = {}
+        for sid in cultures_engine.species_ids():
+            block = raw_shelved.get(sid)
+            if sid != species and isinstance(block, dict):
+                kept = _normalise_cultures({"jars": {jid: {
+                    "species": sid, "state": block.get("state"), "history": block.get("history")}}})["jars"][jid]
+                shelved[sid] = {"state": kept["state"], "history": kept["history"]}
+        if shelved:
+            jars[jid]["shelved"] = shelved
         if phyto:
             cultures_engine.repair_refilled_phyto_draws(jars[jid], datetime.now(timezone.utc))
     raw_bottle = raw.get("bottle") if isinstance(raw.get("bottle"), dict) else {}
@@ -1719,6 +1740,9 @@ def _normalise_hatchery(raw: Any, default_enabled: bool = False) -> dict[str, An
         if item.get("enriched"):
             entry["enriched"] = True
             entry["enrichedHours"] = _awc_num(item.get("enrichedHours"), 0, 0, 96)
+        # The hatch figures the batch left with: the vessel it hatched in and
+        # the ml that carried it into the container (the colony's guide).
+        entry.update(_nps_hatch_figures(item.get("vesselL"), item.get("loadedMl")))
         history.append(entry)
     raw_hand = raw.get("handFeed") if isinstance(raw.get("handFeed"), dict) else {}
     return {
@@ -1747,6 +1771,8 @@ def _normalise_hatchery(raw: Any, default_enabled: bool = False) -> dict[str, An
              "from": "bottle" if item.get("from") == "bottle" else "container",
              **({"recordedAt": _awc_str(item.get("recordedAt"), 40)} if item.get("recordedAt") else {}),
              **({"extra": True} if item.get("extra") is True else {}),
+             # Fed from a batch past its handling window ("Where did it go?").
+             **({"pastBest": True} if item.get("pastBest") is True else {}),
              **({"slot": _normalise_schedule_time(item.get("slot"))} if _normalise_schedule_time(item.get("slot")) else {}),
              **({"undoneAt": _awc_str(item.get("undoneAt"), 40)} if _awc_str(item.get("undoneAt"), 40) else {})}
             for item in (raw.get("handFeeds") if isinstance(raw.get("handFeeds"), list) else [])[:nps_engine.HAND_FEED_LOG_MAX]
@@ -9568,6 +9594,55 @@ def _awc_preserve_runtime(stored: Any, incoming: dict[str, Any]) -> None:
         _copy_runtime_fields(stored_policy, incoming_awc["sourcePolicy"], ("lastSourceUsed",))
 
 
+def _cultures_jar_running(jar: dict[str, Any]) -> bool:
+    state = jar.get("state") if isinstance(jar.get("state"), dict) else {}
+    return bool(state.get("startedAt")) and not state.get("crashedAt")
+
+
+def _cultures_hold_running_colony(src_jars: dict[str, Any], dst_jars: dict[str, Any]) -> None:
+    """A culture that is running keeps its vessel and its species when either
+    side of the change is the brine colony. The panel already refuses both on
+    a running vessel, so only a page left open across the change, or since
+    before the vessel was added, can ask for them. Without this, that page's
+    save would hide a running colony or delete it with its journal."""
+    kind = cultures_engine.species_kind
+    for jid, src_jar in src_jars.items():
+        if not (isinstance(src_jar, dict) and _cultures_jar_running(src_jar)):
+            continue
+        dst_jar = dst_jars.get(jid)
+        if dst_jar is None:
+            if kind(src_jar.get("species")) == "brine":
+                dst_jars[jid] = deepcopy(src_jar)
+        elif isinstance(dst_jar, dict) and dst_jar.get("species") != src_jar.get("species") and "brine" in (
+                kind(src_jar.get("species")), kind(dst_jar.get("species"))):
+            dst_jar["species"] = src_jar.get("species")
+
+
+def _cultures_swap_species_runtime(src_jar: dict[str, Any], dst_jar: dict[str, Any]) -> None:
+    """A vessel changed to or from the brine colony starts clean and loses
+    nothing: the stored species' clocks and journal go on the vessel's shelf
+    under that species, and the new species takes back whatever it left
+    there. Changing back swaps them again, so a panel left open across the
+    change cannot wipe a colony, and no rotifer row is ever read as the
+    colony's. ``dst_jar`` already carries the stored state and history."""
+    valid = cultures_engine.species_ids()
+    src_species = str(src_jar.get("species") or "")
+    dst_species = str(dst_jar.get("species") or "")
+    dst_species = dst_species if dst_species in valid else "rotifer_L"
+    shelved = deepcopy(src_jar["shelved"]) if isinstance(src_jar.get("shelved"), dict) else {}
+    if src_species in valid and src_species != dst_species and "brine" in (
+            cultures_engine.species_kind(src_species), cultures_engine.species_kind(dst_species)):
+        if (dst_jar.get("state") or {}).get("startedAt") or dst_jar.get("history"):
+            shelved[src_species] = {"state": dst_jar.get("state") or {}, "history": dst_jar.get("history") or []}
+        back = shelved.pop(dst_species, None)
+        back = back if isinstance(back, dict) else {}
+        dst_jar["state"] = back.get("state") if isinstance(back.get("state"), dict) else {}
+        dst_jar["history"] = back.get("history") if isinstance(back.get("history"), list) else []
+    dst_jar.pop("shelved", None)
+    if shelved:
+        dst_jar["shelved"] = shelved
+
+
 def _nps_preserve_runtime(stored: Any, incoming: dict[str, Any]) -> None:
     """Carry the NPS/hatchery server-owned runtime through a whole-config
     save, in place on ``incoming``: the feed-exchange owed-drain state, the
@@ -9664,7 +9739,8 @@ def _nps_preserve_runtime(stored: Any, incoming: dict[str, Any]) -> None:
             # Live cultures: per-jar state stamps + history and the bottle's
             # level/stamp are written only by the cultures WS actions. Names,
             # species, volumes, feed and cadence stay the client's; a jar the
-            # client removed stays removed.
+            # client removed stays removed. A running brine colony is the
+            # exception to the last two (_cultures_hold_running_colony).
             src_cultures = stored_nps.get("cultures")
             dst_cultures = incoming_nps.get("cultures")
             if isinstance(src_cultures, dict):
@@ -9675,6 +9751,7 @@ def _nps_preserve_runtime(stored: Any, incoming: dict[str, Any]) -> None:
                                 if isinstance(src_cultures.get("jars"), dict) else {})
                     dst_jars = dst_cultures.get("jars")
                     if isinstance(dst_jars, dict):
+                        _cultures_hold_running_colony(src_jars, dst_jars)
                         for jid, dst_jar in dst_jars.items():
                             src_jar = src_jars.get(jid)
                             if not (isinstance(src_jar, dict) and isinstance(dst_jar, dict)):
@@ -9693,6 +9770,7 @@ def _nps_preserve_runtime(stored: Any, incoming: dict[str, Any]) -> None:
                                 dst_jar["state"] = deepcopy(src_jar["state"])
                             if isinstance(src_jar.get("history"), list):
                                 dst_jar["history"] = deepcopy(src_jar["history"])
+                            _cultures_swap_species_runtime(src_jar, dst_jar)
                     _copy_runtime_fields(
                         src_cultures.get("bottle"), dst_cultures.get("bottle"),
                         ("remainingMl", "filledAt", "enrichedAt", "lastLoadEnriched", "history"))
@@ -16046,12 +16124,14 @@ async def _async_nps_hatch_ready_push(
                  {"action": "OPENREEF_LATER", "title": "Later"}]))
         elif fed_h is not None and fed_h >= enrich_hours and not enrich_state.get("readyNotifiedAt"):
             enrich_state["readyNotifiedAt"] = now.isoformat()
+            guide = _nps_enrich_guide(config, enrichment, "artemia")
             notices.append((
                 "openreef_enrich_done",
-                "OpenReef: Brine enrichment done — rinse & load",
-                "The soak is finished. Rinse on a fine screen (emulsion residue "
-                "breeds bacteria), load the container, then tap 'Enriched & "
-                "loaded'. The post-soak window is a handling estimate; nutrient retention varies.",
+                "OpenReef: Brine enrichment done" + (" — rinse & load" if guide["rinse"] else ""),
+                "The soak is finished. "
+                + ("Rinse on a fine screen (emulsion residue breeds bacteria), load the container, then tap"
+                   if guide["rinse"] else f"{guide['brand']}'s page says to feed without rinsing. Tap")
+                + " 'Enriched & loaded'. The post-soak window is a handling estimate; nutrient retention varies.",
                 [{"action": "OPENREEF_ENRICH_LOADED", "title": "Enriched & loaded"},
                  {"action": "OPENREEF_LATER", "title": "Later"}]))
         elif (bool(enrichment.get("splitDose"))
@@ -17327,6 +17407,14 @@ def _undo_window_ok(at: datetime | None, now: datetime) -> bool:
     return at is not None and 0 <= (now - at).total_seconds() <= nps_engine.HAND_DOSE_UNDO_MIN * 60
 
 
+def _nps_hatch_figures(vessel_l: Any, loaded_ml: Any) -> dict[str, float]:
+    """The hatch figures a batch left with, for the colony's guide: the vessel
+    it hatched in and the ml that carried it into the container. They are a
+    pair or nothing, so a row reads the same before and after a save."""
+    litres, ml = _awc_num(vessel_l, 0, 0, 100), _awc_num(loaded_ml, 0, 0, 50000)
+    return {"vesselL": litres, "loadedMl": ml} if litres > 0 and ml > 0 else {}
+
+
 def _vessel_holds_that_load(load_iso: Any, at: datetime) -> bool:
     """Credit a taken-back feed only if the vessel still holds the load it was
     drawn from — a container reloaded, a bottle replaced or emptied since
@@ -17439,13 +17527,17 @@ async def websocket_nps_hand_feed_undo(
         vessel = _nps_canonical_reservoir(config)
         volume = _awc_num(vessel.get("volumeMl"), 0, 0, 50000)
         where = "the container"
-    credited = _vessel_holds_that_load(vessel.get("mixedAt"), at)
+    # An old batch never returns: whatever the vessel holds now is another
+    # batch, and old brine must not ride on its clock to the pump.
+    credited = not row.get("pastBest") and _vessel_holds_that_load(vessel.get("mixedAt"), at)
     if credited:
         remaining = _awc_num(vessel.get("remainingMl"), 0, 0, 1e9) + ml
         vessel["remainingMl"] = round(min(remaining, volume) if volume > 0 else remaining, 1)
     _drop_completion(config, MAINTENANCE_HAND_FEED_TASK_ID, stamp)
     _append_activity(config, f"Brine hand feed undone — {ml:g} ml "
-                             + (f"back in {where}" if credited else f"not credited: {where} was reloaded since"), "control")
+                             + (f"back in {where}" if credited
+                                else "not credited: that old batch is gone" if row.get("pastBest")
+                                else f"not credited: {where} was reloaded since"), "control")
     config = await _async_save_config(hass, entry, config)
     _awc_send(connection, msg, hass, config)
 
@@ -18078,7 +18170,7 @@ def _nps_container_load(
                 old_loaded, hatchery["reservoir"], now, _nps_plain_shelf_hours(config, now)):
             return ("stale_brine",
                     "The container still holds brine past its shelf life — "
-                    "discard it before loading the fresh batch.")
+                    "log where it went before loading the fresh batch.")
         if hatchery["reservoir"].get("lastLoadEnriched") and not enriched:
             return "enriched_brine", "Feed or refrigerate the enriched batch before loading plain brine."
     volume = _awc_num(reservoir.get("volumeMl"), 0, 0, 50000)
@@ -18173,6 +18265,12 @@ def _nps_enrich_pause_reason(config: dict[str, Any], enrichment: dict[str, Any],
         return ""
     product = ((config.get("consumables") or {}).get("products") or {}).get(pid)
     return nps_engine.food_stock_pause_reason(product, _awc_num(enrichment.get("doseMl"), 1, 0.5, 50), now)
+
+
+def _nps_enrich_guide(config: dict[str, Any], enrichment: dict[str, Any], animal: str) -> dict[str, Any]:
+    """The linked enrichment bottle's own soak advice for ``animal``."""
+    products = (config.get("consumables") or {}).get("products") or {}
+    return nps_engine.enrichment_guide(products.get(str(enrichment.get("productId") or "")), animal)
 
 
 def _nps_enrich_debit(config: dict[str, Any], enrichment: dict[str, Any]) -> None:
@@ -18509,7 +18607,8 @@ def _nps_hatch_correct_vessel_apply(
                 "hatchHours": row["plannedHours"], "readyNotifiedAt": ""}
     row.update({"vesselId": target_id, "startedAt": target_state["hatchStartedAt"],
                 "eggType": target_state["eggType"], "plannedHours": target_state["hatchHours"],
-                "actualHours": round((harvested - target_start).total_seconds() / 3600, 1)})
+                "actualHours": round((harvested - target_start).total_seconds() / 3600, 1),
+                **_nps_hatch_figures(target.get("volumeL"), row.get("loadedMl"))})
     source["state"] = restored
     replacement["readyNotifiedAt"] = ""
     target["state"] = replacement
@@ -18907,6 +19006,7 @@ def _nps_hatch_cancel_apply(hass: HomeAssistant, config: dict[str, Any], request
                 "plannedHours": _awc_num(state.get("hatchHours"), 24, 8, 48),
                 "actualHours": round(actual_h, 1),
                 "eggType": str(state.get("eggType") or vessels[target_id]["eggType"]),
+                **_nps_hatch_figures(vessels[target_id].get("volumeL"), round(after_ml - before_ml, 1)),
             })
             del hatchery["history"][nps_engine.HATCH_HISTORY_MAX:]
     if target_id and target_id in vessels:
@@ -18976,7 +19076,7 @@ async def websocket_nps_hatch_enrich(
     # Per-batch stamps — editing settings mid-soak never moves a running soak.
     if nps_engine.brine_batch_is_stale(
             loaded_iso, hatchery["reservoir"], now, _nps_plain_shelf_hours(config, now)):
-        connection.send_error(msg["id"], "stale_brine", "Discard the expired batch before enriching fresh brine.")
+        connection.send_error(msg["id"], "stale_brine", "Log where the expired batch went before enriching fresh brine.")
         return
     if hatchery["reservoir"].get("lastLoadEnriched"):
         connection.send_error(msg["id"], "already_enriched", "This batch has already completed enrichment.")
@@ -19060,17 +19160,18 @@ def _nps_enrich_loaded_apply(config: dict[str, Any], now: datetime) -> tuple[str
         "doseDelayH": 0, "batchLoadedAt": "", "firstDoseAt": "", "secondDoseAt": "",
         "readyNotifiedAt": "", "firstDoseNotifiedAt": "", "secondDoseNotifiedAt": "",
     }
+    after = nps_engine.enrichment_after_soak(_nps_enrich_guide(config, hatchery["enrichment"], "artemia"))
     if marked is not None:
         vessel_name = (hatchery["vessels"].get(str(marked.get("vesselId") or ""), {})
                        .get("name") or "the hatchery")
         _append_activity(
             config,
             f"Soak done — the {vessel_name} batch is gut-loaded ({enriched_h:g} h); "
-            "the boost clock runs from the scheduled soak end; rinse before feeding",
+            f"the boost clock runs from the scheduled soak end; {after}",
             "control")
     else:
         _append_activity(config, "Soak done — gut-loaded brine in the vessel; the boost "
-                                 "clock runs from the scheduled soak end; rinse before feeding",
+                                 f"clock runs from the scheduled soak end; {after}",
                          "control")
     return None
 
@@ -19079,9 +19180,8 @@ def _nps_enrich_dose_apply(config: dict[str, Any], now: datetime) -> tuple[str, 
     """Log the FIRST enrichment dose (delayed protocols): the batch crossed
     instar II, the Selcon goes in now — debit the bottle and anchor the soak
     clock proper here. Accepted BEFORE the planned hour as well (0.7.168):
-    the instar II hold is advice, not a lock — ReefPhyto's live-algae
-    enrichment goes in with freshly hatched nauplii and needs 6–12 h, and
-    the keeper decides. The soak counts from the dose either way."""
+    the instar II hold is advice, not a lock — products differ, and the
+    keeper decides. The soak counts from the dose either way."""
     hatchery = _nps_hatchery_v2(config)
     state = hatchery["enrichment"]["state"]
     if not state.get("startedAt"):
@@ -19094,7 +19194,7 @@ def _nps_enrich_dose_apply(config: dict[str, Any], now: datetime) -> tuple[str, 
         return "batch_changed", "The soaking batch is no longer in the container; cancel the soak."
     if nps_engine.brine_batch_is_stale(
             reservoir.get("mixedAt"), hatchery["reservoir"], now, _nps_plain_shelf_hours(config, now)):
-        return "stale_brine", "The waiting batch has expired; cancel the soak and discard it."
+        return "stale_brine", "The waiting batch has expired; cancel the soak and log where it went."
     pause_reason = _nps_enrich_pause_reason(config, hatchery["enrichment"], now)
     if pause_reason:
         return "food_unavailable", pause_reason
@@ -19241,7 +19341,7 @@ async def websocket_nps_enrich_second_dose(
 
 
 def _nps_log_hand_feed(config: dict[str, Any], now: datetime, ml: float, where: str,
-                       slot: str = "") -> None:
+                       slot: str = "", past_best: bool = False) -> None:
     """Stamp the feed on the hatchery's own log (the strip's done-mark), log
     the hand-feed reminder done (if the user added it), write the activity row.
     ``slot`` (HH:MM) = the planned feed this tap satisfies (0.7.135): a late
@@ -19256,6 +19356,8 @@ def _nps_log_hand_feed(config: dict[str, Any], now: datetime, ml: float, where: 
                  "from": "bottle" if "bottle" in where else "container"}
         if slot:
             entry["slot"] = slot
+        if past_best:
+            entry["pastBest"] = True
         log.insert(0, entry)
         del log[nps_engine.HAND_FEED_LOG_MAX:]
     maintenance = config.get("maintenance")
@@ -19267,7 +19369,8 @@ def _nps_log_hand_feed(config: dict[str, Any], now: datetime, ml: float, where: 
                 maintenance, MAINTENANCE_HAND_FEED_TASK_ID, now,
                 f"Logged automatically — hand-fed {ml:g} ml from the NPS tab")
             feed_task["snoozedUntil"] = None
-    _append_activity(config, f"Hand-fed {ml:g} ml of live brine{where}{f' (the {slot} feed)' if slot else ''}", "control")
+    _append_activity(config, f"Hand-fed {ml:g} ml of live brine{where}{f' (the {slot} feed)' if slot else ''}"
+                             + (", past its best" if past_best else ""), "control")
 
 
 def _nps_batch_is_stale(loaded_iso: Any, stamps: dict[str, Any], now: datetime) -> bool:
@@ -19321,12 +19424,12 @@ async def websocket_nps_fridge_bottle(
                 loaded_iso, res_cfg, now, _nps_plain_shelf_hours(config, now)):
             connection.send_error(msg["id"], "stale_brine",
                                   "That brine is past its shelf life — the fridge won't bring it "
-                                  "back; discard it instead")
+                                  "back; log where it went instead")
             return
         if bottle_loaded and _nps_batch_is_stale(bottle["mixedAt"], bottle, now):
             connection.send_error(msg["id"], "bottle_stale",
                                   "The feeding bottle still holds brine past its shelf life — "
-                                  "empty it before refilling")
+                                  "log where it went before refilling")
             return
         if bottle_ml + remaining > 50000:
             connection.send_error(msg["id"], "bottle_full", "The transfer exceeds the bottle ledger's 50 L limit.")
@@ -19384,7 +19487,7 @@ async def websocket_nps_fridge_bottle(
             return
         if _nps_batch_is_stale(bottle["mixedAt"], bottle, now):
             connection.send_error(msg["id"], "bottle_stale",
-                                  "The bottle's brine is past its shelf life — empty it instead")
+                                  "The bottle's brine is past its shelf life — log where it went instead")
             return
         cont_remaining = _awc_num(container.get("remainingMl"), 0, 0, 1e9)
         cont_loaded = str(container.get("mixedAt") or "")
@@ -19392,7 +19495,7 @@ async def websocket_nps_fridge_bottle(
                 cont_loaded, res_cfg, now, _nps_plain_shelf_hours(config, now)):
             connection.send_error(msg["id"], "stale_brine",
                                   "The container still holds brine past its shelf life — "
-                                  "discard it before pouring the bottle back")
+                                  "log where it went before pouring the bottle back")
             return
         if hatchery["enrichment"]["state"].get("startedAt"):
             connection.send_error(msg["id"], "soaking", "Finish or cancel the soak before returning another batch.")
@@ -19456,6 +19559,165 @@ async def websocket_nps_reservoir_discard(
     hatchery["reservoir"].update({"lastLoadEnriched": False, "enrichedAt": ""})
     hatchery["enrichment"]["state"] = {}
     _append_activity(config, "Old brine discarded — the container is empty", "control")
+    config = await _async_save_config(hass, entry, config)
+    _awc_send(connection, msg, hass, config)
+
+
+def _nps_brine_batches(config: dict[str, Any], hatchery: dict[str, Any],
+                       now: datetime) -> dict[str, dict[str, Any]]:
+    """The two places brine waits, each with its ledger, its stamps and
+    whether it is past its handling window on the clock the pump guard and
+    the load gate read. ``hatchery`` is the caller's migrated block."""
+    container = _nps_canonical_reservoir(config)
+    bottle = hatchery["fridgeBottle"]
+    container_ml = _awc_num(container.get("remainingMl"), 0, 0, 1e9)
+    bottle_ml = _awc_num(bottle.get("remainingMl"), 0, 0, 50000)
+    return {
+        "container": {
+            "ledger": container, "stamps": hatchery["reservoir"], "remainingMl": container_ml,
+            "pastWindow": container_ml > 0 and nps_engine.brine_batch_is_stale(
+                str(container.get("mixedAt") or ""), hatchery["reservoir"], now,
+                _nps_plain_shelf_hours(config, now)),
+            "soaking": bool(hatchery["enrichment"]["state"].get("startedAt")),
+            "name": "the container", "where": "",
+        },
+        "bottle": {
+            "ledger": bottle, "stamps": bottle, "remainingMl": bottle_ml,
+            "pastWindow": bottle_ml > 0 and _nps_batch_is_stale(bottle.get("mixedAt"), bottle, now),
+            "soaking": False, "name": "the fridge bottle", "where": " from the fridge bottle",
+        },
+    }
+
+
+def _nps_brine_resolve_view(config: dict[str, Any], hatchery: dict[str, Any],
+                            now: datetime) -> dict[str, Any]:
+    """What the "Where did it go?" step needs to draw itself: each batch, the
+    colony it could be grown on in (None without one) and, per batch, the
+    guide for how much to put in."""
+    batches = _nps_brine_batches(config, hatchery, now)
+    found = _cultures_colony_jar(_nps_cultures_cfg(config))
+    colony = None
+    journal: list[Any] = []
+    if found is not None:
+        jid, jar = found
+        running = cultures_engine.culture_state(jar, now)["status"] in ("establishing", "producing")
+        journal = jar["history"] if running else []
+        colony = {"jarId": jid, "name": jar["name"], "running": running, "volumeL": jar["volumeL"]}
+    return {
+        **{source: {"remainingMl": round(batch["remainingMl"], 1), "pastWindow": batch["pastWindow"],
+                    "soaking": batch["soaking"],
+                    "enriched": bool(batch["stamps"].get("lastLoadEnriched")),
+                    **({"guide": cultures_engine.colony_stock_guide(
+                        colony["volumeL"], nps_engine.brine_batch_nauplii_per_ml(
+                            hatchery["history"], batch["ledger"].get("mixedAt")), journal, now)}
+                       if colony is not None and batch["remainingMl"] > 0 else {})}
+           for source, batch in batches.items()},
+        "colony": colony,
+    }
+
+
+def _nps_brine_resolve_apply(hass: HomeAssistant, config: dict[str, Any], source: str,
+                             now: datetime, *, fed_ml: Any = 0, colony_ml: Any = 0,
+                             discard_ml: Any = 0) -> tuple[str, str] | None:
+    """Log where a batch went: fed to the tank by hand, grown on, thrown away.
+
+    Grown on goes into the brine colony: the first batch starts it, a later
+    one is a top-up, which is its own journal row and moves none of the
+    colony's clocks.
+
+    A batch past its window must be accounted for in full and leaves its
+    vessel empty with its clock cleared, exactly as Discard does. A batch
+    inside its window keeps the rest on the clock it already had. Nothing
+    here writes a load stamp, so no path makes old brine look fresh to the
+    pump guard. Returns (code, message) on refusal, before any ledger moves."""
+    hatchery = _nps_hatchery_v2(config)
+    batch = _nps_brine_batches(config, hatchery, now)["bottle" if source == "bottle" else "container"]
+    past = batch["pastWindow"]
+    plan = nps_engine.brine_resolve_plan(batch["remainingMl"], past, fed_ml=fed_ml,
+                                         colony_ml=colony_ml, discard_ml=discard_ml)
+    if not plan["ok"]:
+        return plan["code"], plan["message"]
+    if batch["soaking"] and not past and (plan["fedMl"] > 0 or plan["leftMl"] > 0):
+        return "soaking", "A soak is running. Finish or cancel it first."
+    colony = None
+    if plan["colonyMl"] > 0:
+        colony = _cultures_colony_jar(_nps_cultures_cfg(config))
+        if colony is None:
+            return "no_colony", "There is no colony yet. Add a brine shrimp vessel in Culture settings."
+        if batch["soaking"]:
+            return "soaking", "A soak is running. Enrichment never goes in the colony."
+        colony_running = cultures_engine.culture_state(colony[1], now)["status"] in ("establishing", "producing")
+        fill = _cultures_fill_guide(config, colony[1])
+        if not colony_running and fill.get("available") is False:
+            return "salinity_unavailable", fill["reason"]
+        nauplii = round(plan["colonyMl"] * nps_engine.brine_batch_nauplii_per_ml(
+            hatchery["history"], batch["ledger"].get("mixedAt")))
+    ledger, stamps = batch["ledger"], batch["stamps"]
+    ledger["remainingMl"] = plan["leftMl"]
+    if plan["fedMl"] > 0:
+        _nps_log_hand_feed(config, now, plan["fedMl"], batch["where"], past_best=past)
+    emptied = plan["leftMl"] <= 0
+    # An emptied vessel loses its clock, as Discard does. The one exception is
+    # a batch inside its window with a feed in the log: like any hand feed
+    # that drains the vessel, it keeps the stamp so the feed can be taken back.
+    if emptied and (past or plan["fedMl"] <= 0):
+        ledger["mixedAt"] = ""
+        stamps.update({"lastLoadEnriched": False, "enrichedAt": "", "fridgeSavedH": 0})
+        if source == "bottle":
+            stamps["refrigeratedAt"] = ""
+        else:
+            hatchery["enrichment"]["state"] = {}
+    if colony is not None:
+        _jid, jar = colony
+        went_in = {"ml": plan["colonyMl"], "from": "bottle" if source == "bottle" else "container",
+                   **({"nauplii": nauplii} if nauplii > 0 else {}), **({"pastBest": True} if past else {})}
+        if colony_running:
+            jar["state"]["lastTopUpAt"] = now.isoformat()
+            _cultures_history(jar, "topup", now, **went_in)
+        else:
+            _cultures_seed_jar(config, jar, now, "")
+            jar["history"][0].update(went_in)
+            _mixing_hatchery_debit(hass, config, awc_engine._f(fill.get("mixMl")) / 1000.0, f"starting {jar['name']}")
+    parts = [text for ml, text in (
+        (plan["fedMl"], f"{plan['fedMl']:g} ml fed to the tank" + (" past its best" if past else "")),
+        (plan["colonyMl"], f"{plan['colonyMl']:g} ml grown on in {colony[1]['name']}" if colony else ""),
+        (plan["discardMl"], f"{plan['discardMl']:g} ml thrown away")) if ml > 0]
+    if past and source != "bottle" and plan["discardMl"] == batch["remainingMl"]:
+        _append_activity(config, "Old brine discarded — the container is empty", "control")
+    else:
+        _append_activity(
+            config,
+            ("Old brine" if past else "Brine") + f" logged from {batch['name']} — " + ", ".join(parts)
+            + (f"; {batch['name']} is empty" if emptied else f"; {plan['leftMl']:g} ml stays"), "control")
+    return None
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "openreef/nps_brine_resolve",
+    vol.Required("source"): vol.In(("container", "bottle")),
+    vol.Optional("fed_ml"): vol.Any(int, float),
+    vol.Optional("colony_ml"): vol.Any(int, float),
+    vol.Optional("discard_ml"): vol.Any(int, float),
+})
+@websocket_api.require_admin
+@websocket_api.async_response
+@_automation_stock_transaction
+async def websocket_nps_brine_resolve(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """"Where did it go?" for the container or the fridge bottle (see
+    ``_nps_brine_resolve_apply``)."""
+    entry = _first_entry(hass)
+    if entry is None:
+        connection.send_error(msg["id"], "not_configured", "OpenReef is not configured")
+        return
+    config = _config_from_entry(entry)
+    error = _nps_brine_resolve_apply(
+        hass, config, str(msg.get("source") or ""), datetime.now(timezone.utc),
+        fed_ml=msg.get("fed_ml"), colony_ml=msg.get("colony_ml"), discard_ml=msg.get("discard_ml"))
+    if error is not None:
+        connection.send_error(msg["id"], *error)
+        return
     config = await _async_save_config(hass, entry, config)
     _awc_send(connection, msg, hass, config)
 
@@ -19655,8 +19917,8 @@ def _feeding_normalise(raw: Any) -> dict[str, Any]:
     raw = raw if isinstance(raw, dict) else {}
     rows = []
     strings = ("id", "at", "name", "source", "sourceId", "sourceLabel", "foodId", "unit",
-               "from", "via", "productId", "slot", "note", "undoneAt", "updatedAt", "how", "to")
-    flags = ("live", "liveKnown", "undone", "extra", "drip", "running")
+               "from", "via", "productId", "slot", "note", "undoneAt", "updatedAt", "how", "to", "size")
+    flags = ("live", "liveKnown", "undone", "extra", "drip", "running", "pastBest")
     for item in raw.get("rows", []) if isinstance(raw.get("rows"), list) else []:
         if not isinstance(item, dict) or not item.get("id") or feeding_engine._stamp(item.get("at")) is None:
             continue
@@ -20250,7 +20512,8 @@ async def _feeding_correct(hass: HomeAssistant, connection: websocket_api.Active
         return
     if vessel is not None:
         source = str(row.get("sourceId") or "")
-        same_load = _vessel_holds_that_load(load, _parse_datetime(old_at)) or (source.startswith("shelf:") and not load)
+        same_load = not (native_row or {}).get("pastBest") and (
+            _vessel_holds_that_load(load, _parse_datetime(old_at)) or (source.startswith("shelf:") and not load))
         if same_load:
             if not undo and load and _parse_datetime(load) > at:
                 connection.send_error(msg["id"], "batch_mismatch", "The new time is before this source was filled.")
@@ -21505,6 +21768,8 @@ def _cultures_seed_jar(config: dict[str, Any], jar: dict[str, Any], now: datetim
         "lastSignAt": "", "lastSign": "",
         "generation": (parent_gen + 1) if seeded_from else 1,
     })
+    if cultures_engine.species_kind(species) == "brine":
+        state["lastTopUpAt"] = ""
     guide: dict[str, Any] | None = None
     if phyto:
         guide = cultures_engine.seed_guide(jar, _cultures_mix_ppt(config), starter_ml, working_l)
@@ -21528,7 +21793,8 @@ def _cultures_seed_jar(config: dict[str, Any], jar: dict[str, Any], now: datetim
             _cultures_default_cone_feed(config)
     else:
         _cultures_history(jar, "seeded", now, **({"from": seeded_from} if seeded_from else {}))
-        _cultures_feed_debit(config, jar)
+        if cultures_engine.species_kind(species) != "brine":    # the colony takes no ml dose
+            _cultures_feed_debit(config, jar)
     if isinstance(cultures.get("jars"), dict):
         _cultures_touch_continuity(cultures, now)
     return guide
@@ -21569,9 +21835,12 @@ def _cultures_summary_payload(hass: HomeAssistant, config: dict[str, Any]) -> di
         due_count += len(due)
         # A vessel-side sensor (Stage B) reads the culture itself; otherwise
         # the rack's air stands in and the copy says so.
-        vessel_c = _cultures_vessel_temp_c(hass, jar) if phyto else None
-        temp_advice = cultures_engine.temperature_advice(vessel_c if vessel_c is not None else temp_c, jar["species"])
-        temp_advice["source"] = "vessel" if vessel_c is not None else ("rack" if temp_c is not None else "")
+        colony = preset["kind"] == "brine"
+        vessel_c = _cultures_vessel_temp_c(hass, jar) if phyto or colony else None
+        # The colony is kept warmer than the room, so only its own sensor counts.
+        jar_c = vessel_c if vessel_c is not None or colony else temp_c
+        temp_advice = cultures_engine.temperature_advice(jar_c, jar["species"])
+        temp_advice["source"] = "vessel" if vessel_c is not None else ("rack" if jar_c is not None else "")
         light = (cultures_engine.light_state(jar, cad, now_local, sun,
                                              _cultures_plug_state(hass, (jar.get("light") or {}).get("switchEntity")))
                  if phyto else None)
@@ -21599,7 +21868,8 @@ def _cultures_summary_payload(hass: HomeAssistant, config: dict[str, Any]) -> di
                                                     light=light, learned=learned)
             phyto_payload["densityAdvice"] = feed_advice
         else:
-            phyto_payload = _cultures_animal_phyto_payload(config, cultures, jid, jar, st, mix_ppt, now)
+            phyto_payload = ({} if colony else
+                             _cultures_animal_phyto_payload(config, cultures, jid, jar, st, mix_ppt, now))
             feed_advice = cultures_engine.feed_advice(jar["state"]["lastTint"], st["feed"], st.get("waterExchange", st["harvest"]),
                                                       cad["harvestIntervalDays"] * 24.0, jar["species"])
             if st["restart"].get("reason") in ("sign", "slow") or st["waterChange"].get("reason") == "sign":
@@ -21609,7 +21879,7 @@ def _cultures_summary_payload(hass: HomeAssistant, config: dict[str, Any]) -> di
                     feed_advice["reason"] += (f". Restart in a clean vessel or change at least {care['pct']:g}% "
                                               f"({care['minMl']} ml), remove detritus and recheck; log any signs that remain")
         product = products.get(jar["feed"]["productId"]) if jar["feed"]["productId"] else None
-        feed_pause = _cultures_feed_pause_reason(config, jar, now) if not phyto else ""
+        feed_pause = _cultures_feed_pause_reason(config, jar, now) if not phyto and not colony else ""
         if feed_pause:
             feed_advice = {"action": "check", "reason": feed_advice["reason"] + " · " + feed_pause}
         parent = cultures["jars"].get(jar["state"].get("seededFrom") or "")
@@ -21644,6 +21914,17 @@ def _cultures_summary_payload(hass: HomeAssistant, config: dict[str, Any]) -> di
             "signs": [{"id": sid, "label": cultures_engine.SIGN_WORDS.get(sid, sid)}
                       for sid in cultures_engine.signs_for(jar["species"])],
             **phyto_payload,
+            # The standing colony: its three dates (ages are mixed, so no
+            # single age), the size words and the colour words.
+            **({"colony": {
+                "startedAt": jar["state"]["startedAt"], "lastTopUpAt": jar["state"]["lastTopUpAt"],
+                "lastHarvestAt": jar["state"]["lastHarvestAt"],
+                "lastHarvestSize": next((str(row.get("size")) for row in jar["history"]
+                                         if row.get("event") == "harvest" and row.get("size") and not row.get("undoneAt")), "")
+                                   if jar["state"]["lastHarvestAt"] else "",
+                "sizes": list(cultures_engine.HARVEST_SIZES),
+                "tintWords": dict(cultures_engine.BRINE_TINT_WORDS),
+            }} if colony else {}),
             "sieveUm": preset["sieveUm"], "adultSieveUm": preset["adultSieveUm"],
             "tintTarget": preset["tintTarget"], "feedProduct": preset["feedProduct"],
             "firstHarvestDays": preset["firstHarvestDays"],
@@ -21708,6 +21989,7 @@ def _cultures_summary_payload(hass: HomeAssistant, config: dict[str, Any]) -> di
         "productId": enrichment["productId"],
         "pauseReason": _cultures_enrich_pause_reason(config, cultures, now),
         "productName": enrich_product.get("name") if isinstance(enrich_product, dict) else None,
+        "guide": nps_engine.enrichment_guide(enrich_product, "rotifer"),
         "drops": enrichment["drops"], "soakH": enrichment["soakH"],
         "boostWarmH": enrichment["boostWarmH"], "boostColdH": enrichment["boostColdH"],
         "soak": cultures_engine.soak_state(enrichment["state"].get("startedAt"), enrichment["soakH"],
@@ -21731,7 +22013,7 @@ def _cultures_summary_payload(hass: HomeAssistant, config: dict[str, Any]) -> di
     backup = []
     for sid in cultures_engine.species_ids():
         running = [j for j in jars_payload if j["species"] == sid and j["state"]["status"] in ("establishing", "producing")]
-        if not running:
+        if not running or cultures_engine.species_kind(sid) == "brine":    # one standing colony: no backup to ask for
             continue
         since = ((cultures.get("continuity") or {}).get(sid) or {}).get("since") or ""
         if not since:
@@ -21948,7 +22230,7 @@ def _cultures_phyto_payload(config: dict[str, Any], jid: str, jar: dict[str, Any
     cones = []
     for cid in sorted(jars):
         cone = jars[cid]
-        if not isinstance(cone, dict) or cultures_engine.species_kind(cone.get("species")) == "phyto":
+        if not isinstance(cone, dict) or not cultures_engine.takes_phyto_doses(cone.get("species")):
             continue
         cst = cultures_engine.culture_state(cone, now)
         if cst["status"] not in ("establishing", "producing"):
@@ -22060,6 +22342,9 @@ async def websocket_cultures_seed(
     if seeded_from and seeded_from not in cultures["jars"]:
         connection.send_error(msg["id"], "unknown_jar", f"No culture jar '{seeded_from}'")
         return
+    if cultures_engine.species_kind(jar["species"]) == "brine" and (seeded_from or msg.get("from_bottle")):
+        connection.send_error(msg["id"], "invalid_source", "A colony starts by itself or from a batch of brine")
+        return
     if seeded_from:
         parent = cultures["jars"][seeded_from]
         parent_state = cultures_engine.culture_state(parent, now)
@@ -22103,12 +22388,12 @@ async def websocket_cultures_seed(
     if guide.get("available") is False:
         connection.send_error(msg["id"], "salinity_unavailable" if not phyto else "invalid_volume", guide["reason"])
         return
-    if not phyto:
+    if not phyto and cultures_engine.species_kind(jar["species"]) != "brine":
         pause = _cultures_feed_pause_reason(config, jar, now)
         if pause:
             connection.send_error(msg["id"], "feed_unavailable", pause)
             return
-    elif from_bottle:
+    elif phyto and from_bottle:
         pause = nps_engine.food_stock_pause_reason(bottle, guide["starterMl"], now)
         if pause:
             connection.send_error(msg["id"], "bottle_unavailable", pause)
@@ -22196,6 +22481,8 @@ async def websocket_cultures_seed(
     # jar's own phyto bottle). Blank ml with a source = one tint of the cone.
     vol.Optional("phyto_ml"): vol.Any(int, float),
     vol.Optional("phyto_from"): str,
+    # The brine colony's netted harvest: a size word, never a volume.
+    vol.Optional("size"): vol.In(cultures_engine.HARVEST_SIZES),
 })
 @websocket_api.require_admin
 @websocket_api.async_response
@@ -22221,6 +22508,7 @@ async def websocket_cultures_log(
         egg_ratio=msg.get("egg_ratio"), enrich=bool(msg.get("enrich")), skip_feed=bool(msg.get("skip_feed")),
         secchi_cm=msg.get("secchi_cm"),
         phyto_ml=msg.get("phyto_ml"), phyto_from=str(msg.get("phyto_from") or ""),
+        size=str(msg.get("size") or ""),
         source="the Cultures tab")
     if error is not None:
         connection.send_error(msg["id"], error[0], error[1])
@@ -22229,12 +22517,76 @@ async def websocket_cultures_log(
     _awc_send(connection, msg, hass, config)
 
 
+def _cultures_colony_jar(cultures: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
+    """The brine colony's vessel: one standing colony, so the first vessel
+    set to it. None when cultures are off or no vessel is a colony."""
+    if not cultures.get("enabled"):
+        return None
+    for jid in sorted(cultures["jars"]):
+        if cultures_engine.species_kind(cultures["jars"][jid]["species"]) == "brine":
+            return jid, cultures["jars"][jid]
+    return None
+
+
+def _cultures_colony_log_apply(hass: HomeAssistant, config: dict[str, Any],
+                               jar: dict[str, Any], jar_id: str, now: datetime, *, tint: str, fed: bool,
+                               harvested: bool, size: str, sign: str, skip_feed: bool, refused: bool,
+                               source: str) -> tuple[str, str] | None:
+    """The brine colony's tap: the colour seen, a feed, a skipped feed, a
+    warning sign, or a harvest netted by hand straight into the tank. The
+    harvest is a size word only and counts as a hand feed of the tank. No
+    bottle, no soak, no stock ledger: the colony is fed by eye, so a feed
+    debits nothing. Returns (code, message) on refusal, before any write."""
+    if refused:
+        return "colony_only", "A colony logs its colour, a feed, a skip, a sign or a netted harvest"
+    tint = tint if tint in cultures_engine.BRINE_TINTS else ""
+    sign = sign if sign in cultures_engine.SIGNS else ""
+    if fed and skip_feed:
+        return "fed_and_skipped", "A feed is either fed or skipped — not both"
+    if harvested and size not in cultures_engine.HARVEST_SIZES:
+        return "invalid_size", "Say whether the harvest was small, medium or large"
+    if not (fed or harvested or skip_feed or sign or tint):
+        return "nothing_to_log", "Log the colour, a feed, a skip, a sign or a harvest"
+    state = jar["state"]
+    notes = []
+    if tint:
+        state["lastTint"] = tint
+        state["lastLookedAt"] = now.isoformat()
+        notes.append(f"water {cultures_engine.BRINE_TINT_WORDS[tint]}")
+    if sign:
+        state["lastSignAt"] = now.isoformat()
+        state["lastSign"] = sign
+        notes.append(cultures_engine.SIGN_WORDS.get(sign, sign))
+    if fed:
+        state["lastFedAt"] = now.isoformat()
+        _cultures_log_completion(config, jar_id, "feed", now, f"Logged automatically — fed from {source}")
+        notes.append("fed")
+    if skip_feed:
+        state["lastFeedSkippedAt"] = now.isoformat()
+        next_feed = cultures_engine.culture_state(jar, now)["feed"]
+        _cultures_log_completion(config, jar_id, "feed", now, f"Skipped from {source}",
+                                 skipped=True, snooze_until=next_feed.get("at"))
+        notes.append("feed skipped")
+    if harvested:
+        state["lastHarvestAt"] = now.isoformat()
+        _nps_hand_feed_done(config, now, f"Logged automatically — a {size} harvest netted from {jar['name']}")
+        _cultures_log_completion(config, jar_id, "harvest", now,
+                                 f"Logged automatically — a {size} harvest from {source}")
+        notes.append(f"a {size} harvest netted into the tank")
+    event = "harvest" if harvested else "feed" if fed else "sign" if sign else "tint" if tint else "skip"
+    _cultures_history(jar, event, now, tint=tint or None, sign=sign or None, fed=bool(fed),
+                      to="tank" if harvested else None, size=size if harvested else None,
+                      tempC=_cultures_vessel_temp_c(hass, jar), skipped=True if skip_feed else None)
+    _append_activity(config, f"{jar['name']}: " + ", ".join(notes), "control")
+    return None
+
+
 def _cultures_log_apply(hass: HomeAssistant, config: dict[str, Any], jar_id: str, *,
                         tint: str = "", fed: bool = False, harvested: bool = False,
                         ml: Any = None, bottle_ml: Any = None, sign: str = "", egg_ratio: Any = None,
                         enrich: bool = False, destination: str = "", rinse_from_vessel: bool = False,
                         skip_feed: bool = False, secchi_cm: Any = None,
-                        phyto_ml: Any = None, phyto_from: str = "",
+                        phyto_ml: Any = None, phyto_from: str = "", size: str = "",
                         source: str = "the Cultures tab") -> tuple[str, str] | None:
     """One tap, every ledger: a feed debits the phyto bottle; a rotifer harvest
     fills the fridge bottle (oldest stamp wins — a top-up never resets the
@@ -22281,6 +22633,12 @@ def _cultures_log_apply(hass: HomeAssistant, config: dict[str, Any], jar_id: str
                                           secchi_cm=secchi_cm, refused=bool(fed or harvested or skip_feed or enrich
                                                                             or egg_ratio is not None),
                                           source=source)
+    if cultures_engine.species_kind(jar["species"]) == "brine":
+        return _cultures_colony_log_apply(
+            hass, config, jar, jar_id, now, tint=tint, fed=fed, harvested=harvested, size=size,
+            sign=sign, skip_feed=skip_feed, source=source,
+            refused=bool(enrich or egg_ratio is not None or ml is not None or bottle_ml is not None
+                         or destination or awc_engine._f(phyto_ml) > 0 or phyto_from))
     sign = sign if sign in cultures_engine.SIGNS else ""
     egg = _awc_num(egg_ratio, 0, 0, 100) if isinstance(egg_ratio, (int, float)) and not isinstance(egg_ratio, bool) else None
     if fed and skip_feed:
@@ -22307,7 +22665,7 @@ def _cultures_log_apply(hass: HomeAssistant, config: dict[str, Any], jar_id: str
         if st["status"] == "establishing":
             return "establishing", f"{jar['name']} is still establishing — first harvest in ~{st['harvest']['hoursUntil']} h"
         if enrich and has_bottle and enrichment["state"]["startedAt"]:
-            return "enrich_busy", "A portion is already soaking — rinse and bottle it first"
+            return "enrich_busy", "A portion is already soaking — bottle it first"
         if enrich and has_bottle:
             pause_reason = _cultures_enrich_pause_reason(config, cultures, now)
             if pause_reason:
@@ -22522,7 +22880,7 @@ def _cultures_default_cone_feed(config: dict[str, Any]) -> None:
         if not homes:
             return
         for jid, jar in jars.items():
-            if not isinstance(jar, dict) or cultures_engine.species_kind(jar.get("species")) == "phyto":
+            if not isinstance(jar, dict) or not cultures_engine.takes_phyto_doses(jar.get("species")):
                 continue
             feed = jar.setdefault("feed", {})
             if not isinstance(feed, dict):
@@ -22654,7 +23012,7 @@ def _cultures_phyto_split_apply(hass: HomeAssistant, config: dict[str, Any], jar
             continue
         cid = str(share.get("jarId") or "")
         cone = cultures["jars"].get(cid)
-        if not isinstance(cone, dict) or cultures_engine.species_kind(cone.get("species")) == "phyto":
+        if not isinstance(cone, dict) or not cultures_engine.takes_phyto_doses(cone.get("species")):
             return "unknown_destination", "Pick the rotifer or pod jar the phyto feeds"
         cst = cultures_engine.culture_state(cone, now)
         if cst["status"] not in ("establishing", "producing"):
@@ -23081,7 +23439,7 @@ def _cultures_undo_apply(config: dict[str, Any], jar_id: str, stamp: str,
     notes = []
     if str(row.get("tint") or "") in cultures_engine.ALL_TINTS or row.get("secchiCm") is not None:
         state["lastTint"] = replay["lastTint"]
-        notes.append(f"water back to {replay['lastTint']}")
+        notes.append(f"water back to {replay['lastTint']}" if replay["lastTint"] else "colour not checked again")
         # The look stamp re-reads the surviving journal; the look reminder's
         # completion goes with the tap (the phyto vessel's daily chore).
         looked = next((at.isoformat() for at, item in reversed(cultures_engine._chronological(history))
@@ -23205,6 +23563,8 @@ def _cultures_restart_apply(hass: HomeAssistant, config: dict[str, Any], jar_id:
     if cultures_engine.species_kind(jar["species"]) == "phyto":
         # The phyto vessel's restart IS the fresh vessel (doc §5.3).
         return _cultures_phyto_split_apply(hass, config, jar_id, fresh_vessel=True, source=source)
+    if cultures_engine.species_kind(jar["species"]) == "brine":
+        return "no_restart", f"{jar['name']} is a standing colony — change its water, or log a crash and start again"
     now = datetime.now(timezone.utc)
     if cultures_engine.culture_state(jar, now)["status"] in ("none", "crashed"):
         return "jar_idle", f"{jar['name']} is not running — seed it first"
@@ -23360,7 +23720,7 @@ async def websocket_cultures_water_change(
     large_change = bool(care and guide["totalMl"] >= care["minMl"])
     if large_change:
         jar["state"]["lastLargeWaterChangeAt"] = now.isoformat()
-    clears_signs = large_change or cultures_engine.species_kind(jar["species"]) == "copepod"
+    clears_signs = large_change or cultures_engine.species_kind(jar["species"]) in ("copepod", "brine")
     if clears_signs:
         jar["state"]["lastSignAt"] = ""
         jar["state"]["lastSign"] = ""
@@ -23809,11 +24169,13 @@ def _cultures_push_plan(summary: dict[str, Any]) -> list[dict[str, Any]]:
                 "actions": actions[:3], "tag": f"openreef_culture_{jid}",
             })
             continue
+        # A colony harvest needs its size word, so it is logged on the tab.
+        colony = str(jar.get("kind") or "") == "brine"
         if "restart" in due:
             actions.append({"action": f"OPENREEF_CULTURE_RESTARTED:{jid}", "title": "Restarted"})
-        if "harvest" in due:
+        if "harvest" in due and not colony:
             actions.append({"action": f"OPENREEF_CULTURE_HARVEST:{jid}", "title": "Harvested + fed"})
-        if "feed" in due and "harvest" not in due and len(actions) < 2:
+        if "feed" in due and ("harvest" not in due or colony) and len(actions) < 2:
             actions.append({"action": f"OPENREEF_CULTURE_FED:{jid}", "title": "Fed"})
             # The look that decided not to feed (0.7.184): still green, skip
             # — the reminder holds until the next slot. Only when it fits.
@@ -23927,7 +24289,7 @@ def _clear_notification_actions(hass: HomeAssistant) -> None:
 async def websocket_cultures_enrich_done(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
-    """Soak over: rinse the net, the portion goes into the fridge bottle with
+    """Soak over: the portion goes into the fridge bottle with
     the boost stamp (bottled=True, the default) — or plain, when the keeper
     gave up on the soak (bottled=False): still live food, just not enriched."""
     entry = _first_entry(hass)
@@ -24379,6 +24741,8 @@ async def websocket_nps_summary(
                 "productName": (products.get(hatchery_cfg["enrichment"]["productId"]) or {}).get("name")
                     if isinstance(products.get(hatchery_cfg["enrichment"]["productId"]), dict) else None,
                 "splitDose": bool(hatchery_cfg["enrichment"]["splitDose"]),
+                # The linked bottle's own soak range, dose and rinse rule.
+                "guide": _nps_enrich_guide(config, hatchery_cfg["enrichment"], "artemia"),
                 "sourceVesselId": hatchery_cfg["enrichment"]["state"]["sourceVesselId"],
                 # 0.7.169: may a ripe harvest join this soak? The helper the
                 # load gate reads, so the tile's verdict is the tap's verdict.
@@ -24395,6 +24759,7 @@ async def websocket_nps_summary(
             },
             "handFeed": {**hatchery_cfg["handFeed"],
                          "sources": nps_engine.brine_feed_sources(_nps_feed_hatchery(config), now_utc)},
+            "resolve": _nps_brine_resolve_view(config, hatchery_cfg, now_utc),
             # Legacy single-pouch/learned/temp fields: the primary vessel's.
             "cysts": _nps_cysts_payload(primary_cfg or hatchery_cfg, now_utc),
             "learned": nps_engine.learned_hatch_hours(hatchery_cfg["history"], primary_egg, primary_vessel),
@@ -29727,6 +30092,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     websocket_api.async_register_command(hass, websocket_nps_hatch_clock)
     websocket_api.async_register_command(hass, websocket_nps_reservoir_discard)
     websocket_api.async_register_command(hass, websocket_nps_hand_feed)
+    websocket_api.async_register_command(hass, websocket_nps_brine_resolve)
     websocket_api.async_register_command(hass, websocket_cultures_summary)
     websocket_api.async_register_command(hass, websocket_cultures_seed)
     websocket_api.async_register_command(hass, websocket_cultures_log)

@@ -100,7 +100,7 @@ def test_species_presets_carry_the_research_numbers():
     assert rot["salinityPpt"] == 27 and rot["firstHarvestDays"] == 6 and rot["sieveUm"] == 50
     assert rot["bottleShelfDays"] == 5 and rot["purgeMl"] == 50 and pod["firstHarvestDays"] == 28
     assert cultures.species_preset("nonsense")["id"] == "rotifer_L"
-    assert set(cultures.species_ids()) == {"rotifer_L", "tigriopus", "nanno"}
+    assert set(cultures.species_ids()) == {"rotifer_L", "tigriopus", "nanno", "brine_adult"}
 
 
 def test_cadence_overrides_merge_and_clamp():
@@ -238,7 +238,7 @@ def test_normalise_cultures_defaults_and_junk():
     assert out["enabled"] is False and out["tempEntity"] == "" and out["jars"] == {}
     assert {k: out["bottle"][k] for k in ("volumeMl", "remainingMl", "filledAt", "doseMl")} == {"volumeMl": 1000, "remainingMl": 0, "filledAt": "", "doseMl": 20}
     assert out["bottle"]["history"] == [] and not out["bottle"]["lastLoadEnriched"]
-    assert out["enrichment"]["drops"] == 3 and out["enrichment"]["soakH"] == 6 and out["enrichment"]["state"]["startedAt"] == ""
+    assert out["enrichment"]["drops"] == 3 and out["enrichment"]["soakH"] == 4 and out["enrichment"]["state"]["startedAt"] == ""
     assert "phytoDose" not in out, "the tank's phyto lives on the shelf product now (0.7.129)"
     out = integration._normalise_cultures({"enabled": 1, "jars": {
         "c1": {"name": "x" * 80, "species": "unicorn", "volumeL": 999, "cadence": {"harvestPct": 200},
@@ -459,7 +459,7 @@ def test_ws_summary_computes_everything_backend_side():
     assert not pod["hasBottle"] and pod["state"]["status"] == "establishing"
     assert rot["feed"]["productName"] == "Live phyto"
     assert p["bottle"]["status"] == "fresh" and p["bottle"]["remainingMl"] == 400
-    assert [s["id"] for s in p["species"]] == ["rotifer_L", "tigriopus", "nanno"]
+    assert [s["id"] for s in p["species"]] == ["rotifer_L", "tigriopus", "nanno", "brine_adult"]
     assert p["tints"] == ["green", "clearing", "clear"]
 
 

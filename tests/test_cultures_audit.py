@@ -229,7 +229,8 @@ def test_early_enrichment_completion_cannot_claim_a_finished_soak():
     run(integration.websocket_cultures_enrich_done(hass, conn, {'id': 2}))
     b = _cultures(entry)['bottle']
     assert b['lastLoadEnriched'] and b['filledAt'] == _iso(REAL - timedelta(hours=7))
-    assert b['enrichedAt'] == _iso(REAL - timedelta(hours=1))
+    # A soak that never saved a time runs the 4 h default.
+    assert b['enrichedAt'] == _iso(REAL - timedelta(hours=3))
 
 
 def test_normaliser_and_engine_share_cadence_validation():

@@ -173,6 +173,21 @@ def test_empty_and_unknown_quantity_history_remain_honest():
     assert unknown["unknownLiveFeeds"] == 1
 
 
+def test_a_harvest_logged_by_size_is_a_feed_but_not_a_missing_quantity():
+    colony = feeding.build_catalog({}, {"jars": {"c": {"name": "Colony", "species": "brine_adult"}}}, {})
+    netted = {"id": "h", "source": "culture:c", "ml": None, "size": "medium",
+              "at": (NOW - timedelta(hours=1)).isoformat()}
+    result = feeding.summarize(NOW, [netted], colony, days=1, tank_litres=100)
+    food = result["totals"][0]
+    assert (food["feeds"], food["sized"], food["unknownAmount"], food["amount"]) == (1, 1, 0, None)
+    assert result["rows"][0]["size"] == "medium"
+    assert result["unknownLiveFeeds"] == 0, "a net carries no liquid into the tank"
+    assert not any("no recorded quantity" in note or "recorded ml" in note for note in result["coverage"]["notes"])
+    assert result["perDay"][0]["foods"][0]["unknownAmount"] == 0
+    plain = feeding.summarize(NOW, [{**netted, "size": ""}], colony, days=1)
+    assert plain["totals"][0]["unknownAmount"] == 1, "a row with no size and no amount is still unknown"
+
+
 def test_local_actual_time_decides_day_and_window_not_planned_slot():
     local = datetime(2026, 11, 2, 1, 0, tzinfo=timezone(timedelta(hours=2)))
     rows = [row("late", at="2026-11-01T22:30:00+00:00", slot="16:00", ml=100),

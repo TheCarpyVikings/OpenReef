@@ -50,6 +50,16 @@ def request(config, source="v1", target="v2"):
 
 
 class HatcheryCorrection(unittest.TestCase):
+    def test_the_batch_takes_the_right_vessels_size_for_the_colony_guide(self):
+        _, config = fixture()
+        config["nps"]["hatchery"]["history"][0].update({"vesselL": .4, "loadedMl": 300})
+        self.assertIsNone(integration._nps_hatch_correct_vessel_apply(config, request(config), NOW))
+        row = config["nps"]["hatchery"]["history"][0]
+        self.assertEqual((row["vesselL"], row["loadedMl"]), (.7, 300))
+        _, plain = fixture()
+        self.assertIsNone(integration._nps_hatch_correct_vessel_apply(plain, request(plain), NOW))
+        self.assertNotIn("vesselL", plain["nps"]["hatchery"]["history"][0])
+
     def test_restores_original_and_moves_replacement_without_stock_changes(self):
         _, config = fixture()
         before = deepcopy(config)

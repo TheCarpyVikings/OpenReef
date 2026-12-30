@@ -2423,4 +2423,276 @@ test("refill editing retains harvest guards and rejects invalid final volumes", 
   assert(fields["data-cultures-split-submit"].disabled, "no withdrawal and no fresh water is not an operation");
 });
 
+// ---- the standing brine shrimp colony -------------------------------------
+
+function colonyJar(over = {}) {
+  return jarSummary({
+    id: "b1", name: "Colony", species: "brine_adult", speciesName: "Brine shrimp colony", kind: "brine",
+    latin: "Artemia", volumeL: 5, vesselKind: "cylinder", purgeMl: 0, sieveUm: 0,
+    tintTarget: "lightly coloured, never dense", firstHarvestDays: 14, note: "",
+    feed: { productId: "", productName: null, doseMl: 5 },
+    cadence: { feedIntervalH: 24, harvestIntervalDays: 7, restartIntervalDays: 0, waterChangeIntervalDays: 7, waterChangePct: 25 },
+    state: { status: "producing", ageDays: 20, daysSinceRestart: 20, percent: null, splitEligible: false,
+             feed: clock(true, 0), harvest: clock(false, 30), restart: clock(false, 0, false), waterChange: clock(false, 60),
+             nextChore: { key: "feed", at: NOW, due: true, hoursUntil: 0 }, cadence: {} },
+    tint: "light", tints: ["dense", "light", "clear"], due: ["feed"],
+    feedAdvice: { action: "feed_now", reason: "lightly coloured — feed on schedule" },
+    temp: { available: false, status: "unknown", tempC: null, minC: 25, maxC: 28 },
+    harvestGuide: { totalMl: 0, mixMl: 0, rodiMl: 0, targetPpt: 35 },
+    waterChangeGuide: { totalMl: 1250, mixMl: 1250, rodiMl: 0, targetPpt: 35 },
+    fillGuide: { totalMl: 5000, mixMl: 5000, rodiMl: 0, targetPpt: 35, mixPpt: 35 },
+    hasBottle: false, signs: [{ id: "smell", label: "a smell" }, { id: "milky", label: "milky water" }],
+    colony: { startedAt: iso(20 * 24), lastTopUpAt: iso(3 * 24), lastHarvestAt: iso(30), lastHarvestSize: "medium",
+              sizes: ["small", "medium", "large"], tintWords: { dense: "densely coloured", light: "lightly coloured", clear: "clear" } },
+    history: [{ event: "harvest", at: iso(30), ml: 0, size: "medium", to: "tank", tint: "", from: "", sign: "", eggRatio: 0, tempC: null },
+              { event: "topup", at: iso(3 * 24), ml: 16, from: "bottle", pastBest: true, nauplii: 9600, tint: "", sign: "", eggRatio: 0, tempC: null },
+              { event: "seeded", at: iso(20 * 24), ml: 16, from: "container", nauplii: 9600, tint: "", sign: "", eggRatio: 0, tempC: null }],
+    ...over,
+  });
+}
+
+function colonyConfig(species = "brine_adult") {
+  return { nps: { enabled: false, cultures: { enabled: true, tempEntity: "", jars: {
+    b1: { name: "Colony", species, volumeL: 5, salinityPpt: 35, vesselKind: "cylinder", feed: {}, cadence: {},
+          state: { startedAt: iso(20 * 24), lastFedAt: iso(30) }, history: [] } },
+    bottle: { volumeMl: 1000, remainingMl: 0, filledAt: "", doseMl: 20 } },
+    hatchery: { enabled: true, eggType: "standard", hatchHours: 24, vessels: {}, reservoir: {} } } };
+}
+
+test("the colony tile shows three dates and no single age, a size-word harvest and no rotifer chores", async () => {
+  const restore = freezeTime(NOW);
+  try {
+    const panel = await culturesPanel(colonyConfig(), summaryFixture([colonyJar()]));
+    const html = panel._culturesTab();
+    noPlaceholders(html, "colony tile");
+    const tile = html.slice(html.indexOf("data-colony"), html.indexOf("</article>", html.indexOf("data-colony")));
+    for (const label of ["Started", "Last top-up", "Last harvest", "Colour"]) assert(tile.includes(label), `${label} is missing`);
+    assert(tile.includes("· medium"), "the last harvest carries its size word");
+    assert(!/day \d|gen 1|d old/.test(tile), "a colony of mixed ages shows no single age");
+    assert(tile.includes("lightly coloured") && tile.includes('data-cultures-tint="b1"'), "the colour select speaks the colony's words");
+    for (const size of ["small", "medium", "large"])
+      assert(tile.includes(`data-action="cultures-colony-harvest" data-id="b1" data-size="${size}"`), `${size} harvest tap missing`);
+    for (const gone of ["cultures-harvested", "cultures-restart", "cultures-split", "cultures-egg", "bottle it", "ml through"])
+      assert(!tile.includes(gone), `${gone} belongs to another culture`);
+    assert(tile.includes("data-colony-topup") && tile.includes("Where did it go?"), "the top-up is offered, by pointing at the batch");
+    assert(!tile.includes("top-up due") && !tile.includes("topup due"), "a top-up is never nagged for");
+    assert(tile.includes("Look at the colour, then feed"), "the next action is the colony's own");
+    assert(html.includes("The brine shrimp colony, on its own clock"), "a colony-only rack is headed as one");
+    assert(/culture-tl-legend[^<]*band = the water as last reported \(<span[^>]*>densely coloured<\/span> · <span[^>]*>lightly coloured<\/span> · <span[^>]*>clear<\/span>\)/.test(html), "a colony-only timeline is keyed in the colony's colour words");
+    assert(!html.includes("Rotifer bottle") && !html.includes("The rig — live"), "a colony-only rack has no rotifer bottle card and no cone rig");
+  } finally { restore(); }
+});
+
+test("a densely coloured colony is told to clear first, and a cool sensor gets the 25 to 28 advice", async () => {
+  const restore = freezeTime(NOW);
+  try {
+    const jar = colonyJar({ tint: "dense", feedAdvice: { action: "skip", reason: "densely coloured — let it clear before you feed again" },
+      temp: { available: true, status: "cool", tempC: 21.5, minC: 25, maxC: 28 } });
+    const panel = await culturesPanel(colonyConfig(), summaryFixture([jar]));
+    const html = panel._culturesTab();
+    assert(html.includes("Let it clear before you feed again"), "the advice is missing");
+    assert(html.includes("data-colony-temp") && html.includes("21.5 °C") && html.includes("25 to 28 °C"), "the temperature advice is missing");
+    const quiet = await culturesPanel(colonyConfig(), summaryFixture([colonyJar()]));
+    assert(!quiet._culturesTab().includes("data-colony-temp"), "no sensor, no temperature line");
+  } finally { restore(); }
+});
+
+test("an idle colony vessel offers Start the colony; a crashed one offers Start again", async () => {
+  const restore = freezeTime(NOW);
+  try {
+    const idle = colonyJar({ state: { ...colonyJar().state, status: "none" }, due: [], tint: "", colony: { ...colonyJar().colony, startedAt: "", lastTopUpAt: "", lastHarvestAt: "", lastHarvestSize: "" }, history: [] });
+    let panel = await culturesPanel(colonyConfig(), summaryFixture([idle]));
+    let html = panel._culturesTab();
+    noPlaceholders(html, "idle colony");
+    assert(html.includes(">Start the colony<") && html.includes("Fill 5000 ml"), "the start tap and its fill line are missing");
+    assert(html.includes("Or start it from a batch"), "the batch route is offered");
+    assert(!html.includes("cultures-colony-harvest"), "nothing to harvest before it starts");
+    assert(!html.includes("The day the parcel lands") && !/rotifer/i.test(html), "a colony-only rack gets no rotifer parcel guide");
+    panel = await culturesPanel(colonyConfig(), summaryFixture([colonyJar({ state: { ...colonyJar().state, status: "crashed" }, due: [] })]));
+    html = panel._culturesTab();
+    assert(html.includes(">Start again<") && html.includes("crashed"), "a crashed colony starts again");
+  } finally { restore(); }
+});
+
+test("a young colony counts down to its first harvest only until one is logged", async () => {
+  const restore = freezeTime(NOW);
+  try {
+    const young = { ...colonyJar().state, status: "establishing", ageDays: 2, harvest: clock(false, 12 * 24) };
+    const untouched = colonyJar({ state: young, due: [], colony: { ...colonyJar().colony, lastHarvestAt: "", lastHarvestSize: "" } });
+    let html = (await culturesPanel(colonyConfig(), summaryFixture([untouched])))._culturesTab();
+    assert(html.includes("growing on · first harvest in ~12 d"), "a colony nobody has harvested counts down to its first");
+    html = (await culturesPanel(colonyConfig(), summaryFixture([colonyJar({ state: young, due: [] })])))._culturesTab();
+    assert(!html.includes("first harvest in"), "a harvest already logged is not called the first one to come");
+    assert(html.includes("growing on · harvest reminders start in ~12 d"), "the reminder's wait is still said");
+  } finally { restore(); }
+});
+
+test("the colony taps: a harvest sends its size word, Fed sends the colour, nothing goes out without a colour", async () => {
+  const panel = await culturesPanel(colonyConfig(), summaryFixture([colonyJar()]));
+  const calls = [];
+  panel._callWS = async (msg) => { calls.push(msg); return {}; };
+  panel._culturesLoadSummary = async () => {};
+  panel._npsLoadSummary = () => {};
+  await panel._culturesColonyHarvest("b1", "large");
+  assert(JSON.stringify(calls[0]) === JSON.stringify({ type: "openreef/cultures_log", jar_id: "b1", harvested: true, size: "large" }), JSON.stringify(calls[0]));
+  assert(panel._cultures.message === "A large harvest logged. It counts as a feed.", panel._cultures.message);
+  panel.shadowRoot = { querySelector: (sel) => sel.includes("data-cultures-tint") ? { value: "light" } : null };
+  panel._culturesLog("b1", true, false);
+  await new Promise((r) => setTimeout(r, 0));
+  assert(calls[1].fed === true && calls[1].tint === "light" && !calls[1].harvested, JSON.stringify(calls[1]));
+  assert(!/phyto|bottle/.test(panel._cultures.message), "the colony's feed is not a phyto dose");
+  panel.shadowRoot = { querySelector: (sel) => sel.includes("data-cultures-tint") ? { value: "" } : null };
+  panel._culturesLog("b1", false, false);
+  assert(calls.length === 2 && panel._cultures.message === "Pick the colour you saw first.", panel._cultures.message);
+});
+
+test("the colony journal reads started, topped up from where, and a harvest by its size", async () => {
+  const panel = await culturesPanel(colonyConfig(), summaryFixture([colonyJar()]));
+  const jars = [{ id: "b1", kind: "brine" }];
+  const what = (row) => panel._culturesJournalWhat({ jarId: "b1", ...row }, jars);
+  assert(what({ event: "seeded" }) === "started", what({ event: "seeded" }));
+  assert(what({ event: "topup", pastBest: true }) === "topped up · batch past its best", what({ event: "topup", pastBest: true }));
+  assert(what({ event: "harvest", size: "small" }) === "small harvest, fed to the tank", what({ event: "harvest", size: "small" }));
+  const html = panel._culturesTab();
+  assert(html.includes("topped up") && html.includes("(the fridge bottle)") && html.includes("(the container)"), "the journal names the batch it came from");
+  assert(!/medium harvest[^<]*\d+ ml/.test(html), "a harvest is never turned into a volume");
+});
+
+test("colony settings: size, kind and an optional sensor; no dose, purge, restart or harvest share; one colony only", async () => {
+  const config = colonyConfig();
+  config.nps.cultures.jars.c1 = { name: "Rotifers A", species: "rotifer_L", volumeL: 2.5, salinityPpt: 27, feed: {}, cadence: {}, state: {}, history: [] };
+  const summary = summaryFixture([colonyJar()]);
+  summary.species.push({ id: "brine_adult", name: "Brine shrimp colony", kind: "brine", vesselKind: "cylinder", salinityPpt: 35,
+    feedIntervalH: 24, harvestIntervalDays: 7, restartIntervalDays: 0, waterChangeIntervalDays: 7, waterChangePct: 25, firstHarvestDays: 14 });
+  const panel = await culturesPanel(config, summary);
+  const html = panel._culturesSettings();
+  noPlaceholders(html, "colony settings");
+  const row = html.slice(html.indexOf('data-colony-settings="b1"'), html.indexOf("cultures-remove-jar", html.indexOf('data-colony-settings="b1"')));
+  assert(row.includes('data-id="b1" data-field="volumeL" value="5"'), "the vessel size is missing");
+  assert(row.includes('<option value="cylinder" selected>Cylinder</option>'), "Cylinder is a vessel kind");
+  assert(row.includes('data-id="b1" data-field="light.tempEntity"'), "the optional sensor field is missing");
+  assert(row.includes('data-id="b1" data-field="harvestIntervalDays" value="7"') && row.includes('data-id="b1" data-field="waterChangePct" value="25"'), "the reminder clocks are missing");
+  for (const gone of ['data-field="doseMl"', 'data-field="purgeMl"', 'data-field="restartIntervalDays"', 'data-field="harvestPct"', 'data-field="harvestTo"'])
+    assert(!row.includes(gone), `${gone} is not the colony's`);
+  assert(row.includes("no dose in ml"), "the row says why there is no dose");
+  const other = html.slice(html.indexOf('data-id="c1" data-field="species"'));
+  assert(/<option value="brine_adult"\s+disabled>/.test(other.slice(0, other.indexOf("</select>"))), "a second vessel cannot be the colony too");
+  assert(html.includes('["cylinder"') === false && html.includes(">Cylinder<"), "the other vessels may be cylinders");
+});
+
+test("an owner with no colony sees no colony anywhere on the tab", async () => {
+  const restore = freezeTime(NOW);
+  try {
+    const panel = await culturesPanel();
+    const html = panel._culturesTab();
+    assert(!html.includes("data-colony") && !/colony/i.test(html), "no colony until one is added");
+  } finally { restore(); }
+});
+
+test("changing a rotifer vessel to brine drops its reminders and takes the colony's defaults", async () => {
+  const panel = await culturesPanel();
+  panel._config.maintenance = { tasks: { culture_c1_feed: { label: "Feed Rotifers A" }, culture_c1_restart: { label: "Restart" }, culture_c2_feed: { label: "Feed Pods" } },
+    completions: { culture_c1_feed: [{ timestamp: iso(20) }], culture_c2_feed: [{ timestamp: iso(5) }] } };
+  panel._config.nps.cultures.jars.c1.cadence = { restartIntervalDays: 10 };
+  const handlers = {};
+  panel.shadowRoot = { addEventListener: (type, handler) => { handlers[type] = handler; }, querySelector: () => null, querySelectorAll: () => [] };
+  panel.addEventListener = () => {};
+  panel._attachEvents();
+  handlers.change({ target: { dataset: { scope: "nps-culture-jar", id: "c1", field: "species" }, value: "brine_adult", type: "select-one" }, type: "change" });
+  const jar = panel._config.nps.cultures.jars.c1;
+  assert(jar.species === "brine_adult" && jar.vesselKind === "cylinder" && jar.salinityPpt === 35, JSON.stringify(jar));
+  assert(JSON.stringify(jar.cadence) === "{}", "the rotifer cadence does not follow it");
+  const { tasks, completions } = panel._config.maintenance;
+  assert(!tasks.culture_c1_feed && !tasks.culture_c1_restart && !completions.culture_c1_feed, "the rotifer reminders and their history are not the colony's");
+  assert(tasks.culture_c2_feed && completions.culture_c2_feed, "another vessel's reminders are left alone");
+});
+
+test("a vessel still on its made-up name is renamed with the colony; an owner's own name is kept", async () => {
+  const change = async (name) => {
+    const panel = await culturesPanel();
+    panel._config.nps.cultures.jars.c1.name = name;
+    const handlers = {};
+    panel.shadowRoot = { addEventListener: (type, handler) => { handlers[type] = handler; }, querySelector: () => null, querySelectorAll: () => [] };
+    panel.addEventListener = () => {};
+    panel._attachEvents();
+    handlers.change({ target: { dataset: { scope: "nps-culture-jar", id: "c1", field: "species" }, value: "brine_adult", type: "select-one" }, type: "change" });
+    return panel._config.nps.cultures.jars.c1.name;
+  };
+  assert(await change("Rotifers A") === "Brine colony", "a made-up rotifer name must not sit on the colony");
+  assert(await change("Culture 3") === "Brine colony", "a made-up culture name is replaced too");
+  assert(await change("Window shelf") === "Window shelf", "an owner's own name is theirs");
+});
+
+test("trying the colony and changing back before saving puts the name and reminders back", async () => {
+  const panel = await culturesPanel();
+  panel._config.maintenance = { tasks: { culture_c1_feed: { label: "Feed Rotifers A" } }, completions: { culture_c1_feed: [{ timestamp: iso(20) }] } };
+  panel._configDirty = false;
+  const handlers = {};
+  panel.shadowRoot = { addEventListener: (type, handler) => { handlers[type] = handler; }, querySelector: () => null, querySelectorAll: () => [] };
+  panel.addEventListener = () => {};
+  panel._attachEvents();
+  const pick = (value) => handlers.change({ target: { dataset: { scope: "nps-culture-jar", id: "c1", field: "species" }, value, type: "select-one" }, type: "change" });
+  pick("brine_adult");
+  assert(panel._config.nps.cultures.jars.c1.name === "Brine colony" && !panel._config.maintenance.tasks.culture_c1_feed, "the try takes the colony's shape");
+  pick("rotifer_L");
+  const jar = panel._config.nps.cultures.jars.c1;
+  assert(jar.species === "rotifer_L" && jar.name === "Rotifers A", JSON.stringify([jar.species, jar.name]));
+  assert(panel._config.maintenance.tasks.culture_c1_feed?.label === "Feed Rotifers A" && panel._config.maintenance.completions.culture_c1_feed?.length === 1, "the reminders and their history come back");
+  // Once saved as the colony, changing back later is a real change, not a try.
+  pick("brine_adult");
+  Object.getPrototypeOf(panel)._setDirty.call(panel, false);   // the harness stubs it; a save calls the real one
+  pick("rotifer_L");
+  assert(!panel._config.maintenance.tasks.culture_c1_feed, "a saved change is not undone by a later one");
+});
+
+test("the Feeding hub's Cultures card does not speak of a rotifer bottle to a colony-only owner", async () => {
+  const restore = freezeTime(NOW);
+  try {
+    const panel = await culturesPanel(colonyConfig(), summaryFixture([colonyJar()]));
+    const hub = panel._hubTab("feeding");
+    const card = hub.slice(hub.indexOf("1 jar running"), hub.indexOf("1 jar running") + 300);
+    assert(hub.includes("1 jar running") && !/rotifer|bottle|harvest (now|in)/i.test(card), `no rotifer bottle or sieve harvest on a colony-only card: ${card}`);
+  } finally { restore(); }
+});
+
+test("colony reminders: look and feed, harvest by size, water change; no restart", async () => {
+  const restore = freezeTime(NOW);
+  try {
+    const panel = await culturesPanel(colonyConfig(), summaryFixture([colonyJar()]));
+    panel._config.maintenance = { tasks: {}, completions: {} };
+    panel._culturesSeedReminders();
+    const tasks = panel._config.maintenance.tasks;
+    assert(tasks.culture_b1_feed?.label === "Look at Colony and feed" && tasks.culture_b1_feed.cadenceHours === 24, JSON.stringify(tasks.culture_b1_feed));
+    assert(tasks.culture_b1_feed.notes.includes("let it clear before you feed again"), "the feed note carries the advice");
+    assert(tasks.culture_b1_harvest?.cadenceDays === 7 && /Small, Medium or Large/.test(tasks.culture_b1_harvest.notes), JSON.stringify(tasks.culture_b1_harvest));
+    assert(!/µm|%/.test(tasks.culture_b1_harvest.notes), "a colony harvest has no sieve or share");
+    assert(tasks.culture_b1_water_change?.cadenceDays === 7, "the weekly water change is missing");
+    assert(!tasks.culture_b1_restart, "a colony is never restarted on a clock");
+    noPlaceholders(JSON.stringify(tasks), "colony reminders");
+  } finally { restore(); }
+});
+
+test("the rotifer soak in Reefphyto's enrichment is bottled without a rinse; the settings carry the page's range", async () => {
+  const restore = freezeTime(NOW);
+  try {
+    const done = summaryFixture();
+    done.enrichment = { ...done.enrichment, soakH: 6, soak: { status: "done", percent: 100, hoursLeft: 6.5, hoursElapsed: 7.5 }, portionMl: 625, jarId: "c1", jarName: "Rotifers A",
+      guide: { known: true, product: "Rotifer & Artemia Enrichment", brand: "Reefphyto", minH: 2, maxH: 4, rinse: false, dose: "1–5 drops per 3 litres, enough to turn the water a light brown" } };
+    const panel = await culturesPanel({ consumables: { products: { rae: { name: "Rotifer & Artemia Enrichment", brand: "Reefphyto", category: "enrichment" } } } }, done);
+    const html = panel._culturesTab();
+    assert(html.includes("done — net and bottle, no rinse") && html.includes(">Bottled</button>"), "the soak tile must follow the page");
+    assert(!html.includes("Rinsed &amp; bottled") && !html.includes("rinse on the net"), "no rinse wording for this bottle");
+    panel._culturesLoadSummary = async () => {};
+    assert(panel._pulseInsightCards().some((c) => c.title === "Soak done — bottle the rotifers"), "the Pulse line follows too");
+    panel._config.nps.cultures.enrichment = { productId: "rae", drops: 3, soakH: 6 };
+    panel._nps.summary = { library: [{ name: "Rotifer & Artemia Enrichment", brand: "Reefphyto",
+      enrichGuide: { soakH: { artemia: [4, 6], rotifer: [2, 4] }, rinse: false, dose: "1–5 drops per 3 litres, enough to turn the water a light brown" } }] };
+    const settings = panel._culturesSettings();
+    assert(settings.includes('data-field="soakH" value="6"'), "the saved soak time is shown as saved");
+    assert(settings.includes("Allow 2–4 h for rotifers, then feed without rinsing.") && settings.includes("This soak is set to 6 h."), "the page's range sits under the field");
+    assert(!/6–12 h|Darren/.test(settings), "the old figure and the personal note are gone");
+    noPlaceholders(html + settings, "product-tied soak");
+  } finally { restore(); }
+});
+
 runTests();

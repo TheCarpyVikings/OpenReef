@@ -21,6 +21,7 @@ counts as expired — never trust food of unknown age.
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+import math
 from typing import Any
 
 from .awc import _f, _parse_iso
@@ -75,13 +76,32 @@ PRODUCT_LIBRARY: tuple[dict[str, Any], ...] = (
      "particleUmMin": 1, "particleUmMax": 20,
      "notes": "The Tigriopus tub's food — feed to a Granny Smith apple-skin green, half rate in "
               "week one, again when it clears."},
+    # Read on reefphyto.co.uk/products/brine-shrimp-feed, 2026-12-29 and
+    # 2026-12-30. The page gives no dose in ml and no particle size, and its
+    # three months run from delivery, not from opening, so none is set here
+    # (0 = no figure).
+    {"name": "Brine Shrimp Feed", "brand": "Reefphyto", "category": "phyto",
+     "feedingUse": "culture_feed",
+     "bottleMl": 50, "shelfLifeDaysOpened": 0, "refrigerated": True, "stirDaily": True,
+     "particleUmMin": 0, "particleUmMax": 0,
+     "notes": "The brine shrimp colony's food: a microalgae concentrate for raising brine shrimp "
+              "to adult in about two weeks at 25–28 °C. Their page: feed daily 'at a dose that "
+              "keeps the culture water lightly but not densely coloured'. It gives no dose in "
+              "ml, so go by the colour. Their page: 'store refrigerated and use within three "
+              "months of delivery'. Shake before use. Sold in 30, 50 and 100 ml."},
+    # Read on reefphyto.co.uk/products/rotifer-artemia-enrichment, 2026-12-29:
+    # "Use 1–5 drops per 3 litres of culture water, adding enough within this
+    # range to turn the water a light brown colour." "Allow 2–4 hours for
+    # rotifers or 4–6 hours for Artemia before harvesting and feeding." "Do not
+    # rinse before feeding." "Use for pre-feed enrichment only."
     {"name": "Rotifer & Artemia Enrichment", "brand": "Reefphyto", "category": "enrichment",
      "bottleMl": 100, "shelfLifeDaysOpened": 90, "refrigerated": True, "stirDaily": True,
      "particleUmMin": 0, "particleUmMax": 0,
-     "notes": "Live Nannochloropsis (EPA) + Isochrysis (DHA) — an algae enrichment, not an "
-              "emulsion. Their page: 1–5 drops per vessel, dosed to density; goes in with "
-              "FRESHLY HATCHED nauplii, 6–12 h before harvest (12 h loads the most DHA); the "
-              "gut reads visibly coloured once it has worked. Rinse before feeding."},
+     "notes": "For pre-feed enrichment only. Their page: 1–5 drops per 3 litres, enough to turn "
+              "the water a light brown, and no more. Allow 4–6 h for Artemia or 2–4 h for "
+              "rotifers, then harvest and feed. Do not rinse before feeding.",
+     "enrichGuide": {"soakH": {"artemia": (4.0, 6.0), "rotifer": (2.0, 4.0)}, "rinse": False,
+                     "dose": "1–5 drops per 3 litres, enough to turn the water a light brown"}},
     {"name": "Live phytoplankton blend", "brand": "AlgaeBarn OceanMagik", "category": "phyto",
      "bottleMl": 946, "shelfLifeDaysOpened": 28, "refrigerated": True, "stirDaily": True,
      "particleUmMin": 1, "particleUmMax": 10},
@@ -249,6 +269,28 @@ def dose_feeds_tank(row: Any, legacy_tank: bool = True) -> bool:
     if to in DOSE_DESTINATIONS:
         return to == "tank"
     return bool(legacy_tank)
+
+
+def enrichment_guide(product: Any, animal: str) -> dict[str, Any]:
+    """What the product's own page says about soaking ``animal`` ("artemia" or
+    "rotifer") in it: the soak range, the dose, whether to rinse. Matched by
+    the library's own name and brand, as the shelf's other roles are. A
+    product the library has no page figures for gets ``known`` False and the
+    cautious handling: other enrichments may need a rinse and a longer soak."""
+    key = (str((product or {}).get("name") or "").casefold(), str((product or {}).get("brand") or "").casefold())
+    for item in PRODUCT_LIBRARY:
+        guide = item.get("enrichGuide")
+        if guide and animal in guide["soakH"] and (item["name"].casefold(), item["brand"].casefold()) == key:
+            low, high = guide["soakH"][animal]
+            return {"known": True, "product": item["name"], "brand": item["brand"],
+                    "minH": low, "maxH": high, "rinse": guide["rinse"], "dose": guide["dose"]}
+    return {"known": False, "rinse": True}
+
+
+def enrichment_after_soak(guide: dict[str, Any]) -> str:
+    """What to do with the animals when the soak ends, in the product's words
+    where its page gives them."""
+    return "rinse before feeding" if guide["rinse"] else "feed without rinsing"
 
 
 def legacy_dose_feeds_tank(pid: Any, product: dict[str, Any], quiet: Any) -> bool:
@@ -1049,9 +1091,9 @@ INSTAR_II_DELAY_MAX_H = 24.0
 # stuck behind the container's soak). One container, two cones ~12 h apart
 # and a 12 h soak collide every cycle, and a batch left swimming unfed spends
 # its yolk. The newest nauplii get what remains of the soak, so the floor is
-# ReefPhyto's own minimum (their page: "allow 6–12 hours"), or half a shorter
-# planned soak; below it the harvest waits for Soak done rather than diluting
-# an enriched container with barely-fed brine.
+# 6 h (the top of Reefphyto's 4–6 h for Artemia, half the 12 h default), or
+# half a shorter planned soak; below it the harvest waits for Soak done
+# rather than diluting an enriched container with barely-fed brine.
 ENRICH_JOIN_MIN_H = 6.0
 
 # Named vessel presets for the volume picker (product → working water volume).
@@ -1573,7 +1615,7 @@ def enrich_state(started_iso: Any, enrich_hours: Any, split_dose: bool,
                  first_dose_iso: Any = None, dose_delay_h: Any = 0,
                  batch_loaded_iso: Any = None) -> dict[str, Any]:
     """Where the enrichment soak sits: ``none`` (vessel idle), ``enriching``
-    (with an honest percent), ``done`` (rinse and load), or ``overdue`` (the
+    (with an honest percent), ``done`` (ready to feed), or ``overdue`` (the
     boost is draining — enriched brine degrades fast warm).
 
     The dose delay (Reece's catch): instar I nauplii CANNOT eat — the molt to
@@ -1592,11 +1634,9 @@ def enrich_state(started_iso: Any, enrich_hours: Any, split_dose: bool,
     after loading waits out the molt. Missing stamp falls back to the engage
     time (the pre-container behaviour).
 
-    The hold is advice, not a lock (0.7.168 — Reece, with ReefPhyto's page):
-    their live-algae enrichment goes in with FRESHLY HATCHED nauplii and
-    needs 6–12 h, so ``nps_enrich_dose`` accepts a dose before the planned
-    hour and the soak counts from that dose exactly as it would from a due
-    one. ``moltInHours`` reports how far off the planned feeding stage still
+    The hold is advice, not a lock (0.7.168): products differ, so
+    ``nps_enrich_dose`` accepts a dose before the planned hour and the soak
+    counts from that dose exactly as it would from a due one. ``moltInHours`` reports how far off the planned feeding stage still
     is on the batch's own clock (None = the protocol has no delay; 0 = it
     has passed) so the card can say "dosed early" honestly."""
     started = _parse_iso(started_iso)
@@ -1734,12 +1774,67 @@ def brine_feed_sources(hatchery: dict[str, Any], now: datetime) -> dict[str, Any
         if ml <= 0:
             reason = "No brine available — this vessel is empty."
         elif vessel == "container" and soaking:
-            reason = "Finish and rinse, or cancel, the enrichment soak before feeding."
+            reason = "Finish or cancel the enrichment soak before feeding."
         elif brine_batch_is_stale(batch.get("mixedAt"), batch, now,
                                    _f(batch.get("plainShelfHours"), BRINE_SHELF_H_ROOM)):
             reason = "Brine is past its handling window or its age is unknown — load fresh brine."
         sources[vessel] = {"remainingMl": ml, "available": not reason, "pauseReason": reason}
     return sources
+
+
+def brine_batch_nauplii_per_ml(history: Any, loaded_iso: Any) -> float:
+    """A batch's estimated nauplii per ml, from the hatch that loaded it: the
+    cyst guide's count for that hatchery vessel over the ml that carried it
+    into the container. The count is the guide's illustration, not a count
+    of this batch. 0.0 when the hatch left no figures: the caller then
+    suggests nothing."""
+    loaded = _parse_iso(loaded_iso)
+    for row in (history if isinstance(history, list) else []):
+        if loaded is not None and isinstance(row, dict) and _parse_iso(row.get("harvestedAt")) == loaded:
+            nauplii = cyst_dose_guide(row.get("vesselL"))["nauplii"]
+            loaded_ml = _f(row.get("loadedMl"))
+            return nauplii / loaded_ml if nauplii and loaded_ml > 0 else 0.0
+    return 0.0
+
+
+def brine_resolve_plan(remaining_ml: Any, past_window: bool, *, fed_ml: Any = 0,
+                       colony_ml: Any = 0, discard_ml: Any = 0) -> dict[str, Any]:
+    """Where a batch went: fed to the tank by hand, grown on in the colony,
+    thrown away. A batch past its window has to be accounted for in full, so
+    the vessel ends empty. A batch inside its window keeps what was not moved,
+    on the clock it already had. Pure: the caller owns the ledgers."""
+    there = max(0.0, _f(remaining_ml))
+    remaining = round(there, 1)
+    # A timed pump leaves hundredths of a ml behind: too little to type an
+    # amount for, but past its window it still blocks the next load.
+    trace = past_window and there > 0 and remaining <= 0
+
+    def refuse(code: str, message: str) -> dict[str, Any]:
+        return {"ok": False, "code": code, "message": message}
+
+    if remaining <= 0 and not trace:
+        return refuse("no_brine", "There is no brine here to log.")
+    amounts = []
+    for value in (fed_ml, colony_ml, discard_ml):
+        if value is None:
+            value = 0
+        if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                or not math.isfinite(value) or value < 0:
+            return refuse("invalid_amount", "Enter each amount in ml, zero or more.")
+        amounts.append(round(float(value), 1))
+    fed, colony, discard = amounts
+    total = round(fed + colony + discard, 1)
+    if trace and total <= 0:
+        return {"ok": True, "code": "", "message": "", "fedMl": 0.0, "colonyMl": 0.0,
+                "discardMl": there, "leftMl": 0.0}
+    if total <= 0 and not past_window:
+        return refuse("nothing_to_log", "Enter how much went where.")
+    if total > remaining or (past_window and total != remaining):
+        return refuse("amounts_mismatch",
+                      f"The amounts must add up to the {remaining:g} ml that is there."
+                      if past_window else f"Only {remaining:g} ml is there.")
+    return {"ok": True, "code": "", "message": "", "fedMl": fed, "colonyMl": colony,
+            "discardMl": discard, "leftMl": round(remaining - total, 1)}
 
 
 def hatch_prime_state(mixed_at_iso: Any, now: datetime,
@@ -3203,7 +3298,8 @@ def feed_log(now_local: datetime, *, products: dict[str, Any], channels: dict[st
             **{"from": "bottle" if item.get("from") == "bottle" else "container"},
             slot=str(item.get("slot") or ""), undone=bool(item.get("undoneAt")),
             undoneAt=item.get("undoneAt") or None, undoable=True,
-            **({"extra": True} if item.get("extra") is True else {}))
+            **({"extra": True} if item.get("extra") is True else {}),
+            **({"pastBest": True, "note": "past its best"} if item.get("pastBest") is True else {}))
 
     # --- Cultures: pods harvested straight into the display (Q6), and the
     # rotifer bottle's feeds. A rotifer harvest fills the bottle, not the tank.
@@ -3213,20 +3309,29 @@ def feed_log(now_local: datetime, *, products: dict[str, Any], channels: dict[st
         jar = jars[jid]
         if not isinstance(jar, dict):
             continue
-        bottled = str(jar.get("species") or "") in bottle_species
-        phyto = species_kind(jar.get("species")) == "phyto"
-        name = (f"Phyto from {jar.get('name') or jid}" if phyto
-                else f"Rotifers from the cone ({jar.get('name') or jid})" if bottled
-                else f"{jar.get('name') or jid} harvest")
-        for item in (jar.get("history") if isinstance(jar.get("history"), list) else []):
-            if isinstance(item, dict) and item.get("event") in ("harvest", "restart") and _harvest_went_to_tank(item, bottled):
-                if item.get("event") == "restart" and not phyto:
-                    continue
-                add(item.get("at"), how="hand", source=f"culture:{jid}", name=name,
-                    ml=round(_f(item.get("tankMl")), 1) or None,
-                    note=("a split straight from the vessel into the flow" if phyto
-                          else "sieved harvest straight into the tank; culture water discarded" if bottled
-                          else "sieved harvest into the display; culture water discarded"))
+        # A vessel changed to or from the brine colony keeps the other
+        # species' journal aside: those feeds still happened, so they stay.
+        shelved = jar.get("shelved") if isinstance(jar.get("shelved"), dict) else {}
+        journals = [(str(jar.get("species") or ""), jar.get("history"))] + [
+            (str(sid), block.get("history")) for sid, block in sorted(shelved.items()) if isinstance(block, dict)]
+        for species, history in journals:
+            bottled = species in bottle_species
+            kind = species_kind(species)
+            phyto = kind == "phyto"
+            name = (f"Phyto from {jar.get('name') or jid}" if phyto
+                    else f"Rotifers from the cone ({jar.get('name') or jid})" if bottled
+                    else f"{jar.get('name') or jid} harvest")
+            for item in (history if isinstance(history, list) else []):
+                if isinstance(item, dict) and item.get("event") in ("harvest", "restart") and _harvest_went_to_tank(item, bottled):
+                    if item.get("event") == "restart" and not phyto:
+                        continue
+                    add(item.get("at"), how="hand", source=f"culture:{jid}", name=name,
+                        ml=round(_f(item.get("tankMl")), 1) or None,
+                        **({"size": str(item["size"])} if kind == "brine" and item.get("size") else {}),
+                        note=("a split straight from the vessel into the flow" if phyto
+                              else f"a {item.get('size')} harvest, netted by hand" if kind == "brine" and item.get("size")
+                              else "sieved harvest straight into the tank; culture water discarded" if bottled
+                              else "sieved harvest into the display; culture water discarded"))
     bottle = cultures.get("bottle") if isinstance(cultures.get("bottle"), dict) else {}
     for item in (bottle.get("history") if isinstance(bottle.get("history"), list) else []):
         if isinstance(item, dict) and item.get("event") == "fed_tank":

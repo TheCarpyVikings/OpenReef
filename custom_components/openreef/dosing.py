@@ -421,7 +421,7 @@ def guard_reasons(
         fresh = live.get("foodFreshness") or freshness_state(_cfg(channel, "reservoir"), now)
         what = "live-food culture" if channel.get("chemical") == "livefood" else "food reservoir"
         if fresh["status"] == "soaking":
-            block("food_soaking", "The brine enrichment soak is running; finish and rinse before dosing.")
+            block("food_soaking", "The brine enrichment soak is running; finish it before dosing.")
         elif fresh["status"] == "stale":
             block("stale_food",
                   f"The {what} is past its shelf life — refresh the "

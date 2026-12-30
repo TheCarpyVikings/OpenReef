@@ -270,7 +270,7 @@ output live in `~/.claude/projects/-home-reece-Workspaces-Ragnars-Reef/cultures-
 |---|---|---|
 | **Live Rotifers 500 ml** | seeds jar A (the cone) | L-type *B. plicatilis*, 90–360 µm, 200–1000/ml; unused starter keeps in the fridge, cap loose, ≤ 5 days; shipping SG not stated (guide cultures at 1.019–1.021 → assume ~1.020) |
 | **Rotifer Feed Concentrate 50 ml** | the rotifer jar's food | two-species live blend, *Nannochloropsis oculata* (1–5 µm, EPA) + *Tetraselmis suecica* (8–12 µm, protein/lipid) — nothing else; dose to a **leafy green** (spinach/kale); "little and often, two or three times through the day"; top up when it lightens; fridge; "not interchangeable with Copepod Feed" |
-| **Rotifer & Artemia Enrichment 100 ml** | the pre-feed-out DHA step, shared with the hatchery | two-species live blend, *Nannochloropsis* (EPA) + *Isochrysis galbana* (DHA) — an algae concentrate, **not an emulsion**; "1 to 5 drops directly to the culture vessel"; product page: "allow 6 to 12 hours"; culture guide: "two to four hours before harvesting", rinse before feeding; fridge, 3 months |
+| **Rotifer & Artemia Enrichment 100 ml** | the pre-feed-out DHA step, shared with the hatchery | two-species live blend, *Nannochloropsis* (EPA) + *Isochrysis galbana* (DHA) — an algae concentrate, **not an emulsion**; "1 to 5 drops directly to the culture vessel"; product page: "allow 6 to 12 hours"; culture guide: "two to four hours before harvesting", rinse before feeding; fridge, 3 months. *The page read differently on 2026-12-29; see §9 for what 0.7.250 follows.* |
 | **Live Copepods 250 ml** | seeds the copepod tub | *Tigriopus californicus* only, 1–3 mm, shipped concentrated, add on delivery day; density not stated |
 | **Reef Juice 250 ml** | **tank dose only** — an NPS phyto consumable, never a culture feed | *Nannochloropsis + Phaeodactylum + Chlorella + Isochrysis*; product page: 1 ml per 27 / 18 / 9 L per day (light / medium / heavy stocking); dosing blog: "two to three additions per week is the right cadence for most reefs", daily "not necessary"; dose into flow at dusk/lights-off, skimmer + UV + ozone off 30–60 min; fridge 4–10 °C, gentle shake, never freeze, 3 months; overdose = hazy for more than a day. Page: "not designed as a culture feed" |
 | **Rotifer Sieve Net** | the harvest sieve | 50 µm *(snippet: one page says 54)* — the preset moves from 53 to 50 |
@@ -722,7 +722,8 @@ Everything §8.9 scheduled is released (0.7.125–0.7.129). The audit against `c
   tap and the reminder sync are refused while it shows; nothing is ever saved.
 
 **Still open (not code):** Darren's answer on the enrichment window (2–4 h vs 6–12 h) — `soakH`
-stays 6 (2–12) until then.
+stays 6 (2–12) until then. *Closed in 0.7.250 by the product page itself: 2–4 h for rotifers
+(§9).*
 
 **Never built (the "later arcs", untouched by design):** culture doctor (§8.8 #12);
 demand-driven sizing (#13 — `yield_ml_per_day` and the bottle's depletion driver exist, "when a
@@ -841,3 +842,56 @@ reminder completion the tap wrote is dropped; a skip's snooze clears when no oth
 it. The ceremonies — harvest, restart, water change, seed, split, crash — move water and stock
 and are refused (`not_undoable`). The success message after a look/feed/skip says the undo is
 there. `test_cultures.py` 68 (3 new), `test_panel_cultures.mjs` 40 (1 new).
+
+## 9. The brine shrimp colony, and the enrichment corrected (2026-12-30, 0.7.250)
+
+Owner's guide: [brine-colony.md](brine-colony.md).
+
+**The colony.** A fourth species preset, `brine_adult` (kind `brine`), on the existing vessels,
+settings, reminders and journal. What differs from the other animals:
+
+- **One standing colony with no single age.** `seeded` starts it; `topup` is its own journal row
+  and writes only `state.lastTopUpAt`, which no clock reads. The summary serves `colony`
+  (`startedAt`, `lastTopUpAt`, `lastHarvestAt`, `lastHarvestSize`) and the tile shows those three
+  dates.
+- **Its own colour words.** `BRINE_TINTS` is `dense`, `light`, `clear`; `light` is the target.
+  `feed_advice` answers "let it clear before you feed again" on `dense`.
+- **A harvest is a size word.** `HARVEST_SIZES` is `small`, `medium`, `large`. The row carries
+  `size` and `to: "tank"` and no ml. It writes a hand-feed completion and a `feed_log` row. No
+  bottle, no soak, no pump, no phyto dose, no restart, no split.
+- **The stocking guide.** `colony_stock_guide(volume_l, nauplii_per_ml, history, now)` suggests
+  the room left under `COLONY_STOCK_NAUPLII_PER_ML` (2.0), counting the nauplii put in during the
+  last `COLONY_GROW_OUT_DAYS` (14). With no hatch figures it suggests nothing. Sources sit beside
+  the constants in `cultures.py`.
+- **Temperature.** Advice at 25–28 °C from the vessel's own sensor only (`light.tempEntity`). The
+  preset has no heat tiers, because no source read gives a limit.
+- **Reminder defaults.** Feed daily, harvest every 7 days with the first at 14 days, 25 % water
+  change every 7 days. The two weekly figures are defaults to change, not measured figures.
+- **A vessel changed to or from the colony starts clean.** `_cultures_swap_species_runtime` runs
+  in the stale-save guard. It sets the stored species' `state` and `history` aside under
+  `jar.shelved[species]` and gives the new species back whatever it left there. `shelved` is
+  server-owned: a save never takes it from the client. `feed_log` still reads shelved journals, so
+  past feeds stay in the feeding history.
+- **Left off for the colony:** the rack diagram, the species backup list, the phyto cone share and
+  the learned chips.
+- `cylinder` joins `VESSEL_KINDS`.
+
+**The enrichment.** Reefphyto's page for Rotifer & Artemia Enrichment, read on 2026-12-29: "Use 1–5
+drops per 3 litres of culture water, adding enough within this range to turn the water a light
+brown colour", "Allow 2–4 hours for rotifers or 4–6 hours for Artemia before harvesting and
+feeding", "Do not rinse before feeding", "Use for pre-feed enrichment only". §8 recorded 6–12 h and
+a rinse. From 0.7.250:
+
+- `ENRICH_SOAK_H` is 4.0 (was 6.0) for a soak that never saved a time. A saved `soakH` is kept.
+- The soak tile, its button, the Pulse line and the settings hint follow the linked bottle's
+  guide (nps-system-brainstorm.md §14.7). With Reefphyto's bottle the tile reads "net and bottle,
+  no rinse" and the button reads "Bottled". Any other bottle keeps "Rinsed & bottled".
+- The settings field no longer carries the open question. A line under it gives the page's range
+  and says when the saved time sits outside it.
+- The `drops` setting still counts drops per portion for the bottle's ledger. The page's range is
+  per 3 litres, so a small soak tub needs fewer than the range reads; go by the light brown colour.
+
+Tests: `test_brine_colony.py` (42), `test_enrichment_guide.py` (11), `test_panel_cultures.mjs`
+(14 new). Two assertions in `test_cultures.py` that listed the species by name now include the new
+one, and one that held the 6 h default now holds 4. `test_cultures_audit.py` held the same default
+in one soak-end time.
