@@ -3243,13 +3243,96 @@ test("a guide larger than the batch offers no more than is there", async () => {
   assert(panel._brineResolve.colony === "300", panel._brineResolve.colony);
 });
 
-test("with no hatch figures the dialog suggests nothing and the owner types", async () => {
+test("with no guide served the dialog says so and the owner types", async () => {
   const panel = await resolvePanel("bottle", colonyResolve());
   const html = panel._brineResolveDialog();
-  assert(html.includes("No hatch figures to go on, so no guide. Type an amount."), "the plain reason is missing");
+  assert(html.includes("No guide for this batch. Type an amount."), "the plain reason is missing");
   assert(!html.includes("Use the guide"), "no figure is invented");
   panel._brineResolveUseGuide();
   assert(panel._brineResolve.colony === "", "the guide tap does nothing without a guide");
+});
+
+// A 300 ml batch for a 5 L colony; the hatchery's guide is 2 g of eggs.
+const eggsGuide = (over = {}, eggs = {}) => ({ guide: { available: true, ml: 6, naupliiPerMl: 1500, targetPerMl: 2, stockedNauplii: 0,
+  roomNauplii: 10000, uncountedMl: 0, eggs: { vesselId: "v1", grams: 2, kept: false, batchMl: 300, naupliiPerG: 225000, gPerTsp: 2.5, ...eggs }, ...over } });
+
+test("the owner's teaspoon of eggs sets the suggested amount", async () => {
+  const panel = await resolvePanel("container", colonyResolve(eggsGuide()));
+  let html = panel._brineResolveDialog();
+  assert(html.includes("Use the guide: 6 ml") && html.includes("2 g of eggs in 300 ml"), "the first guide is the server's own");
+  assert(html.includes('<option value="g" selected>In grams') && html.includes('value="2" data-brine-eggs="grams"'), "2 g is no whole spoon, so it shows in grams");
+  assert(html.includes("2 g per litre guide. Change it to what you used."), "where the 2 g comes from is said");
+  assert(html.includes('<option value="0.833" >⅓ teaspoon (0.8 g)</option>') && html.includes("¼ teaspoon (0.6 g)"), "the spoons are offered with their grams");
+  noPlaceholders(html, "the eggs row");
+  for (const [grams, ml, word] of [["0.833", 16, "⅓"], ["0.625", 21, "¼"]]) {
+    panel._brineResolveEggsPick("pick", grams);
+    html = panel._brineResolveDialog();
+    assert(html.includes(`Use the guide: ${ml} ml`) && html.includes(`${word} teaspoon of eggs in 300 ml`), `${word} teaspoon: ${ml} ml`);
+    assert(html.includes("Remembered for next time.") && !html.includes('data-brine-eggs="grams"'), "a spoon needs no grams box");
+  }
+});
+
+test("weighed eggs are typed in grams, and an amount taken from the guide follows them", async () => {
+  const panel = await resolvePanel("container", colonyResolve(eggsGuide()));
+  panel._brineResolveUseGuide();
+  assert(panel._brineResolve.colony === "6", panel._brineResolve.colony);
+  panel._brineResolveEggsPick("pick", "g");
+  panel._brineResolveEggsPick("grams", "1.25");
+  assert(panel._brineResolve.colony === "10", "the guide's amount follows the eggs");
+  assert(panel._brineResolveDialog().includes('value="1.25" data-brine-eggs="grams"'), "1.25 g typed stays in the grams box though it is half a teaspoon");
+  Object.assign(panel._brineResolve, { colony: "40", guided: false });
+  panel._brineResolveEggsPick("pick", "0.625");
+  assert(panel._brineResolve.colony === "40", "a typed amount is the owner's and stays");
+  panel._brineResolveEggsPick("grams", "");
+  assert(panel._brineResolveDialog().includes("Use the guide: 6 ml"), "an empty box falls back to the hatchery's guide");
+});
+
+test("a grams box taken off the page cannot undo the spoon just picked", async () => {
+  const panel = await resolvePanel("container", colonyResolve(eggsGuide()));
+  const handlers = {};
+  panel.shadowRoot = { querySelector: () => null, addEventListener: (name, handler) => { handlers[name] = handler; } };
+  panel.addEventListener = () => {};
+  panel._attachEvents();
+  const grams = { dataset: { brineEggs: "grams" }, value: "1.2" }, pick = { dataset: { brineEggs: "pick" }, value: "0.833" };
+  panel._brineResolveUseGuide();
+  handlers.input({ type: "input", target: grams });
+  assert(panel._brineResolve.colony === "11", "typing grams is read as it is typed");
+  // The pick redraws the dialog, and the browser sends the lost box's change.
+  panel._render = () => handlers.change({ type: "change", target: grams });
+  handlers.input({ type: "input", target: pick });
+  handlers.change({ type: "change", target: pick });
+  assert(panel._brineResolve.eggs === "0.833" && panel._brineResolve.colony === "16", JSON.stringify(panel._brineResolve));
+});
+
+test("remembered eggs open on their spoon, and brine already in without a count is allowed for", async () => {
+  const panel = await resolvePanel("container", colonyResolve(eggsGuide({ uncountedMl: 5 }, { grams: 0.833, kept: true })));
+  const html = panel._brineResolveDialog();
+  assert(html.includes('<option value="0.833" selected>⅓ teaspoon'), "last time's spoon is picked");
+  assert(html.includes("The same as last time."), "and it says so");
+  assert(html.includes("Use the guide: 11 ml") && html.includes("The 5 ml already in is counted as if it came from this batch."), "16 less the 5 already in");
+});
+
+test("only eggs the owner gave are sent, and only with a grown-on amount", async () => {
+  const send = async (act) => {
+    const panel = await resolvePanel("container", colonyResolve(eggsGuide()));
+    const sent = [];
+    panel._callWS = async (msg) => { sent.push(msg); return {}; };
+    panel._npsLoadSummary = () => {};
+    act(panel);
+    await panel._brineResolveSubmit();
+    return sent[0];
+  };
+  const given = await send((p) => { p._brineResolveEggsPick("pick", "0.833"); p._brineResolveUseGuide(); });
+  assert(given.colony_ml === 16 && given.eggs_g === 0.833, JSON.stringify(given));
+  assert(!("eggs_g" in await send((p) => p._brineResolveUseGuide())), "an untouched guide is not the owner's figure");
+  assert(!("eggs_g" in await send((p) => p._brineResolveEggsPick("pick", "0.833"))), "nothing grown on, nothing to remember");
+});
+
+test("the hatchery tile gives its egg guide in teaspoons too", async () => {
+  const panel = await npsPanel();
+  for (const [tsp, word] of [[0.8, "¾"], [0.32, "⅓"], [0.24, "¼"], [2.4, "2"], [8, "8"]]) {
+    assert(panel._cystSpoonWord(tsp) === word, `${tsp} reads ${panel._cystSpoonWord(tsp)}`);
+  }
 });
 
 test("an idle colony vessel says the batch starts it; an enriched batch says net and rinse first", async () => {

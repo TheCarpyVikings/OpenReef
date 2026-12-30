@@ -1048,6 +1048,12 @@ HATCH_HARVEST_BUFFER_H = 1.0
 # an uncalibrated heuristic; it is not a universal Artemia growth equation.
 HATCH_VESSEL_CAP = 4
 HATCH_CYST_G_PER_L = 2.0
+HATCH_NAUPLII_PER_G = 225000
+# A level teaspoon of dry eggs, for keepers who scoop and do not weigh. Not a
+# standard: sellers and hobby writers put it between 2 g (Seapora's 6 g pack
+# page) and 2.8 g (Tropical Fish Hobbyist weighed 1.5 teaspoons at 4.2 g).
+CYST_G_PER_TSP = 2.5
+CYST_BATCH_MAX_G = 100.0
 HATCH_TEMP_OPTIMUM_C = 28.0
 HATCH_HISTORY_MAX = 50
 HAND_FEED_LOG_MAX = 60        # stamped container/bottle feeds the strip reads (doc §13.10)
@@ -1421,10 +1427,11 @@ def cyst_dose_guide(volume_l: Any) -> dict[str, Any]:
     The count is illustrative, not a measurement of this cyst batch's yield."""
     volume = _f(volume_l)
     if volume <= 0:
-        return {"available": False, "grams": None, "nauplii": None}
+        return {"available": False, "grams": None, "nauplii": None, "teaspoons": None}
     grams = round(volume * HATCH_CYST_G_PER_L, 1)
     return {"available": True, "grams": grams,
-            "nauplii": int(grams * 225000)}
+            "nauplii": round(grams * HATCH_NAUPLII_PER_G),
+            "teaspoons": round(grams / CYST_G_PER_TSP, 2)}
 
 
 def next_hatch_suggestion(
@@ -1782,19 +1789,22 @@ def brine_feed_sources(hatchery: dict[str, Any], now: datetime) -> dict[str, Any
     return sources
 
 
-def brine_batch_nauplii_per_ml(history: Any, loaded_iso: Any) -> float:
-    """A batch's estimated nauplii per ml, from the hatch that loaded it: the
-    cyst guide's count for that hatchery vessel over the ml that carried it
-    into the container. The count is the guide's illustration, not a count
-    of this batch. 0.0 when the hatch left no figures: the caller then
-    suggests nothing."""
+def brine_batch_hatch(history: Any, loaded_iso: Any) -> dict[str, Any]:
+    """The hatch that loaded a batch: the journal row harvested at the moment
+    the batch's clock started. {} for a batch no hatch in the journal made."""
     loaded = _parse_iso(loaded_iso)
     for row in (history if isinstance(history, list) else []):
         if loaded is not None and isinstance(row, dict) and _parse_iso(row.get("harvestedAt")) == loaded:
-            nauplii = cyst_dose_guide(row.get("vesselL"))["nauplii"]
-            loaded_ml = _f(row.get("loadedMl"))
-            return nauplii / loaded_ml if nauplii and loaded_ml > 0 else 0.0
-    return 0.0
+            return row
+    return {}
+
+
+def brine_nauplii_per_ml(eggs_g: Any, batch_ml: Any) -> float:
+    """A batch's estimated nauplii per ml: the eggs that went in, at the cyst
+    guide's count per gram, over the ml that carried them. An estimate, not a
+    count of this batch. LOCKSTEP with the panel's _brineResolveGuide."""
+    grams, ml = _f(eggs_g), _f(batch_ml)
+    return round(grams * HATCH_NAUPLII_PER_G) / ml if grams > 0 and ml > 0 else 0.0
 
 
 def brine_resolve_plan(remaining_ml: Any, past_window: bool, *, fed_ml: Any = 0,

@@ -2511,7 +2511,35 @@ test("an idle colony vessel offers Start the colony; a crashed one offers Start 
     panel = await culturesPanel(colonyConfig(), summaryFixture([colonyJar({ state: { ...colonyJar().state, status: "crashed" }, due: [] })]));
     html = panel._culturesTab();
     assert(html.includes(">Start again<") && html.includes("crashed"), "a crashed colony starts again");
+    // Brine waiting: the start asks how much first, and none is one tap away.
+    idle.colony.startFrom = [{ source: "container", ml: 300 }, { source: "bottle", ml: 120 }];
+    panel = await culturesPanel(colonyConfig(), summaryFixture([idle]));
+    html = panel._culturesTab();
+    assert(html.includes('class="primary compact-button" data-action="nps-brine-resolve" data-id="container">Start from the container (300 ml)<'), "the container is the main way to start");
+    assert(html.includes('class="secondary compact-button" data-action="nps-brine-resolve" data-id="bottle">Start from the fridge bottle (120 ml)<'), "the bottle is offered too");
+    assert(/class="secondary[^>]*data-action="cultures-seed"[^>]*>Start without an amount</.test(html), "a start with no amount stays");
+    assert(html.includes("asks how much to put in and suggests an amount") && !html.includes("Or start it from a batch"), "the next step is announced");
   } finally { restore(); }
+});
+
+test("starting from the Cultures page reads the hatchery first, and answers on that page", async () => {
+  const panel = await culturesPanel(colonyConfig(), summaryFixture([colonyJar()]));
+  panel._activeTab = "cultures";
+  panel._render = () => {};
+  let reads = 0;
+  const resolve = { container: { remainingMl: 300, pastWindow: false, soaking: false, enriched: false, guide: { available: true, ml: 16, naupliiPerMl: 600 } },
+    bottle: { remainingMl: 0 }, colony: { jarId: "b1", name: "Colony", running: false, volumeL: 5 } };
+  panel._nps.summary = null;
+  panel._npsLoadSummary = async () => { reads += 1; };
+  await panel._brineResolveOpen("container");
+  assert(!panel._brineResolve && panel._cultures.error.includes("Try again"), "no numbers, no empty dialog");
+  panel._npsLoadSummary = async () => { reads += 1; panel._nps.summary = { hatchery: { resolve } }; };
+  await panel._brineResolveOpen("container");
+  assert(reads === 2 && panel._brineResolveDialog().includes("300 ml in the container"), "the dialog opens on fresh numbers");
+  panel._brineResolveUseGuide();
+  panel._callWS = async () => ({});
+  await panel._brineResolveSubmit();
+  assert(panel._cultures.message === "16 ml grown on — logged." && !panel._cultures.error, JSON.stringify([panel._cultures.message, panel._cultures.error]));
 });
 
 test("a young colony counts down to its first harvest only until one is logged", async () => {
