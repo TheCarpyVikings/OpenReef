@@ -773,7 +773,11 @@ class OpenReefPanel extends HTMLElement {
       const wavemakerBlocked = (result.skipped_locked || []).filter(
         (item) => item?.reason === "Display wavemaker automatic restart blocked",
       ).length;
-      this._message = `Mode applied: ${applied} changed${delayed ? `, ${delayed} delayed restart` : ""}, ${locked} locked, ${unavailable} unavailable${wavemakerBlocked ? `, ${wavemakerBlocked} display wavemaker restart blocked` : ""}`;
+      // The backend's own words (LEAK_HOLD_RETURN_PUMP in const.py).
+      const leakHeld = (result.skipped_locked || []).some(
+        (item) => String(item?.reason || "").startsWith("Return pump held after a leak"),
+      );
+      this._message = `Mode applied: ${applied} changed${delayed ? `, ${delayed} delayed restart` : ""}, ${locked} locked, ${unavailable} unavailable${wavemakerBlocked ? `, ${wavemakerBlocked} display wavemaker restart blocked` : ""}${leakHeld ? ". The return pump stays off until you clear the leak fault" : ""}`;
       this._modeConfirm = null;
     } catch (err) {
       this._error = this._errorText(err, "Could not apply mode");
@@ -20233,6 +20237,7 @@ const rigSteps = [
       return `<div class="setting-card" style="border-left:4px solid var(--error-color,#d32f2f);">
         <strong>⛔ Faulted — manual re-arm required</strong>
         <p>${this._escape(state.fault || "A safety fault latched the water changer.")}</p>
+        ${state.leakStop ? `<p>OpenReef won’t switch the return pump on by itself until you clear this. You can still switch it on.</p>` : ""}
         <div class="button-row"><button class="primary" data-action="awc-ack">Acknowledge &amp; clear</button></div>
       </div>`;
     }

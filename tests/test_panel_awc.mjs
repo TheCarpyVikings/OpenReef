@@ -152,6 +152,35 @@ test("test_every_declared_backend_status_maps_to_a_label_and_a_severity", async 
 
 // --- faults and pauses ---------------------------------------------------------
 
+test("test_a_leak_fault_says_who_may_switch_the_return_pump_on", async () => {
+  const panel = await awcPanel();
+  const line = "OpenReef won’t switch the return pump on by itself until you clear this. You can still switch it on.";
+  const leak = panel._awcStatusBanner({ status: "fault", fault: "Leak detected — all pumps stopped", leakStop: true });
+  assert(leak.includes(line), "the keeper is told the pump is held, and that their own switch still works");
+  assertEqual(severityOf(leak), "critical");
+  // A full display never touched the return pump, so it must not claim to hold it.
+  const full = panel._awcStatusBanner({ status: "fault", fault: "Display high-level cutoff — change aborted", leakStop: false });
+  assert(!full.includes("return pump"), full);
+});
+
+test("test_going_back_to_running_after_a_leak_says_the_return_pump_stays_off", async () => {
+  const source = fs.readFileSync(path.join(ROOT, "custom_components", "openreef", "const.py"), "utf8");
+  const reason = source.match(/LEAK_HOLD_RETURN_PUMP\s*=\s*"([^"]+)"/)?.[1];
+  assert(reason, "could not read LEAK_HOLD_RETURN_PUMP from const.py");
+  const apply = async (skipped) => {
+    const panel = await awcPanel();
+    panel._render = () => {};
+    panel._callWS = async ({ type }) =>
+      type === "openreef/apply_mode" ? { applied: [], skipped_locked: skipped, skipped_missing: [] } : {};
+    await panel._applyMode("running");
+    return panel._message;
+  };
+  const held = await apply([{ equipment_id: "rp", reason }]);
+  assert(held.endsWith("The return pump stays off until you clear the leak fault"), held);
+  const other = await apply([{ equipment_id: "rp", reason: "Disarmed in Settings" }]);
+  assert(!/leak/.test(other), other);
+});
+
 test("test_a_fault_reads_as_critical_and_names_the_reason", async () => {
   const panel = await awcPanel();
   const named = panel._awcStatusBanner({ status: "fault", fault: "Leak detected — all pumps stopped" });
