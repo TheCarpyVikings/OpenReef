@@ -100,7 +100,7 @@ def test_species_presets_carry_the_research_numbers():
     assert rot["salinityPpt"] == 27 and rot["firstHarvestDays"] == 6 and rot["sieveUm"] == 50
     assert rot["bottleShelfDays"] == 5 and rot["purgeMl"] == 50 and pod["firstHarvestDays"] == 28
     assert cultures.species_preset("nonsense")["id"] == "rotifer_L"
-    assert set(cultures.species_ids()) == {"rotifer_L", "tigriopus", "nanno"}
+    assert set(cultures.species_ids()) == {"rotifer_L", "tigriopus", "nanno", "brine_adult"}
 
 
 def test_cadence_overrides_merge_and_clamp():
@@ -459,7 +459,7 @@ def test_ws_summary_computes_everything_backend_side():
     assert not pod["hasBottle"] and pod["state"]["status"] == "establishing"
     assert rot["feed"]["productName"] == "Live phyto"
     assert p["bottle"]["status"] == "fresh" and p["bottle"]["remainingMl"] == 400
-    assert [s["id"] for s in p["species"]] == ["rotifer_L", "tigriopus", "nanno"]
+    assert [s["id"] for s in p["species"]] == ["rotifer_L", "tigriopus", "nanno", "brine_adult"]
     assert p["tints"] == ["green", "clearing", "clear"]
 
 

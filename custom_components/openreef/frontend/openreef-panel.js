@@ -2124,6 +2124,8 @@ class OpenReefPanel extends HTMLElement {
       if (action === "cultures-add-phyto") this._culturesAddJar("nanno");
       if (action === "nps-product-shaken") this._npsCall({ type: "openreef/consumable_mark_shaken", product_id: id },
         "Shaken — the bottle's stir clock restarted.");
+      if (action === "cultures-colony-harvest") this._culturesColonyHarvest(id, target.dataset.size);
+      if (action === "nps-resolve-guide") this._brineResolveUseGuide();
       if (action === "cultures-fed") this._culturesLog(id, true, false);
       if (action === "cultures-looked") this._culturesLog(id, false, false);
       if (action === "cultures-skip-feed") this._culturesLog(id, false, false, "", true);
@@ -3080,6 +3082,12 @@ class OpenReefPanel extends HTMLElement {
           jar.cadence = jar.cadence || {};
           jar.cadence[field] = Math.max(0, Number(value) || 0);
         } else if (field === "species") {
+          const kinds = [jar.species, value].map((sid) => (this._culturesPresetFallback(sid) || {}).kind);
+          if (kinds.includes("brine") && kinds[0] !== kinds[1]) {
+            // A vessel changed to or from the colony starts with no reminders:
+            // the old species' chores and their history are not the new one's.
+            this._culturesDropReminders(id);
+          }
           jar.species = value;
           // A new species means its own cadence — overrides from the old one
           // would silently run a copepod jar on rotifer clocks.
@@ -14015,7 +14023,7 @@ class OpenReefPanel extends HTMLElement {
   _brineResolveBatch(source) {
     const hatch = this._nps?.summary?.hatchery || {};
     const served = hatch.resolve?.[source];
-    if (served) return { ...served, colony: hatch.resolve.colony || null };
+    if (served) return { ...served, colony: (!served.soaking && hatch.resolve.colony) || null, hasColony: !!hatch.resolve.colony };
     const batch = (source === "bottle" ? hatch.fridgeBottle : hatch.reservoir) || {};
     return { remainingMl: Number(batch.remainingMl) || 0, pastWindow: batch.freshness?.status === "stale",
       soaking: false, enriched: !!batch.lastLoadEnriched, colony: null };
@@ -14052,6 +14060,16 @@ class OpenReefPanel extends HTMLElement {
     if (!draft) return;
     const there = this._brineResolveSums(draft, this._brineResolveBatch(draft.source)).there;
     Object.assign(draft, { fed: "", colony: "", discard: "", discardTyped: true, error: "" }, { [to === "fed" ? "fed" : "discard"]: String(there) });
+    this._render();
+  }
+
+  _brineResolveUseGuide() {
+    const draft = this._brineResolve;
+    if (!draft) return;
+    const batch = this._brineResolveBatch(draft.source);
+    if (!batch.colony || !batch.guide?.available) return;
+    draft.colony = String(Math.min(Number(batch.guide.ml) || 0, Number(batch.remainingMl) || 0));
+    draft.error = "";
     this._render();
   }
 
@@ -14105,9 +14123,18 @@ class OpenReefPanel extends HTMLElement {
     const where = draft.source === "bottle" ? "the fridge bottle" : "the container";
     const row = (key, label, hint, value) => `
       <label class="brine-resolve-row">${esc(label)}<span class="unit"><input type="number" inputmode="decimal" min="0" max="${esc(sums.there)}" step="1" placeholder="0" value="${esc(value)}" data-brine-resolve="${key}"><small class="muted">ml</small></span>${hint ? `<small class="muted">${esc(hint)}</small>` : ""}</label>`;
+    const guide = batch.guide || {};
+    const guideMl = Math.min(Number(guide.ml) || 0, sums.there);
+    // The guide is the room left in the colony at this batch's estimated
+    // density. No hatch figures, no guide: the owner types.
+    const guideLine = !batch.colony ? ""
+      : guide.available && guideMl > 0 ? `<p class="brine-resolve-guide" data-brine-resolve-guide><button class="secondary compact-button" data-action="nps-resolve-guide">Use the guide: ${esc(guideMl)} ml</button><small class="muted">About ${esc(guide.naupliiPerMl)} nauplii per ml by the cyst guide. A guide only: change it if you like.</small></p>`
+        : guide.available ? `<p class="brine-resolve-guide" data-brine-resolve-guide><small class="muted">By the guide the colony has all the nauplii it can raise for now. You can still add some.</small></p>`
+          : `<p class="brine-resolve-guide" data-brine-resolve-guide><small class="muted">No hatch figures to go on, so no guide. Type an amount.</small></p>`;
     const colonyRow = batch.colony
-      ? row("colony", "Grown on", `into ${batch.colony.name}`, draft.colony)
-      : `<p class="brine-resolve-row muted" data-brine-resolve-no-colony>Grown on <small>No colony yet. Add a brine shrimp vessel in Culture settings.</small></p>`;
+      ? row("colony", "Grown on", `into ${batch.colony.name}${batch.colony.running ? "" : ". This starts the colony."}${batch.enriched ? " Net and rinse it first: enrichment stays out of the colony." : ""}`, draft.colony) + guideLine
+      : batch.hasColony ? `<p class="brine-resolve-row muted">Grown on <small>Not while a soak is running. Enrichment never goes in the colony.</small></p>`
+        : `<p class="brine-resolve-row muted" data-brine-resolve-no-colony>Grown on <small>No colony yet. Add a brine shrimp vessel in Culture settings.</small></p>`;
     return `
       <div class="modal">
         <section class="wizard brine-resolve-dialog">
@@ -14117,7 +14144,7 @@ class OpenReefPanel extends HTMLElement {
             <h3 style="margin:2px 0;">${esc(sums.there)} ml in ${esc(where)}</h3>
             <small class="muted">${batch.pastWindow ? "This brine is past its time. Say where all of it went." : "Move some. The rest stays where it is."}</small>
           </div>
-          ${batch.soaking ? `<small class="awc-hint">A soak is running. ${batch.pastWindow ? "Enrichment never goes in the colony." : "Finish or cancel it first, or throw it all away."}</small>` : ""}
+          ${batch.soaking ? `<small class="awc-hint">A soak is running. ${batch.pastWindow ? "Logging this batch ends it." : "Finish or cancel it first, or throw it all away."}</small>` : ""}
           <div class="button-row">
             <button class="secondary compact-button" data-action="nps-resolve-all" data-to="fed">Fed it all</button>
             <button class="secondary compact-button" data-action="nps-resolve-all" data-to="discard">Threw it all away</button>
@@ -14775,6 +14802,11 @@ const rigSteps = [
                firstHarvestDays: 7, splitPct: 60, splitIntervalDays: 8, restartCycles: 4, lightHours: 16,
                nutrientMlPerL: 1.5, starterMl: 250, volumeL: 4, seedWorkingL: 1.25, kitWorkingL: 3.5, bottleShelfDays: 21,
                tintTarget: "dense, dark green — the harvest colour; grey, yellow or cloudy is a sign" },
+      // The standing brine shrimp colony: no harvest percentage, no restart.
+      brine_adult: { id: "brine_adult", name: "Brine shrimp colony", kind: "brine", vesselKind: "cylinder", salinityPpt: 35,
+                     feedIntervalH: 24, harvestIntervalDays: 7, restartIntervalDays: 0,
+                     waterChangeIntervalDays: 7, waterChangePct: 25, sieveUm: 0, adultSieveUm: 0, purgeMl: 0,
+                     firstHarvestDays: 14, tintTarget: "lightly coloured, never dense" },
     })[speciesId] || null;
   }
 
@@ -15163,10 +15195,18 @@ const rigSteps = [
       const phytoMl = phytoBox && phytoBox.value !== "" ? Number(phytoBox.value) : NaN;
       if (Number.isFinite(phytoMl) && phytoMl > 0) msg.phyto_ml = phytoMl;
     }
-    const phyto = ((this._cultures?.summary?.jars || []).find((j) => j.id === jarId) || {}).kind === "phyto";
+    const kind = ((this._cultures?.summary?.jars || []).find((j) => j.id === jarId) || {}).kind;
+    const phyto = kind === "phyto";
     if (!fed && !harvested && !msg.skip_feed && !tint && !("egg_ratio" in msg) && !("secchi_cm" in msg)) {
-      this._cultures.message = phyto ? "Pick the colour you saw first — pale, green, dark or off." : "Pick the water you saw first — green, clearing or clear.";
+      this._cultures.message = phyto ? "Pick the colour you saw first — pale, green, dark or off."
+        : kind === "brine" ? "Pick the colour you saw first." : "Pick the water you saw first — green, clearing or clear.";
       this._render();
+      return;
+    }
+    if (kind === "brine") {
+      this._culturesCall(msg, fed ? "Feed logged. Wrong tap? Undo it from the journal for a day."
+        : msg.skip_feed ? "Feed skipped. The reminder holds until the next look."
+          : "Colour logged. Nothing else moved.", ["culturesTint"]);
       return;
     }
     if (phyto) {
@@ -16060,8 +16100,14 @@ const rigSteps = [
       return;
     }
     delete jars[jarId];
-    // The jar's reminders go with it (the v1 orphan): every culture_<id>_*
-    // task and its completions, in the same save.
+    this._culturesDropReminders(jarId);
+    this._setDirty(true);
+    this._render();
+  }
+
+  // A jar's reminders (the v1 orphan): every culture_<id>_* task and its
+  // completions, in the same save.
+  _culturesDropReminders(jarId) {
     const maintenance = this._config.maintenance || {};
     const prefix = `culture_${jarId}_`;
     for (const bucket of ["tasks", "completions"]) {
@@ -16069,8 +16115,6 @@ const rigSteps = [
       if (!map || typeof map !== "object") continue;
       Object.keys(map).filter((k) => k.startsWith(prefix)).forEach((k) => { delete map[k]; });
     }
-    this._setDirty(true);
-    this._render();
   }
 
   // Custom maintenance tasks per jar (evaluation, snooze, notify, history all
@@ -16161,8 +16205,11 @@ const rigSteps = [
       const feedH = Math.max(1, Number(cad.feedIntervalH) || preset.feedIntervalH);
       const feedId = `culture_${jid}_feed`;
       tasks[feedId] = {
-        ...(tasks[feedId] || { label: `Feed ${name}`, enabled: true, notify: true,
-          notes: "Look at the water first: green = skip, clearing = feed, clear = feed now. Tap Fed on the Cultures tab to log it." }),
+        ...(tasks[feedId] || (preset.kind === "brine"
+          ? { label: `Look at ${name} and feed`, enabled: true, notify: true,
+              notes: "Lightly coloured is the target. If it is densely coloured, let it clear before you feed again. Tap Fed on the Cultures tab." }
+          : { label: `Feed ${name}`, enabled: true, notify: true,
+              notes: "Look at the water first: green = skip, clearing = feed, clear = feed now. Tap Fed on the Cultures tab to log it." })),
         cadenceDays: Math.max(1, Math.round(feedH / 24)), criticalAfterDays: Math.max(2, Math.round(feedH / 12)),
         cadenceHours: feedH, criticalAfterHours: feedH * 2,
       };
@@ -16171,7 +16218,9 @@ const rigSteps = [
       const harvestId = `culture_${jid}_harvest`;
       tasks[harvestId] = {
         ...(tasks[harvestId] || { label: `Harvest ${name}`, enabled: true, notify: true,
-          notes: `${cad.harvestPct || preset.harvestPct}% through ${preset.sieveUm} µm, culture water to waste (never the tank), refill with fresh saltwater. Tap Harvested on the Cultures tab.` }),
+          notes: preset.kind === "brine"
+            ? "Net what the tank will eat and feed it straight in. Tap Small, Medium or Large on the Cultures tab."
+            : `${cad.harvestPct || preset.harvestPct}% through ${preset.sieveUm} µm, culture water to waste (never the tank), refill with fresh saltwater. Tap Harvested on the Cultures tab.` }),
         cadenceDays: harvestDays, criticalAfterDays: harvestDays * 2,
         cadenceHours: harvestDays * 24, criticalAfterHours: harvestDays * 48,
       };
@@ -16194,7 +16243,9 @@ const rigSteps = [
       if (wcDays > 0) {
         tasks[wcId] = {
           ...(tasks[wcId] || { label: `Water change ${name}`, enabled: true, notify: true,
-            notes: `${cad.waterChangePct || preset.waterChangePct}% — siphon while harvesting, top up with matched saltwater. Tap Water change on the Cultures tab.` }),
+            notes: preset.kind === "brine"
+            ? `${cad.waterChangePct || preset.waterChangePct}% out, the same in as matched saltwater. Tap Water change on the Cultures tab.`
+            : `${cad.waterChangePct || preset.waterChangePct}% — siphon while harvesting, top up with matched saltwater. Tap Water change on the Cultures tab.` }),
           cadenceDays: wcDays, criticalAfterDays: wcDays + 7,
           cadenceHours: wcDays * 24, criticalAfterHours: (wcDays + 7) * 24,
         };
@@ -16464,7 +16515,8 @@ const rigSteps = [
     const since = now - days * 86400000;
     const W = 1000; const PAD = 10; const LANE_H = 76;
     const x = (ms) => Math.round(10 * (PAD + (W - 2 * PAD) * Math.max(0, Math.min(1, (ms - since) / (now - since))))) / 10;
-    const tintColor = { green: "#43a047", clearing: "#9ccc65", clear: "#4fc3f7", pale: "#c5e1a5", dark: "#1b5e20", off: "#8d6e63" };
+    const tintColor = { green: "#43a047", clearing: "#9ccc65", clear: "#4fc3f7", pale: "#c5e1a5", dark: "#1b5e20", off: "#8d6e63",
+      dense: "#43a047", light: "#9ccc65" };
     const esc = (v) => this._escape(String(v ?? ""));
     const when = (iso) => this._formatActivityTime(iso);
     const hoursWord = (h) => `${Number(h) < 10 ? Math.round(Number(h) * 10) / 10 : Math.round(Number(h))} h`;
@@ -16581,9 +16633,9 @@ const rigSteps = [
     const status = jar?.state?.status || "none";
     const tint = jar?.tint || "";
     const stroke = ({ producing: "#66bb6a", establishing: "#f5a524", crashed: "#e5484d" })[status] || "#455a64";
-    const level = status === "none" ? 0 : ({ green: 78, clearing: 52, clear: 30 })[tint] || 60;
-    const fill = ({ green: "#43a047", clearing: "#9ccc65", clear: "#b0bec5" })[tint] || "#66bb6a";
-    const opacity = tint === "clear" ? 0.18 : tint === "clearing" ? 0.28 : 0.38;
+    const level = status === "none" ? 0 : ({ green: 78, clearing: 52, clear: 30, dense: 78, light: 52 })[tint] || 60;
+    const fill = ({ green: "#43a047", clearing: "#9ccc65", clear: "#b0bec5", dense: "#43a047", light: "#9ccc65" })[tint] || "#66bb6a";
+    const opacity = tint === "clear" ? 0.18 : tint === "clearing" || tint === "light" ? 0.28 : 0.38;
     const liquidH = Math.round(84 * level / 100);
     const liquid = level > 0 ? `
       <clipPath id="culJar-${this._escape(jar.id)}"><rect x="27" y="17" width="50" height="88" rx="7"></rect></clipPath>
@@ -16592,9 +16644,10 @@ const rigSteps = [
     const bubbles = status === "producing" || status === "establishing" ? `
       <circle class="nps-bub" cx="50" cy="98" r="2.2" fill="#e0f2f1"></circle>
       <circle class="nps-bub" cx="58" cy="100" r="1.6" fill="#e0f2f1" style="animation-delay:.7s"></circle>` : "";
-    const glyph = status === "crashed" ? "☠" : jar?.kind === "copepod" ? "🦐" : status === "none" ? "" : "•";
+    const glyph = status === "crashed" ? "☠" : jar?.kind === "copepod" || jar?.kind === "brine" ? "🦐" : status === "none" ? "" : "•";
     const caption = status === "none" ? "empty"
       : status === "crashed" ? "crashed"
+        : jar?.kind === "brine" ? "colony"      // mixed ages: never a day count
         : jar?.state?.percent != null ? `day ${Math.round(jar.state.daysSinceCare ?? jar.state.daysSinceRestart ?? 0)} / ${Math.round(jar.state.cadence?.restartIntervalDays || jar.cadence?.restartIntervalDays || 14)}`
           : `day ${Math.round(jar.state?.ageDays || 0)}`;
     return `
@@ -16619,7 +16672,7 @@ const rigSteps = [
   // The vessel's own word (0.7.211): the hatchery's cone, a column reactor
   // with a drain tap (the Clear Tides P360), a tub, a jar.
   _culturesVesselWord(jar) {
-    return ({ cone: "cone", reactor: "reactor", tub: "tub", bottle: "vessel" })[jar?.vesselKind] || "jar";
+    return ({ cone: "cone", reactor: "reactor", tub: "tub", bottle: "vessel", cylinder: "cylinder" })[jar?.vesselKind] || "jar";
   }
 
   _culturesChoreWord(jar, key) {
@@ -16660,6 +16713,14 @@ const rigSteps = [
   }
 
   _cultureNextTitle(jar) {
+    if (jar.kind === "brine") {
+      if (!["producing", "establishing"].includes(jar.state?.status)) return jar.state?.status === "crashed" ? "Clean the vessel and start again" : "Start the colony";
+      if (jar.state?.waterChange?.reason === "sign") return "Change some water";
+      if (jar.feedAdvice?.action === "skip" || jar.tint === "dense") return "Let it clear before you feed again";
+      if ((jar.due || []).includes("waterChange")) return "Change some water";
+      if ((jar.due || []).includes("harvest")) return "Net a harvest for the tank";
+      return "Look at the colour, then feed";
+    }
     if (!["producing", "establishing"].includes(jar.state?.status)) return "Prepare a clean vessel to seed";
     if (jar.kind === "phyto" && jar.refillAfterSeed && !jar.state?.harvestBlocked)
       return `Refill after seeding ${jar.refillAfterSeed.seededName}`;
@@ -16792,6 +16853,7 @@ const rigSteps = [
     // --- The jar strip -------------------------------------------------------
     const tiles = jars.map((j) => {
       if (j.kind === "phyto") return this._culturesPhytoTile(j, sum, jars);
+      if (j.kind === "brine") return this._culturesColonyTile(j, sum);
       const s = j.state || {};
       const status = s.status || "none";
       const running = status === "producing" || status === "establishing";
@@ -17027,7 +17089,7 @@ const rigSteps = [
             <tbody>${events.map((h) => `<tr${h.undoneAt ? ` class="culture-journal-undone" style="opacity:0.45;text-decoration:line-through;"` : ""}>
               <td style="padding:6px 10px;white-space:nowrap;">${this._escape(this._formatActivityTime(h.at))}</td>
               <td style="padding:6px 10px;">${this._escape(h.jar)}</td>
-              <td style="padding:6px 10px;">${this._escape(this._culturesJournalWhat(h, jars))}${h.from && h.from !== "bottle" ? ` (${this._escape((jars.find((x) => x.id === h.from) || {}).name || h.from)})` : h.from === "bottle" ? " (the fridge bottle)" : ""}${h.purgeMl ? ` · bled ${this._escape(String(Math.round(h.purgeMl)))} ml` : ""}${h.undoneAt ? ` · taken back` : ""}</td>
+              <td style="padding:6px 10px;">${this._escape(this._culturesJournalWhat(h, jars))}${h.from === "container" ? " (the container)" : h.from && h.from !== "bottle" ? ` (${this._escape((jars.find((x) => x.id === h.from) || {}).name || h.from)})` : h.from === "bottle" ? " (the fridge bottle)" : ""}${h.purgeMl ? ` · bled ${this._escape(String(Math.round(h.purgeMl)))} ml` : ""}${h.undoneAt ? ` · taken back` : ""}</td>
               <td style="padding:6px 10px;text-align:right;">${h.ml ? this._escape(String(Math.round(h.ml))) : ""}</td>
               <td style="padding:6px 10px;">${this._escape(h.tint || "")}</td>
               <td style="padding:6px 10px;color:var(--error-color,#e5484d);">${this._escape(h.sign ? (signWord[h.sign] || h.sign) : "")}</td>
@@ -17090,6 +17152,92 @@ const rigSteps = [
       </section>`;
   }
 
+  // A colony harvest is a size word, never an amount.
+  _culturesColonyHarvest(jarId, size) {
+    return this._culturesCall({ type: "openreef/cultures_log", jar_id: jarId, harvested: true, size },
+      `A ${size} harvest logged. It counts as a feed.`);
+  }
+
+  // The standing brine shrimp colony's tile: three dates and no single age,
+  // the colour and a feed, a harvest by size word, the water change, signs.
+  // Top-ups come from a batch on the Brine hatchery page, so the tile only
+  // points there. Every clock and word shown is the backend's.
+  _culturesColonyTile(j, sum) {
+    const esc = (v) => this._escape(v == null ? "" : String(v));
+    const s = j.state || {};
+    const status = s.status || "none";
+    const running = status === "producing" || status === "establishing";
+    const due = j.due || [];
+    const c = j.colony || {};
+    const words = c.tintWords || {};
+    const day = (iso) => (iso ? new Date(iso).toLocaleDateString([], { day: "numeric", month: "short" }) : "");
+    const chips = due.map((d) => `<span class="pill warning" style="font-size:11px;">${esc(this._culturesChoreWord(j, d))} due${d === "waterChange" && s.waterChange?.reason === "sign" ? " · a warning sign" : ""}</span>`).join(" ");
+    const statusLine = status === "crashed" ? `<span style="color:var(--error-color,#e5484d)">crashed</span>`
+      : status === "establishing" ? `growing on · first harvest in ~${esc(Math.round((s.harvest?.hoursUntil || 0) / 24))} d`
+        : status === "producing" ? "<strong>standing</strong>" : "not started";
+    const facts = running || status === "crashed" ? this._feedingFacts([
+      ["Started", day(c.startedAt) || "—"],
+      ["Last top-up", day(c.lastTopUpAt) || "none yet"],
+      ["Last harvest", c.lastHarvestAt ? `${day(c.lastHarvestAt)}${c.lastHarvestSize ? ` · ${c.lastHarvestSize}` : ""}` : "none yet"],
+      ["Colour", words[j.tint] || "not checked"]]) : this._feedingFacts([["Vessel", `${j.volumeL} L`]]);
+    const advice = running ? `<small class="muted">${esc(j.feedAdvice?.reason || "")}</small>` : "";
+    const skippedLine = running && s.feed?.skipped && !due.includes("feed")
+      ? `<small class="muted" data-culture-skipped="${esc(j.id)}">feed skipped · next look in ~${esc(Math.round(Number(s.feed.hoursUntil) || 0))} h</small>` : "";
+    const risk = running && j.risk && j.risk.level !== "ok"
+      ? `<small style="color:${j.risk.level === "act" ? "var(--error-color,#e5484d)" : "var(--warning-color,#f5a524)"}" data-culture-risk="${esc(j.risk.level)}">${esc(j.risk.reason || "")}</small>` : "";
+    const tempLine = running && j.temp?.available && j.temp.status !== "ok"
+      ? `<small style="color:var(--warning-color,#f5a524)" data-colony-temp>🌡️ ${esc(j.temp.tempC)} °C — ${j.temp.status === "cool" ? "cooler" : "warmer"} than the ${esc(j.temp.minC)} to ${esc(j.temp.maxC)} °C it grows best at.</small>` : "";
+    const colour = running ? `
+      <label class="culture-field" title="Aim for ${esc(j.tintTarget || "lightly coloured")}">Colour<select data-cultures-tint="${esc(j.id)}"><option value="" ${!j.tint ? "selected" : ""}>Not checked</option>
+        ${(j.tints || []).map((t) => `<option value="${esc(t)}" ${t === (j.tint || "") ? "selected" : ""}>${esc(words[t] || t)}</option>`).join("")}
+      </select></label>` : "";
+    const harvest = running ? `
+      <div class="culture-field" title="Net what the tank will eat and feed it straight in. It counts as a feed."><span>Harvest</span>
+        <div class="culture-signs">${(c.sizes || []).map((size) => `<button class="${due.includes("harvest") ? "primary" : "secondary"} compact-button" data-action="cultures-colony-harvest" data-id="${esc(j.id)}" data-size="${esc(size)}">${esc(size[0].toUpperCase() + size.slice(1))}</button>`).join("")}</div>
+      </div>` : "";
+    const signs = running ? `
+      <div class="culture-field" title="A warning sign brings the water change forward. Tap the one you see."><span>Signs</span>
+        <div class="culture-signs">${(j.signs || []).map((sg) => `<button class="secondary compact-button"${j.lastSign === sg.id ? ' style="border-color:var(--error-color,#e5484d);"' : ""} data-action="cultures-sign" data-id="${esc(j.id)}" data-sign="${esc(sg.id)}">${esc(sg.id)}</button>`).join("")}</div>
+      </div>` : "";
+    const fg = j.fillGuide || {};
+    const fillLine = running ? "" : fg.available === false ? `<small class="muted">${esc(fg.reason)}</small>`
+      : Number(fg.totalMl) > 0 ? `<small class="muted">Fill ${esc(fg.totalMl)} ml: ${esc(fg.mixMl)} ml of ${esc(fg.mixPpt ?? 35)} ppt mix${Number(fg.rodiMl) > 0 ? ` + ${esc(fg.rodiMl)} ml RODI` : ""}.</small>` : "";
+    const topUp = `<small class="muted" data-colony-topup>${running ? "Top up from a batch any time" : "Or start it from a batch"}: on the Brine hatchery page tap “Where did it go?”, then Grown on.</small>`;
+    const buttons = [
+      !running ? `<button class="primary compact-button" data-action="cultures-seed" data-id="${esc(j.id)}">${status === "crashed" ? "Start again" : "Start the colony"}</button>` : "",
+      running ? `<button class="primary compact-button" data-action="cultures-looked" data-id="${esc(j.id)}" title="Logs the colour you saw. Nothing else moves.">Log colour</button>` : "",
+      running ? `<button class="secondary compact-button" data-action="cultures-fed" data-id="${esc(j.id)}" title="Logs the colour and a feed">Fed</button>` : "",
+      running && due.includes("feed") ? `<button class="secondary compact-button" data-action="cultures-skip-feed" data-id="${esc(j.id)}" title="Looked, not feeding: the reminder holds until the next look">Skip feed</button>` : "",
+      running ? `<button class="secondary compact-button" data-action="cultures-water-change" data-id="${esc(j.id)}">Water change</button>` : "",
+      `<button class="secondary compact-button" data-action="tab" data-id="hatchery">Brine hatchery</button>`,
+      running ? `<button class="danger-text compact-button" data-action="cultures-crash" data-id="${esc(j.id)}">Crashed</button>` : "",
+    ].filter(Boolean);
+    return `
+      <article class="culture-tile" data-culture="${esc(j.id)}" data-colony>
+        <div class="feeding-card-head">
+          <div class="culture-jar">${this._culturesJarSvg(j)}</div>
+          <div class="culture-head">
+            <strong>${esc(j.name)}</strong>
+            <small>${esc(j.speciesName)}</small>
+            <small>${statusLine}</small>
+            ${chips ? `<div class="pill-row">${chips}</div>` : ""}
+          </div>
+        </div>
+        ${facts}
+        <div class="feeding-next"><p class="eyebrow">Next action</p><strong>${esc(this._cultureNextTitle(j))}</strong>${advice}${skippedLine}</div>
+        <div class="feeding-alerts">${risk}${tempLine}</div>
+        ${running ? `<div class="culture-form">${colour}</div>` : `<div class="culture-notes">${fillLine}</div>`}
+        ${this._feedingActions(buttons, ["cultures-seed", "cultures-looked", "cultures-fed", "cultures-skip-feed"])}
+        ${running ? `<div class="culture-form">${harvest}</div>` : ""}
+        <div class="culture-notes">${topUp}</div>
+        ${this._feedingActions(buttons, ["tab", "cultures-water-change"])}
+        ${running ? this._feedingDetails(`culture-${j.id}-water-change`, "Water change",
+          this._culturesWaterCareForm(j, "water-change"), due.includes("waterChange")) : ""}
+        ${running ? this._feedingDetails(`culture-${j.id}-care`, "Signs & crash",
+          `<div class="culture-form">${signs}</div>${this._feedingActions(buttons, ["cultures-crash"])}`, s.waterChange?.reason === "sign") : ""}
+      </article>`;
+  }
+
   // The journal's "what" for one row (0.7.207): the animal words for a jar,
   // the vessel words for the phyto — a split names its shares, a look its
   // Secchi reading; a taken-back row keeps its word, struck through.
@@ -17107,6 +17255,14 @@ const rigSteps = [
     }
     const eventLabel = { seeded: "seeded", feed: "fed", tint: "looked", skip: "feed skipped", harvest: "harvested", restart: "restarted", water_change: "water change", split: "split", crashed: "crashed", sign: "sign",
       enriched: "enriched & bottled", bottled: "bottled plain", filled: "filled", fed_tank: "fed to the tank", emptied: "emptied" };
+    if (kind === "brine") {
+      // The colony's own words: started, topped up (and from which batch), a
+      // harvest by its size word. An old batch says so.
+      const word = h.event === "seeded" ? "started" : h.event === "topup" ? "topped up"
+        : h.event === "harvest" ? `${h.size || ""} harvest, fed to the tank`.trim()
+          : h.skipped && h.event === "tint" ? "looked · feed skipped" : eventLabel[h.event] || h.event;
+      return `${word}${h.pastBest ? " · batch past its best" : ""}`;
+    }
     return h.skipped && h.event === "tint" ? "looked · feed skipped" : eventLabel[h.event] || h.event;
   }
 
@@ -17336,7 +17492,8 @@ const rigSteps = [
     const jars = cultures.jars || {};
     const products = this._config?.consumables?.products || {};
     const speciesList = (this._cultures?.summary?.species || [
-      this._culturesPresetFallback("rotifer_L"), this._culturesPresetFallback("tigriopus"), this._culturesPresetFallback("nanno")]).filter(Boolean);
+      this._culturesPresetFallback("rotifer_L"), this._culturesPresetFallback("tigriopus"), this._culturesPresetFallback("nanno"),
+      this._culturesPresetFallback("brine_adult")]).filter(Boolean);
     const numberField = (jid, key, label, value, min, max, step = 1, hint = "") => `
       <label title="${this._escape(hint)}">${this._escape(label)}<input type="number" min="${min}" max="${max}" step="${step}" data-scope="nps-culture-cadence" data-id="${this._escape(jid)}" data-field="${key}" value="${this._escape(String(value))}"></label>`;
     const jarRows = Object.entries(jars).map(([jid, jar]) => {
@@ -17344,15 +17501,41 @@ const rigSteps = [
       const cad = { ...preset, ...(jar?.cadence || {}) };
       const running = !!(jar?.state?.startedAt && !jar?.state?.crashedAt);
       if (preset.kind === "phyto") return this._culturesPhytoSettingsRow(jid, jar, preset, cad, running, speciesList, products, numberField);
+      // One standing colony: another vessel cannot be set to it as well.
+      const colonyTaken = Object.entries(jars).some(([other, j]) => other !== jid && (this._culturesPresetFallback(j?.species) || {}).kind === "brine");
+      const speciesOptions = speciesList.map((s) => `<option value="${this._escape(s.id)}" ${(jar?.species || "rotifer_L") === s.id ? "selected" : ""} ${s.kind === "brine" && colonyTaken ? "disabled" : ""}>${this._escape(s.name)}</option>`).join("");
+      if (preset.kind === "brine") return `
+        <div class="stack" style="gap:6px;padding:8px 0;border-top:1px solid rgba(255,255,255,0.06);" data-colony-settings="${this._escape(jid)}">
+          <div class="mini-grid">
+            <label>Name<input data-scope="nps-culture-jar" data-id="${this._escape(jid)}" data-field="name" value="${this._escape(jar?.name || "")}" maxlength="40"></label>
+            <label>Species<select data-scope="nps-culture-jar" data-id="${this._escape(jid)}" data-field="species" ${running ? "disabled" : ""}>${speciesOptions}</select></label>
+            <label>Vessel<select data-scope="nps-culture-jar" data-id="${this._escape(jid)}" data-field="vesselKind">
+              ${[["cylinder", "Cylinder"], ["tub", "Tub"], ["jar", "Jar"]].map(([v, l]) => `<option value="${v}" ${(jar?.vesselKind || preset.vesselKind) === v ? "selected" : ""}>${l}</option>`).join("")}
+            </select></label>
+            <label title="The guide for how much of a batch to grow on is worked out from this.">Vessel size (L)<input type="number" min="0.2" max="50" step="0.1" data-scope="nps-culture-jar" data-id="${this._escape(jid)}" data-field="volumeL" value="${this._escape(String(jar?.volumeL ?? 2.5))}"></label>
+            <label>Salinity (ppt)<input type="number" min="5" max="45" step="1" data-scope="nps-culture-jar" data-id="${this._escape(jid)}" data-field="salinityPpt" value="${this._escape(String(jar?.salinityPpt ?? preset.salinityPpt ?? 35))}"></label>
+            <label title="Optional. A sensor in the colony's own water. Advice only, at 25 to 28 °C.">Temperature sensor (optional)<input data-scope="nps-culture-jar" data-id="${this._escape(jid)}" data-field="light.tempEntity" value="${this._escape(jar?.light?.tempEntity || "")}" placeholder="sensor.colony_temperature"></label>
+          </div>
+          <small class="awc-hint">One standing colony. Tank water, gentle air, 25 to 28 °C. Feed by eye to a light colour, so there is no dose in ml. Top it up from a batch on the Brine hatchery page.</small>
+          <div class="mini-grid">
+            ${numberField(jid, "feedIntervalH", "Look and feed every (h)", cad.feedIntervalH, 1, 168, 1)}
+            ${numberField(jid, "harvestIntervalDays", "Harvest reminder every (days)", cad.harvestIntervalDays, 0.5, 30, 0.5, "The first harvest is offered two weeks after the colony starts")}
+            ${numberField(jid, "waterChangeIntervalDays", "Water change every (days, 0 = none)", cad.waterChangeIntervalDays, 0, 90, 1)}
+            ${numberField(jid, "waterChangePct", "Water change (%)", cad.waterChangePct, 0, 100, 1)}
+          </div>
+          <div class="button-row">
+            <button class="danger-text compact-button" data-action="cultures-remove-jar" data-id="${this._escape(jid)}" ${running ? 'title="Mark it crashed first"' : ""}>Remove vessel</button>
+          </div>
+        </div>`;
       return `
         <div class="stack" style="gap:6px;padding:8px 0;border-top:1px solid rgba(255,255,255,0.06);">
           <div class="mini-grid">
             <label>Name<input data-scope="nps-culture-jar" data-id="${this._escape(jid)}" data-field="name" value="${this._escape(jar?.name || "")}" maxlength="40"></label>
             <label>Species<select data-scope="nps-culture-jar" data-id="${this._escape(jid)}" data-field="species" ${running ? "disabled" : ""}>
-              ${speciesList.map((s) => `<option value="${this._escape(s.id)}" ${(jar?.species || "rotifer_L") === s.id ? "selected" : ""}>${this._escape(s.name)}</option>`).join("")}
+              ${speciesOptions}
             </select></label>
             <label>Vessel<select data-scope="nps-culture-jar" data-id="${this._escape(jid)}" data-field="vesselKind">
-              ${[["cone", "Cone — the hatchery's inverted bottle"], ["reactor", "Reactor — a column with a drain tap (P360)"], ["tub", "Tub — flat and wide (pods)"], ["jar", "Jar"]].map(([v, l]) => `<option value="${v}" ${(jar?.vesselKind || preset.vesselKind || "jar") === v ? "selected" : ""}>${l}</option>`).join("")}
+              ${[["cone", "Cone — the hatchery's inverted bottle"], ["reactor", "Reactor — a column with a drain tap (P360)"], ["tub", "Tub — flat and wide (pods)"], ["jar", "Jar"], ["cylinder", "Cylinder"]].map(([v, l]) => `<option value="${v}" ${(jar?.vesselKind || preset.vesselKind || "jar") === v ? "selected" : ""}>${l}</option>`).join("")}
             </select></label>
             <label title="Final working volume after sieving the starter into matched water. Harvests are percentages of this volume.">Working culture volume (L)<input type="number" min="0.2" max="50" step="0.1" data-scope="nps-culture-jar" data-id="${this._escape(jid)}" data-field="volumeL" value="${this._escape(String(jar?.volumeL ?? 2.5))}"></label>
             <label>Salinity (ppt)<input type="number" min="5" max="45" step="1" data-scope="nps-culture-jar" data-id="${this._escape(jid)}" data-field="salinityPpt" value="${this._escape(String(jar?.salinityPpt ?? preset.salinityPpt ?? 35))}"></label>
@@ -38396,6 +38579,7 @@ ${parts.buttons}
         .brine-resolve-row .unit { display: inline-flex; align-items: center; gap: 6px; }
         .brine-resolve-row input { width: 96px; min-height: 44px; font-size: 16px; text-align: right; }
         .brine-resolve-row > small { grid-column: 1 / -1; font-weight: 400; }
+        .brine-resolve-guide { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; }
         .brine-resolve-dialog [data-brine-resolve-line][data-ok="0"] { color: var(--warning-color, #f5a524); }
         .brine-resolve-dialog .button-row .compact-button { min-height: 44px; }
         .cam-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }

@@ -3178,4 +3178,67 @@ test("the feeding log marks a feed from an old batch as past its best", async ()
   assert(html.includes("1 feed (1 by hand)"), "it counts as a hand feed for the day");
 });
 
+// ---- Grown on: the colony's row in the dialog ------------------------------
+
+const colonyResolve = (over = {}, colony = {}) => ({
+  resolve: { container: { remainingMl: 300, pastWindow: true, soaking: false, enriched: false,
+      guide: { available: true, ml: 16, naupliiPerMl: 600 }, ...over },
+    bottle: { remainingMl: 120, pastWindow: true, soaking: false, enriched: false, guide: { available: false, ml: null, naupliiPerMl: null } },
+    colony: { jarId: "b1", name: "Colony", running: true, volumeL: 5, ...colony } },
+});
+
+test("with a colony, Grown on offers the guide in ml and calls it a guide", async () => {
+  const panel = await resolvePanel("container", colonyResolve());
+  const html = panel._brineResolveDialog();
+  assert(html.includes('data-brine-resolve="colony"') && html.includes("into Colony"), "the Grown on box names the colony");
+  assert(html.includes("Use the guide: 16 ml") && html.includes("A guide only"), "the guide and its caveat are missing");
+  assert(!html.includes("This starts the colony"), "a running colony is topped up, not started");
+  panel._brineResolveUseGuide();
+  const sums = panel._brineResolveSums(panel._brineResolve, panel._brineResolveBatch("container"));
+  assert(sums.colony === 16 && sums.discard === 284 && sums.ok, JSON.stringify(sums));
+  noPlaceholders(html, "the dialog with a colony");
+});
+
+test("a guide larger than the batch offers no more than is there", async () => {
+  const panel = await resolvePanel("container", colonyResolve({ guide: { available: true, ml: 900, naupliiPerMl: 12 } }));
+  assert(panel._brineResolveDialog().includes("Use the guide: 300 ml"), "the guide is capped at the batch");
+  panel._brineResolveUseGuide();
+  assert(panel._brineResolve.colony === "300", panel._brineResolve.colony);
+});
+
+test("with no hatch figures the dialog suggests nothing and the owner types", async () => {
+  const panel = await resolvePanel("bottle", colonyResolve());
+  const html = panel._brineResolveDialog();
+  assert(html.includes("No hatch figures to go on, so no guide. Type an amount."), "the plain reason is missing");
+  assert(!html.includes("Use the guide"), "no figure is invented");
+  panel._brineResolveUseGuide();
+  assert(panel._brineResolve.colony === "", "the guide tap does nothing without a guide");
+});
+
+test("an idle colony vessel says the batch starts it; an enriched batch says net and rinse first", async () => {
+  const panel = await resolvePanel("container", colonyResolve({ enriched: true }, { running: false }));
+  const html = panel._brineResolveDialog();
+  assert(html.includes("This starts the colony."), "the start is announced before it is logged");
+  assert(html.includes("Net and rinse it first: enrichment stays out of the colony."), "the enrichment rule is missing");
+});
+
+test("a running soak takes Grown on away, and says why", async () => {
+  const panel = await resolvePanel("container", colonyResolve({ soaking: true }));
+  const html = panel._brineResolveDialog();
+  assert(!html.includes('data-brine-resolve="colony"'), "a soaking batch cannot be grown on");
+  assert(html.includes("Enrichment never goes in the colony."), "the reason is missing");
+  assert(!html.includes("No colony yet"), "there is a colony, so the add-one hint would be wrong");
+});
+
+test("a split between tank, colony and bin goes out as one command", async () => {
+  const panel = await resolvePanel("container", colonyResolve());
+  const sent = [];
+  panel._callWS = async (msg) => { sent.push(msg); return {}; };
+  panel._npsLoadSummary = () => {};
+  Object.assign(panel._brineResolve, { fed: "100", colony: "16" });
+  await panel._brineResolveSubmit();
+  assert(JSON.stringify(sent[0]) === JSON.stringify({ type: "openreef/nps_brine_resolve", source: "container", fed_ml: 100, colony_ml: 16, discard_ml: 184 }), JSON.stringify(sent[0]));
+  assert(panel._nps.message === "100 ml fed to the tank, 16 ml grown on, 184 ml thrown away — logged.", panel._nps.message);
+});
+
 runTests();

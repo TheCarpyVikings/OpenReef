@@ -1743,6 +1743,21 @@ def brine_feed_sources(hatchery: dict[str, Any], now: datetime) -> dict[str, Any
     return sources
 
 
+def brine_batch_nauplii_per_ml(history: Any, loaded_iso: Any) -> float:
+    """A batch's estimated nauplii per ml, from the hatch that loaded it: the
+    cyst guide's count for that hatchery vessel over the ml that carried it
+    into the container. The count is the guide's illustration, not a count
+    of this batch. 0.0 when the hatch left no figures: the caller then
+    suggests nothing."""
+    loaded = _parse_iso(loaded_iso)
+    for row in (history if isinstance(history, list) else []):
+        if loaded is not None and isinstance(row, dict) and _parse_iso(row.get("harvestedAt")) == loaded:
+            nauplii = cyst_dose_guide(row.get("vesselL"))["nauplii"]
+            loaded_ml = _f(row.get("loadedMl"))
+            return nauplii / loaded_ml if nauplii and loaded_ml > 0 else 0.0
+    return 0.0
+
+
 def brine_resolve_plan(remaining_ml: Any, past_window: bool, *, fed_ml: Any = 0,
                        colony_ml: Any = 0, discard_ml: Any = 0) -> dict[str, Any]:
     """Where a batch went: fed to the tank by hand, grown on in the colony,
@@ -3248,20 +3263,28 @@ def feed_log(now_local: datetime, *, products: dict[str, Any], channels: dict[st
         jar = jars[jid]
         if not isinstance(jar, dict):
             continue
-        bottled = str(jar.get("species") or "") in bottle_species
-        phyto = species_kind(jar.get("species")) == "phyto"
-        name = (f"Phyto from {jar.get('name') or jid}" if phyto
-                else f"Rotifers from the cone ({jar.get('name') or jid})" if bottled
-                else f"{jar.get('name') or jid} harvest")
-        for item in (jar.get("history") if isinstance(jar.get("history"), list) else []):
-            if isinstance(item, dict) and item.get("event") in ("harvest", "restart") and _harvest_went_to_tank(item, bottled):
-                if item.get("event") == "restart" and not phyto:
-                    continue
-                add(item.get("at"), how="hand", source=f"culture:{jid}", name=name,
-                    ml=round(_f(item.get("tankMl")), 1) or None,
-                    note=("a split straight from the vessel into the flow" if phyto
-                          else "sieved harvest straight into the tank; culture water discarded" if bottled
-                          else "sieved harvest into the display; culture water discarded"))
+        # A vessel changed to or from the brine colony keeps the other
+        # species' journal aside: those feeds still happened, so they stay.
+        shelved = jar.get("shelved") if isinstance(jar.get("shelved"), dict) else {}
+        journals = [(str(jar.get("species") or ""), jar.get("history"))] + [
+            (str(sid), block.get("history")) for sid, block in sorted(shelved.items()) if isinstance(block, dict)]
+        for species, history in journals:
+            bottled = species in bottle_species
+            kind = species_kind(species)
+            phyto = kind == "phyto"
+            name = (f"Phyto from {jar.get('name') or jid}" if phyto
+                    else f"Rotifers from the cone ({jar.get('name') or jid})" if bottled
+                    else f"{jar.get('name') or jid} harvest")
+            for item in (history if isinstance(history, list) else []):
+                if isinstance(item, dict) and item.get("event") in ("harvest", "restart") and _harvest_went_to_tank(item, bottled):
+                    if item.get("event") == "restart" and not phyto:
+                        continue
+                    add(item.get("at"), how="hand", source=f"culture:{jid}", name=name,
+                        ml=round(_f(item.get("tankMl")), 1) or None,
+                        note=("a split straight from the vessel into the flow" if phyto
+                              else f"a {item.get('size')} harvest, netted by hand" if kind == "brine" and item.get("size")
+                              else "sieved harvest straight into the tank; culture water discarded" if bottled
+                              else "sieved harvest into the display; culture water discarded"))
     bottle = cultures.get("bottle") if isinstance(cultures.get("bottle"), dict) else {}
     for item in (bottle.get("history") if isinstance(bottle.get("history"), list) else []):
         if isinstance(item, dict) and item.get("event") == "fed_tank":
