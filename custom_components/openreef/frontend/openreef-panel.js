@@ -3991,6 +3991,11 @@ class OpenReefPanel extends HTMLElement {
     return `${v.toFixed(digits)} L`;
   }
 
+  // For a level beside its limit: 4.96 and 5 must not both read "5.0".
+  _litresToTheHundredth(value) {
+    return String(Math.round((Number(value) || 0) * 100) / 100);
+  }
+
   _sensorDigits(sensorId) {
     if (sensorId === "ph" || sensorId === "alkalinity") return 2;
     if (sensorId === "phosphate") return 3;
@@ -31955,7 +31960,7 @@ const rigSteps = [
     const diagramCard = `
       <article class="panel stack" id="or-mixing-live">
         <div class="section-head"><div><p class="eyebrow">Live view</p><h3>${this._escape(this._mixingStatusLabel(status))}</h3></div></div>
-        ${this._mixingDiagramSvg(mix, batch, levels, rodi)}
+        ${this._mixingDiagramSvg(mix, batch, levels, rodi, !!sum?.lowWater)}
         <small class="awc-hint">Levels are estimates moved by confirmed events — bind level sensors in settings when the hardware lands and the picture goes real.</small>
         <details>
           <summary class="hint">Correct the levels</summary>
@@ -31978,7 +31983,7 @@ const rigSteps = [
     // and the reference guide. Hero cards up top jump to each section.
     return `<section class="stack">
       ${head}${notices}
-      ${this._mixingHeroCards(mix, batch, levels, rodi, status)}
+      ${this._mixingHeroCards(mix, batch, levels, rodi, status, sum?.lowWater)}
       ${diagramCard}
       ${this._mixingRodiCard(mix, rodi, batch, levels)}
       ${this._mixingTransferCard(mix, status, contents, vesselL, levels)}
@@ -32022,7 +32027,7 @@ const rigSteps = [
   // order the water travels — unit → store → vessel → the unit's health.
   // Every number is the summary's own (the panel never invents a reading);
   // each card scrolls to the section where the matching controls live.
-  _mixingHeroCards(mix, batch, levels, rodi, status) {
+  _mixingHeroCards(mix, batch, levels, rodi, status, lowWater = null) {
     const dual = (mix.layout || "dual") !== "single";
     const contents = batch.contents || levels?.mix?.contents || "empty";
     const vesselL = Number(levels?.mix?.litres) || 0;
@@ -32094,6 +32099,10 @@ const rigSteps = [
       vesselValue = "Fault";
       vesselDetail = "The run stopped itself — check the activity log";
       vesselStatus = "critical";
+    }
+    if (lowWater && vesselL > 0) {
+      vesselDetail = `Below your lowest level of ${this._litresToTheHundredth(lowWater.lowestLitres)} L — pumps and heater off`;
+      vesselStatus = "warning";
     }
     cards.push(this._missionSummaryCard("Mix vessel", vesselValue, vesselDetail,
       vesselStatus, "mixing", { scroll: "or-mixing-vessel" }));
@@ -32187,6 +32196,15 @@ const rigSteps = [
       </div>`;
 
     const fresh = Number(levels?.mix?.freshLitres) || 0;
+    // Too little water for the pumps and heater (the backend's verdict): said
+    // once, up here, and nothing below offers to start them.
+    const low = vesselL > 0 ? sum?.lowWater || null : null;
+    const lowNotice = !low ? "" : `
+        <div class="notice warning-notice" data-mixing-low><strong>Too little water to run the pumps or heater.</strong>
+          The vessel holds ${this._litresToTheHundredth(low.litres)} L and your lowest level is ${this._litresToTheHundredth(low.lowestLitres)} L, so OpenReef keeps them off.
+          ${status === "heating" ? "The heater comes back on once there is enough, unless Home Assistant has restarted since."
+            : status === "salting" ? "The pumps come back on once there is enough. The mix time keeps counting meanwhile." : ""}
+          If the vessel holds more than that, correct its level.</div>`;
     const statusDetail = status === "idle"
       ? (contents === "rodi" && vesselL > 0
         ? `${this._format(vesselL, 1)} L of RODI water in the vessel — mix whenever you're ready. It keeps.`
@@ -32257,17 +32275,17 @@ const rigSteps = [
     if (status === "idle") {
       // Plain RODI mixes; standing saltwater with no run behind it (a top-up,
       // or an unfinished batch) is salted BACK — the same run, a smaller dose.
-      const canMix = (contents === "rodi" || contents === "salt") && vesselL > 0;
+      const canMix = (contents === "rodi" || contents === "salt") && vesselL > 0 && !low;
       controls = `
         <div class="button-row">
           ${canMix ? `<button class="primary" data-action="mixing-start" ${disabled}>${contents === "salt" ? "Salt & mix" : "Start mixing"} ${this._format(vesselL, 1)} L</button>` : ""}
           ${contents === "salt" && vesselL > 0 ? abortBtn : ""}
         </div>
-        ${canMix ? "" : `<small class="awc-hint">${dual
+        ${canMix || low ? "" : `<small class="awc-hint">${dual
           ? "Move RODI across on the transfer card above — mixing unlocks once the vessel holds water."
           : "Fill the vessel from the RODI unit above — mixing unlocks once it holds water."}</small>`}`;
     } else if (status === "heating") {
-      controls = `<div class="button-row"><button class="primary" data-action="mixing-advance" ${disabled}>At temperature →</button>${abortBtn}</div>`;
+      controls = `<div class="button-row"><button class="primary" data-action="mixing-advance" ${low ? "disabled" : disabled}>At temperature →</button>${abortBtn}</div>`;
     } else if (status === "salting") {
       controls = `
         <div class="mini-grid">${salinityField("Measured salinity")}</div>
@@ -32303,6 +32321,8 @@ const rigSteps = [
         // Manual or scheduled, the burst says how long it has left (backend clock).
         const left = Number(batch.stirMinutesLeft);
         text = `Stirring now — the pumps are running their burst${Number.isFinite(left) && left > 0 ? `, about ${this._format(left, 0)} min left` : ""}.`;
+      } else if (low) {
+        text = "No stirring while the vessel is below your lowest level.";
       } else if (everyH <= 0) {
         text = `Storage circulation is off (set a cadence in settings to keep the batch stirred) — Mix now still runs the pumps for ${forMin} min.`;
       } else {
@@ -32316,7 +32336,7 @@ const rigSteps = [
       }
       // Mix now (doc §35): the same burst the schedule runs, on demand — and
       // the schedule re-times from it. Steps aside while the pumps already run.
-      const stirBtn = batch.circulating ? ""
+      const stirBtn = batch.circulating || low ? ""
         : `<button class="secondary compact-button" data-action="mixing-stir-now" ${disabled}>Mix now</button>`;
       circulationLine = `
         <div class="button-row" style="align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
@@ -32333,6 +32353,7 @@ const rigSteps = [
         </div>
         ${rail}
         <p class="muted">${this._escape(statusDetail)}</p>
+        ${lowNotice}
         ${doseLine ? `<p class="muted" data-mixing-vessel-dose>${doseLine}</p>` : ""}
         ${circulationLine}
         ${controls}
@@ -32633,7 +32654,7 @@ const rigSteps = [
   // conditional classes. Dual layout = RODI store + gravity line + mix vessel;
   // single = the one vessel. Nothing here ever invents a reading: unknown
   // percentages draw an empty vessel and say so.
-  _mixingDiagramSvg(mix, batch, levels, rodi) {
+  _mixingDiagramSvg(mix, batch, levels, rodi, lowWater = false) {
     const status = batch?.status || "idle";
     const dual = (mix.layout || "dual") !== "single";
     // RODI runs drive the water animation now (fills are draws, doc §15):
@@ -32651,7 +32672,8 @@ const rigSteps = [
     const salting = status === "salting";
     // A storing batch's scheduled burst spins the same impellers (the flag is
     // the backend's clock, never a guess) — but only salting gets salt snow.
-    const stirring = salting || !!batch?.circulating;
+    // Below the lowest level nothing turns and nothing glows: it is all off.
+    const stirring = (salting || !!batch?.circulating) && !lowWater;
     const heatOn = !!mix.heat?.enabled;
     const rodiPct = Math.max(0, Math.min(100, Number(levels?.rodi?.percent) || 0));
     const mixPct = Math.max(0, Math.min(100, Number(levels?.mix?.percent) || 0));
@@ -32662,6 +32684,9 @@ const rigSteps = [
     const mixX = dual ? 252 : 156;
     const rodiFillH = 120 * rodiPct / 100, rodiFillY = 216 - rodiFillH;
     const mixFillH = 120 * mixPct / 100, mixFillY = 216 - mixFillH;
+    const lowestL = Number(mix.vessels?.mix?.lowestLitres) || 0;
+    const mixVolumeL = Number(mix.vessels?.mix?.volumeLitres) || 0;
+    const lowestY = lowestL > 0 && mixVolumeL > 0 ? 216 - 120 * Math.min(1, lowestL / mixVolumeL) : null;
     const feedTargetX = dual ? 80 : mixX + 54;
     const feedPath = `M 18 40 H ${feedTargetX} V 92`;
     const transferPath = `M 126 168 H ${mixX}`;
@@ -32730,14 +32755,16 @@ const rigSteps = [
           <rect x="${mixX}" y="96" width="108" height="120" rx="6" fill="rgba(255,255,255,0.04)" stroke="${ready ? "#66bb6a" : "#455a64"}" stroke-width="2"></rect>
           <g clip-path="url(#mixVesselClip)">
             <rect x="${mixX}" y="${mixFillY}" width="108" height="${mixFillH}" fill="url(#${(levels?.mix?.contents || batch?.contents) === "salt" ? "mixSalt" : "mixRodi"})" opacity="0.8" style="transition:y .4s ease,height .4s ease;"></rect>
-            ${salting ? [0, 1, 2, 3].map((i) => `<circle cx="${mixX + 22 + i * 22}" cy="${104 + (i % 2) * 10}" r="2" fill="#eceff1" class="mix-snow" style="animation-delay:${i * 0.4}s;"></circle>`).join("") : ""}
+            ${salting && !lowWater ? [0, 1, 2, 3].map((i) => `<circle cx="${mixX + 22 + i * 22}" cy="${104 + (i % 2) * 10}" r="2" fill="#eceff1" class="mix-snow" style="animation-delay:${i * 0.4}s;"></circle>`).join("") : ""}
           </g>
           ${heatOn ? `
           <g data-action="tab" data-id="settings" data-section="mixing" data-scroll="or-section-mixing" style="cursor:pointer;">
             <title>Heater — tap for settings</title>
             <rect x="${mixX + 92}" y="130" width="7" height="70" rx="3" fill="#4e342e" stroke="#8d6e63" stroke-width="1.5"></rect>
-            ${heating ? `<rect x="${mixX + 92}" y="130" width="7" height="70" rx="3" fill="#ff7043" class="mix-glow"></rect>` : ""}
+            ${heating && !lowWater ? `<rect x="${mixX + 92}" y="130" width="7" height="70" rx="3" fill="#ff7043" class="mix-glow"></rect>` : ""}
           </g>` : ""}
+          ${lowestY === null ? "" : `<g><title>Lowest level for the pumps and heater: ${this._format(lowestL, 1)} L</title>
+            <path d="M ${mixX + 3} ${lowestY} H ${mixX + 105}" stroke="${lowWater ? "#ffb74d" : "#cfd8dc"}" stroke-width="1.5" stroke-dasharray="4 4" opacity="0.8" data-mixing-lowest></path></g>`}
           ${impeller(mixX + 24, stirring)}
           ${impeller(mixX + 54, stirring)}
           <text x="${mixX + 54}" y="232" text-anchor="middle" font-size="10" fill="#b0bec5">${dual ? "Mix vessel" : "The vessel"} ${levels?.mix ? `${this._format(levels.mix.litres, 1)}L` : "—"}</text>
@@ -32793,7 +32820,9 @@ const rigSteps = [
       <div class="mini-grid">
         ${dual ? `<label>RODI store volume (L)<input type="number" min="0" step="1" data-scope="mixing-vessel" data-id="rodi" data-field="volumeLitres" value="${Number(vessels.rodi?.volumeLitres) || 0}"></label>` : ""}
         <label>${dual ? "Mix vessel" : "Vessel"} volume (L)<input type="number" min="0" step="1" data-scope="mixing-vessel" data-id="mix" data-field="volumeLitres" value="${Number(vessels.mix?.volumeLitres) || 0}"></label>
+        <label>Lowest level for pumps &amp; heater (L, 0 = off)<input type="number" min="0" step="0.5" data-scope="mixing-vessel" data-id="mix" data-field="lowestLitres" value="${Number(vessels.mix?.lowestLitres) || 0}"></label>
       </div>
+      <small class="awc-hint">The lowest level stops the mixing pumps and heater running dry. While the ${dual ? "mix vessel" : "vessel"} holds less than that, OpenReef won't start them, and it switches them off if the level drops below it. Set it a little above the pumps' intakes and the top of the heater. It goes by the litres OpenReef has counted, so keep the level on the tab right.</small>
       <div class="mini-grid">
         ${dual ? `<label>RODI level sensor (optional)${this._awcEntitySelect("mixing-vessel", `data-id="rodi"`, "levelSensorEntity", vessels.rodi?.levelSensorEntity || "", "sensor")}</label>` : ""}
         <label>${dual ? "Mix vessel" : "Vessel"} level sensor (optional)${this._awcEntitySelect("mixing-vessel", `data-id="mix"`, "levelSensorEntity", vessels.mix?.levelSensorEntity || "", "sensor")}</label>

@@ -749,6 +749,17 @@ def test_water_that_would_end_the_batch_or_that_guards_water_changes_is_refused(
     reef.refused("guards_water_changes", "take-back", {"entry": entry})
 
 
+def test_water_that_would_stop_a_stir_at_the_lowest_level_is_refused():
+    for until, stirring in ((ago(minutes=-20), True), ("", False)):
+        reef = Reef(batch=_stored_batch(circulateUntil=until, nextCirculateAt="" if stirring else ago(hours=-3)))
+        reef.change(lambda c: c["mixingStation"]["vessels"]["mix"].update(lowestLitres=8))
+        if stirring:
+            reef.refused("stops_the_stir", "job", {"request": "request-1", "job": TASK, "water": 33, "waterUnit": "L"})
+            assert reef.job(water=32, waterUnit="L")["litresFromBatch"] == 32
+        else:
+            assert reef.job(water=33, waterUnit="L")["litresFromBatch"] == 33
+
+
 def test_the_door_and_the_ledger_agree_on_what_empties_the_vessel():
     """20.05 L less 20 L is a hair over 0.05 in floats and exactly 0.05 once the ledger rounds it."""
     for stirring in ({"nextCirculateAt": ago(hours=-3)}, {"circulateUntil": ago(minutes=-20)}):

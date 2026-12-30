@@ -14,6 +14,7 @@ Or with pytest:  pytest tests/
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import os
 import sys
@@ -819,6 +820,370 @@ def test_an_idle_station_never_switches_a_pump_openreef_did_not_start():
         await integration._async_save_config(hass, entry, integration._config_from_entry(entry))
     run(_save())
     assert _switch_calls(hass, "switch.mix_pump_a") == []
+
+
+# ---------------------------------------------------------------- the lowest level
+# The keeper's lowest level for the vessel: below it no pump or heater runs.
+
+def _mix_vessel(litres, lowest, contents="salt"):
+    return {"vessels": {"rodi": {"volumeLitres": 50, "estimatedLitres": 40},
+                        "mix": {"volumeLitres": 50, "estimatedLitres": litres,
+                                "contents": contents, "lowestLitres": lowest}}}
+
+
+def _on_now(hass):
+    on = set()
+    for call in hass.services.calls:
+        for plug in ("switch.mix_pump_a", "switch.mix_pump_b", "switch.mix_heater"):
+            if call.domain == "switch" and plug in call.data.values():
+                (on.add if call.service == "turn_on" else on.discard)(plug)
+    return on
+
+
+PUMPS = {"switch.mix_pump_a", "switch.mix_pump_b"}
+
+
+def _set_level(hass, litres):
+    run(integration.websocket_mixing_set_level(
+        hass, FakeConnection(), {"id": 9, "vessel": "mix", "litres": litres}))
+
+
+def _set_lowest(hass, entry, litres):
+    """The keeper changes the setting in the panel and saves."""
+    config = copy.deepcopy(integration._config_from_entry(entry))
+    config["mixingStation"]["vessels"]["mix"]["lowestLitres"] = litres
+    _panel_save(hass, config)
+
+
+def _panel_save(hass, config):
+    conn = FakeConnection()
+    run(integration.websocket_save_config(hass, conn, {"id": 8, "config": config}))
+    assert conn.results and not conn.errors, conn.errors
+
+
+def _change_station(hass, entry, change):
+    """The keeper changes something else about the station and saves."""
+    config = copy.deepcopy(integration._config_from_entry(entry))
+    change(config["mixingStation"])
+    _panel_save(hass, config)
+
+
+def _running(litres=20, lowest=8, heat=False, **over):
+    """A mix run under way: heating, or with the pumps on when it doesn't heat."""
+    scheduler = install_scheduler(integration)
+    hass, entry = _station({**_mix_vessel(litres, lowest, "rodi"), "batch": {"state": "idle"},
+                            "heat": {"enabled": heat, "targetC": 25}, **over})
+    run(integration.websocket_mixing_start_mix(hass, FakeConnection(), {"id": 1}))
+    return hass, entry, scheduler
+
+
+def _plugs_on(hass):
+    """What is really on, whatever was asked for."""
+    return {plug for plug in (*PUMPS, "switch.mix_heater") if hass.states.get(plug).state == "on"}
+
+
+def _stuck_notices(hass, service="create"):
+    return [c for c in hass.services.calls if (c.domain, c.service) == ("persistent_notification", service)
+            and c.data["notification_id"] == integration.MIXING_STUCK_NOTICE]
+
+
+async def _owned_save(hass, entry):
+    async with integration._mixing_lock(hass):
+        await integration._async_save_config(hass, entry, integration._config_from_entry(entry))
+
+
+def _retries(scheduler):
+    return [r for r in scheduler.scheduled if not r["cancelled"] and "mixing_settle" in r["callback"].__qualname__]
+
+
+def _fire_retry(scheduler):
+    (again,) = _retries(scheduler)
+    again["cancelled"] = True  # fired, so no longer waiting
+    _fire_record(again)
+
+
+def test_lowest_level_is_off_until_set_and_exactly_enough_is_enough():
+    assert integration._normalise_core_config({})["mixingStation"]["vessels"]["mix"]["lowestLitres"] == 0
+    assert mixing.low_water(_cfg(**_mix_vessel(0, 0))) is None
+    assert mixing.low_water(_cfg(**_mix_vessel(8, 8))) is None
+    assert mixing.low_water(_cfg(**_mix_vessel(7.99, 8))) == {"litres": 7.99, "lowestLitres": 8}
+    # Never more than the vessel holds, never less than nothing, never a crash.
+    for stored, kept in ((80, 50), (-3, 0), ("x", 0), (None, 0)):
+        _hass, entry = _station(_mix_vessel(20, stored))
+        assert _mix_state(entry)["vessels"]["mix"]["lowestLitres"] == kept, stored
+
+
+def test_nothing_starts_below_the_lowest_level():
+    install_scheduler(integration)
+    for heat in (True, False):
+        hass, entry = _station({**_mix_vessel(7, 8, "rodi"), "batch": {"state": "idle"},
+                                "heat": {"enabled": heat, "targetC": 25}})
+        conn = FakeConnection()
+        run(integration.websocket_mixing_start_mix(hass, conn, {"id": 1}))
+        payload = conn.results[-1].payload
+        assert payload["success"] is False and "below your lowest level of 8 L" in payload["reasons"][0]
+        assert _on_now(hass) == set() and _mix_state(entry)["batch"]["state"] == "idle"
+        _set_level(hass, 8)
+        run(integration.websocket_mixing_start_mix(hass, conn, {"id": 2}))
+        assert _on_now(hass) == ({"switch.mix_heater"} if heat else PUMPS)
+    # Mix now, on a batch the water changes have run down.
+    hass, entry = _station({**_mix_vessel(7, 8), "batch": _stored_batch()})
+    run(integration.websocket_mixing_stir_now(hass, conn, {"id": 3}))
+    assert conn.results[-1].payload["success"] is False
+    assert "below your lowest level" in conn.results[-1].payload["reasons"][0]
+    assert _on_now(hass) == set()
+
+
+def test_the_scheduled_stir_waits_for_enough_water():
+    from datetime import datetime as _dt, timezone as _tz
+    scheduler = install_scheduler(integration)
+    due = (_dt.now(_tz.utc) + timedelta(hours=1)).isoformat()
+    hass, entry = _station({**_mix_vessel(7, 8), "batch": _stored_batch(nextCirculateAt=due)})
+    run(integration._async_schedule_mixing_circulation(hass, entry, integration._config_from_entry(entry)))
+    assert _live_mixing_legs(scheduler) == []
+    _set_level(hass, 20)
+    (leg,) = _live_mixing_legs(scheduler)
+    assert _mix_state(entry)["batch"]["nextCirculateAt"] == due
+    # A small screen's save re-arms nothing, so the stir itself looks again.
+    config = integration._config_from_entry(entry)
+    config["mixingStation"]["vessels"]["mix"]["estimatedLitres"] = 7
+    entry.options = {**entry.options, CONF_SETTINGS: config}
+
+    async def _fire():
+        await leg["callback"](leg["run_at"])
+    run(_fire())
+    assert _on_now(hass) == set()
+
+
+def test_dropping_below_the_lowest_level_mid_stir_stops_the_pumps():
+    drops = {
+        "used": lambda hass, entry: run(integration.websocket_mixing_mark_used(
+            hass, FakeConnection(), {"id": 1, "litres": 13})),
+        "corrected": lambda hass, entry: _set_level(hass, 7),
+        "setting raised": lambda hass, entry: _set_lowest(hass, entry, 21),
+    }
+    for name, drop in drops.items():
+        hass, entry, scheduler = _stirring_station(**_mix_vessel(20, 8))
+        drop(hass, entry)
+        batch = _mix_state(entry)["batch"]
+        assert _on_now(hass) == set(), name
+        assert batch["state"] == "storing" and batch["circulateUntil"] == "", name
+        assert batch["lastCirculatedAt"] and batch["nextCirculateAt"], name
+        assert _live_mixing_legs(scheduler) == [], name
+        summary = mixing.summary(_mix_state(entry), NOW)
+        assert summary["lowWater"] and summary["batch"]["circulating"] is False, name
+        if name == "used":
+            log = integration._config_from_entry(entry)["activity"][0]["message"]
+            assert "7 L left (below your lowest level of 8 L: pumps and heater stay off)" in log, log
+    # Down to the level exactly: the stir carries on.
+    hass, entry, scheduler = _stirring_station(**_mix_vessel(20, 8))
+    run(integration.websocket_mixing_mark_used(hass, FakeConnection(), {"id": 1, "litres": 12}))
+    assert _on_now(hass) == PUMPS and len(_live_mixing_legs(scheduler)) == 1
+
+
+def test_a_mix_run_is_held_below_the_lowest_level_and_given_back_above_it():
+    install_scheduler(integration)
+    conn = FakeConnection()
+    hass, entry = _station({**_mix_vessel(20, 8, "rodi"), "batch": {"state": "idle"},
+                            "heat": {"enabled": True, "targetC": 25}})
+    run(integration.websocket_mixing_start_mix(hass, conn, {"id": 1}))
+    assert _on_now(hass) == {"switch.mix_heater"}
+    _set_level(hass, 5)
+    assert _on_now(hass) == set()
+    # "At temperature" would start the pumps: refused, the run stays where it is.
+    run(integration.websocket_mixing_advance(hass, conn, {"id": 2}))
+    assert conn.results[-1].payload["success"] is False
+    assert _mix_state(entry)["batch"]["state"] == "heating" and _on_now(hass) == set()
+    _set_level(hass, 20)
+    assert _on_now(hass) == {"switch.mix_heater"}
+    run(integration.websocket_mixing_advance(hass, conn, {"id": 3}))
+    everything = PUMPS | {"switch.mix_heater"}
+    assert _on_now(hass) == everything
+    _set_level(hass, 5)
+    assert _on_now(hass) == set()
+    _set_level(hass, 20)
+    assert _on_now(hass) == everything
+
+
+def test_a_run_discarded_while_held_gets_nothing_back():
+    install_scheduler(integration)
+    hass, entry = _station({**_mix_vessel(20, 8, "rodi"), "batch": {"state": "idle"},
+                            "heat": {"enabled": False, "targetC": 25}})
+    run(integration.websocket_mixing_start_mix(hass, FakeConnection(), {"id": 1}))
+    assert _on_now(hass) == PUMPS
+    _set_level(hass, 5)
+    run(integration.websocket_mixing_abort(hass, FakeConnection(), {"id": 2}))
+    _set_level(hass, 20)
+    assert _mix_state(entry)["batch"]["state"] == "idle" and _on_now(hass) == set()
+
+
+def test_a_restart_or_a_failed_retest_starts_no_pump_below_the_lowest_level():
+    install_scheduler(integration)
+    hass, entry = _station({**_mix_vessel(5, 8), "batch": {"state": "salting", "stageAt": _iso(NOW)}})
+    run(integration._async_mixing_recover_orphaned(hass, entry))
+    assert _on_now(hass) == set()
+    _set_level(hass, 20)
+    assert _on_now(hass) == PUMPS
+    hass, entry = _station({**_mix_vessel(5, 8), "batch": _stored_batch()})
+    run(integration.websocket_mixing_log_salinity(hass, FakeConnection(), {"id": 1, "ppt": 38.0}))
+    assert _mix_state(entry)["batch"]["state"] == "salting" and _on_now(hass) == set()
+    _set_level(hass, 20)
+    assert _on_now(hass) == PUMPS
+
+
+def test_a_save_landing_while_a_pump_starts_leaves_it_alone():
+    # The pumps are noted as on before the run is saved. Another part of
+    # OpenReef saving in that moment must not take them for left over.
+    for batch, start in (({"state": "idle"}, integration.websocket_mixing_start_mix),
+                         (_stored_batch(), integration.websocket_mixing_stir_now)):
+        install_scheduler(integration)
+        hass, entry = _station({**_mix_vessel(20, 0, "rodi" if batch["state"] == "idle" else "salt"),
+                                "batch": batch, "heat": {"enabled": False, "targetC": 25}})
+        real_call = hass.services.async_call
+
+        async def _call(domain, service, data=None, **kwargs):
+            if service == "turn_on" and "switch.mix_pump_b" in data.values():  # between the two pumps
+                await asyncio.create_task(integration._async_save_config(
+                    hass, entry, integration._config_from_entry(entry)))
+            return await real_call(domain, service, data, **kwargs)
+        hass.services.async_call = _call
+        run(start(hass, FakeConnection(), {"id": 1}))
+        assert _plugs_on(hass) == PUMPS, start.__name__
+
+
+def test_a_plug_that_will_not_go_off_is_said_once_and_tried_every_minute():
+    def refuses(hass):
+        hass.services.fail_on.add(("switch", "turn_off", "switch.mix_pump_a"))
+
+    def answers(hass):
+        hass.services.fail_on.clear()
+        hass.states.set("switch.mix_pump_a", "on")
+
+    # Home Assistant raises for the first, and quietly skips the second.
+    for fails in (refuses, lambda hass: hass.states.set("switch.mix_pump_a", "unavailable")):
+        hass, entry, scheduler = _running()
+        fails(hass)
+        _set_level(hass, 5)
+        assert hass.states.get("switch.mix_pump_b").state == "off", "one dead plug kept the other on"
+        said = _stuck_notices(hass)
+        assert len(said) == 1 and "Mixing pump 1 did not" in said[0].data["message"]
+        assert "below your lowest level" in said[0].data["message"]
+        _fire_retry(scheduler)
+        run(_owned_save(hass, entry))  # a water job in between
+        assert len(_stuck_notices(hass)) == 1 and not _stuck_notices(hass, "dismiss")
+        answers(hass)
+        _fire_retry(scheduler)
+        assert _plugs_on(hass) == set() and _retries(scheduler) == []
+        assert len(_stuck_notices(hass, "dismiss")) == 1
+        _set_level(hass, 20)
+        assert _plugs_on(hass) == PUMPS
+
+
+def test_a_plug_that_will_not_come_back_on_is_tried_again():
+    hass, entry, scheduler = _running()
+    _set_level(hass, 5)
+    hass.services.fail_on.add(("switch", "turn_on", "switch.mix_pump_a"))
+    _set_level(hass, 20)
+    assert _plugs_on(hass) == {"switch.mix_pump_b"}
+    hass.services.fail_on.clear()
+    _fire_retry(scheduler)
+    assert _plugs_on(hass) == PUMPS and _retries(scheduler) == []
+
+
+def test_a_page_from_before_the_level_was_set_cannot_undo_it():
+    hass, entry, _ = _running(lowest=0)
+    before = copy.deepcopy(integration._config_from_entry(entry))
+    older = copy.deepcopy(before)  # and a page from before the setting existed
+    for key in ("lowestLitres", "lowestSetAt"):
+        older["mixingStation"]["vessels"]["mix"].pop(key)
+    _set_lowest(hass, entry, 8)
+    _set_level(hass, 5)
+    for stale in (before, older):
+        _panel_save(hass, copy.deepcopy(stale))
+        assert _mix_state(entry)["vessels"]["mix"]["lowestLitres"] == 8
+        assert _plugs_on(hass) == set()
+    # An up-to-date page changes it as often as it likes, back to off included.
+    for litres in (4, 9, 0):
+        _set_lowest(hass, entry, litres)
+        assert _mix_state(entry)["vessels"]["mix"]["lowestLitres"] == litres
+
+
+def test_a_restart_below_the_level_switches_off_what_is_really_on():
+    for batch in ({"state": "salting", "stageAt": _iso(NOW)}, {"state": "heating"}, {"state": "idle"},
+                  _stored_batch(circulateUntil=_iso(NOW + timedelta(days=3650)))):
+        for litres in (5, 20):
+            install_scheduler(integration)
+            hass, entry = _station({**_mix_vessel(litres, 8), "batch": batch})
+            for plug in (*PUMPS, "switch.mix_heater"):
+                hass.states.set(plug, "on")
+            run(integration._async_mixing_recover_orphaned(hass, entry))
+            if litres == 5:
+                assert _plugs_on(hass) == set(), batch["state"]
+            elif batch["state"] == "salting":
+                assert _plugs_on(hass) == PUMPS
+        if batch["state"] == "salting":
+            said = [a["message"] for a in integration._config_from_entry(entry)["activity"]]
+            assert any("pumps re-started" in line for line in said)
+
+
+def test_a_plug_slow_to_wake_after_a_restart_gets_its_order_without_an_alarm():
+    for batch in ({"state": "idle"}, {"state": "salting", "stageAt": _iso(NOW)}):
+        scheduler = install_scheduler(integration)
+        hass, entry = _station({**_mix_vessel(5, 8), "batch": batch})
+        for plug in PUMPS:
+            hass.states.set(plug, "unavailable")
+        run(integration._async_mixing_recover_orphaned(hass, entry))
+        for plug in PUMPS:
+            hass.states.set(plug, "on")
+        _fire_retry(scheduler)
+        assert _plugs_on(hass) == set() and _stuck_notices(hass) == []
+
+
+def test_low_water_gives_back_only_what_the_keeper_still_wants():
+    def off_by_hand(hass, entry):
+        hass.states.set("switch.mix_heater", "off")
+
+    cases = (
+        (off_by_hand, {}, "before"),
+        (lambda h, e: _change_station(h, e, lambda m: m["heat"].update(enabled=False)), {}, "held"),
+        (lambda h, e: _change_station(h, e, lambda m: m.update(enabled=False)), {}, "held"),
+        (lambda h, e: _change_station(h, e, lambda m: m["switches"]["heater"].update(
+            switchEntity="switch.another")), {}, "held"),
+        (lambda h, e: _change_station(h, e, lambda m: m.update(simulate=False)), {"simulate": True}, "held"),
+        (lambda h, e: _change_station(h, e, lambda m: m.update(simulate=False)), {"simulate": True}, "before"),
+    )
+    for change, over, when in cases:
+        hass, entry, _ = _running(heat=True, **over)
+        if when == "before":
+            change(hass, entry)
+        _set_level(hass, 5)
+        if when == "held":
+            change(hass, entry)
+        _set_level(hass, 20)
+        assert _plugs_on(hass) == set() and _switch_calls(hass, "switch.another") == []
+
+
+def test_the_stop_goes_to_the_plug_that_was_switched_on():
+    # The plug is changed, or a dry run chosen, while the real pump runs.
+    for change in (lambda m: m["switches"]["mixPumpA"].update(switchEntity="switch.another"),
+                   lambda m: m.update(simulate=True)):
+        hass, entry, _ = _running()
+        _change_station(hass, entry, change)
+        assert "switch.mix_pump_a" not in _plugs_on(hass)
+        _set_level(hass, 5)
+        assert _plugs_on(hass) == set()
+
+
+def test_simulate_shows_the_same_hold():
+    install_scheduler(integration)
+    hass, entry = _station({**_mix_vessel(20, 8, "rodi"), "batch": {"state": "idle"}, "simulate": True,
+                            "heat": {"enabled": False, "targetC": 25}})
+    sim = lambda: hass.data[integration.DOMAIN][integration.MIXING_RUNTIME]["simSwitches"]
+    run(integration.websocket_mixing_start_mix(hass, FakeConnection(), {"id": 1}))
+    assert sim()["mixPumpA"] is True
+    _set_level(hass, 5)
+    assert sim()["mixPumpA"] is False and sim()["mixPumpB"] is False
+    assert not [c for c in hass.services.calls if c.domain == "switch"]
 
 
 def test_turning_the_cadence_on_heals_a_ready_batch_with_no_schedule():

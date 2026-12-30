@@ -53,7 +53,7 @@ CORAL_SPECIES = (
 )
 CORAL_COLOURS = ("purple", "pink", "green", "teal", "orange", "red", "gold", "blue")
 CORAL_SCAPES = ("island", "twinpeaks", "slope", "arch", "pillars", "peninsula", "valley")
-INTEGRATION_VERSION = "0.7.252"
+INTEGRATION_VERSION = "0.7.253"
 
 # Legacy key: the removed Guardian avatar stored its API keys here, outside the
 # CONF_SETTINGS blob. Kept only so setup can strip the stale secrets on load.
@@ -414,6 +414,7 @@ MIXING_SWITCH_ROLES = ("rodiBooster", "mixPumpA", "mixPumpB", "heater")
 # belongs to the RODI card (a draw or a flow calibration), and a batch being
 # discarded must never cut the water a keeper is standing there measuring.
 MIXING_RUN_SWITCH_ROLES = ("mixPumpA", "mixPumpB", "heater")
+MIXING_ROLE_NAMES = {"mixPumpA": "Mixing pump 1", "mixPumpB": "Mixing pump 2", "heater": "the mixing heater"}
 MIXING_VESSEL_MAX_L = 2000.0              # sanity ceiling on a container size (AWC parity)
 MIXING_TARGET_PPT_MIN = 20.0              # brackish floor — below this is a typo, not a reef
 MIXING_TARGET_PPT_MAX = 45.0
@@ -1823,8 +1824,9 @@ DEFAULT_CORE_CONFIG = {
             "rodi": {"volumeLitres": 50, "estimatedLitres": 0, "levelSensorEntity": ""},
             # The mix vessel's ledger: litres + what the water IS. contents is
             # what keeps the independent processes honest with each other.
+            # lowestLitres: the pumps and heater never run below it (0 = off).
             "mix": {"volumeLitres": 50, "estimatedLitres": 0, "contents": "empty",
-                    "levelSensorEntity": ""},
+                    "lowestLitres": 0, "levelSensorEntity": ""},
         },
         "switches": {
             role: {"switchEntity": ""}

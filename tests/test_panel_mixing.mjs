@@ -344,6 +344,51 @@ test("the storing card tells the circulation rhythm honestly", async () => {
   assert(stirring._mixingTab().includes("Stirring now"), "a live burst went unannounced");
 });
 
+test("below the lowest level the card says why, and offers nothing that starts a pump", async () => {
+  const vessels = (litres) => ({
+    rodi: { volumeLitres: 50, estimatedLitres: 40 },
+    mix: { volumeLitres: 50, estimatedLitres: litres, contents: "salt", lowestLitres: 8 },
+  });
+  const levels = (litres, contents) => ({
+    rodi: { litres: 40, volumeLitres: 50, percent: 80, estimated: true },
+    mix: { litres, volumeLitres: 50, percent: litres * 2, contents, estimated: true },
+  });
+  const starts = ["mixing-start", "mixing-stir-now"];
+  for (const [status, contents] of [["idle", "rodi"], ["heating", "rodi"], ["salting", "salt"], ["ready", "salt"], ["storing", "salt"]]) {
+    for (const litres of [5, 20]) {
+      const isLow = litres < 8;
+      const sum = summaryBlob({ levels: levels(litres, contents),
+        batch: { status, contents, litres, remainingLitres: litres, circulating: false, nextCirculateAt: new Date(Date.now() + 3600e3).toISOString() } });
+      sum.lowWater = isLow ? { litres, lowestLitres: 8 } : null;
+      const panel = await mixingPanel({ batch: { state: status }, vessels: vessels(litres) }, sum);
+      panel._activeTab = "mixing";
+      const html = panel._mixingTab();
+      const where = `${status} at ${litres} L`;
+      noPlaceholders(html, where);
+      assert(html.includes("data-mixing-low>") === isLow, `${where}: the notice is wrong`);
+      assert(html.includes("Below your lowest level of 8 L") === isLow, `${where}: the hero card is wrong`);
+      assert(html.includes("data-mixing-lowest"), `${where}: the diagram lost its line`);
+      if (isLow) {
+        assert(/holds 5 L and your lowest level is 8 L/.test(html), `${where}: the figures are missing`);
+        assert(!starts.some((action) => html.includes(`data-action="${action}"`)), `${where}: offers a start`);
+        assert(!/data-action="mixing-advance" (?!disabled)/.test(html), `${where}: "At temperature" is live`);
+        assert(!["mix-spin", "mix-glow", "mix-snow"].some((moving) => html.includes(`class="${moving}"`)), `${where}: draws something running`);
+        assert(!html.includes("Next stir"), `${where}: promises a stir`);
+      }
+    }
+  }
+});
+
+test("settings carries the lowest level, and a station without one draws no line", async () => {
+  const panel = await mixingPanel({ vessels: { rodi: { volumeLitres: 50 }, mix: { volumeLitres: 50, lowestLitres: 7.5 } } });
+  assert(/data-id="mix" data-field="lowestLitres" value="7.5"/.test(panel._mixingSettingsBody(panel._mixingCfg())), "the setting lost its value");
+  const without = await mixingPanel();
+  without._activeTab = "mixing";
+  const html = without._mixingTab();
+  assert(!html.includes("data-mixing-lowest") && !html.includes("data-mixing-low"), "an unset level still shows");
+  assert(/data-field="lowestLitres" value="0"/.test(without._mixingSettingsBody(without._mixingCfg())), "unset should read 0");
+});
+
 test("a circulation burst spins the impellers without salting's snow", async () => {
   const panel = await mixingPanel();
   const svg = panel._mixingDiagramSvg(mixConfig(),

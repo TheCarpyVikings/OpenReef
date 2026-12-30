@@ -160,6 +160,7 @@ from .const import (
     MIXING_MIX_HOURS_MAX,
     MIXING_RETEST_MAX_DAYS,
     MIXING_RODI_RATE_MAX_LPH,
+    MIXING_ROLE_NAMES,
     MIXING_RUN_SWITCH_ROLES,
     MIXING_STATUSES,
     MIXING_SWITCH_ROLES,
@@ -378,7 +379,13 @@ ACTIVITY_MAX_ENTRIES = 200
 
 MIXING_STATE_LOCK = "mixing_state_lock"
 MIXING_CIRC_UNSUB = "mixing_circ_unsub"  # storing-circulation chain (start OR stop leg)
-MIXING_CIRC_STIRRING = "mixing_circ_stirring"  # a stop leg is armed: OpenReef has the pumps stirring
+MIXING_ON = "mixing_on"                  # {role: plug} the mix run has switched on, until the plug takes the "off"
+MIXING_LOW_HELD = "mixing_low_held"      # {role: plug} it keeps off until the vessel holds enough water
+MIXING_SETTLE_UNSUB = "mixing_settle_unsub"  # another try at a plug that didn't take its order
+MIXING_SETTLE_RETRY_S = 60
+MIXING_SETTLE_TOLD = "mixing_settle_told"  # the roles whose trouble has been said already
+MIXING_STUCK_NOTICE = "openreef_mixing_stuck_on"
+MIXING_SIMULATED = "simulated"           # what stands in for a plug in a dry run
 MIXING_RODI_UNSUB = "mixing_rodi_unsub"  # RODI draw stop leg OR calibration cap (mutually exclusive)
 MIXING_ALERT_UNSUB = "mixing_alert_unsub"  # near-full heads-up leg for the active RODI run
 MIXING_RUNTIME = "mixing_runtime"        # sim switch states (mirrors AWC_RUNTIME)
@@ -2596,6 +2603,9 @@ def _normalise_mixing_config(config: dict[str, Any]) -> None:
             # vessel holds.
             "freshLitres": round(_awc_num(raw_mix_v.get("freshLitres"), 0, 0, mix_est_norm), 2)
             if contents == "salt" and mix_est_norm > 0 else 0.0,
+            "lowestLitres": round(_awc_num(
+                raw_mix_v.get("lowestLitres"), 0, 0, mix_vol if mix_vol > 0 else MIXING_VESSEL_MAX_L), 2),
+            "lowestSetAt": _awc_str(raw_mix_v.get("lowestSetAt"), 40),
             "levelSensorEntity": _normalise_entity_id(raw_mix_v.get("levelSensorEntity")),
         },
     }
@@ -2740,6 +2750,12 @@ def _normalise_mixing_config(config: dict[str, Any]) -> None:
     }
     if state != "idle" and raw_batch.get("drawId"):
         mix_cfg["batch"]["drawId"] = _awc_str(raw_batch.get("drawId"), 40)
+
+    # Too little water left to stir: the burst ends here, whatever took the
+    # level down, and the save that follows switches the pumps off.
+    if mix_cfg["batch"]["circulateUntil"] and mixing_engine.low_water(mix_cfg):
+        mix_cfg["batch"]["circulateUntil"] = ""
+        mix_cfg["batch"]["lastCirculatedAt"] = datetime.now(timezone.utc).isoformat()
 
     # Self-heal the stir schedule: a batch that went ready while the cadence
     # was 0 carries no nextCirculateAt, and the schedule pass arms only from
@@ -7406,6 +7422,7 @@ async def _async_save_config(
     await _async_schedule_cooling_tick(hass, entry, _config_from_entry(entry))
     await _async_setup_heater_monitor(hass, entry)
     await _async_schedule_cultures_tick(hass, entry, _config_from_entry(entry))
+    await _async_mixing_settle(hass, entry)
     # The circulation chain re-arms from its persisted stamps on every save —
     # that save-driven re-arm IS how its burst legs chain (see the scheduler).
     await _async_schedule_mixing_circulation(hass, entry, _config_from_entry(entry))
@@ -9554,6 +9571,16 @@ def _mixing_preserve_runtime(stored: Any, incoming: dict[str, Any]) -> None:
             if isinstance(stored_vessels.get(vessel_id), dict):
                 dst = incoming_vessels.setdefault(vessel_id, {})
                 _copy_runtime_fields(stored_vessels[vessel_id], dst, fields)
+        # The lowest level keeps pumps from running dry, so a client holding
+        # settings from before it was last changed must not undo it. Every
+        # change is stamped here, and an edit only counts on top of that stamp.
+        was, now_v = stored_vessels.get("mix"), incoming_vessels.get("mix")
+        if isinstance(was, dict) and isinstance(now_v, dict):
+            if was.get("lowestSetAt") and was["lowestSetAt"] != now_v.get("lowestSetAt"):
+                _copy_runtime_fields(was, now_v, ("lowestLitres", "lowestSetAt"))
+            elif (_awc_num(now_v.get("lowestLitres"), 0, 0, MIXING_VESSEL_MAX_L)
+                    != _awc_num(was.get("lowestLitres"), 0, 0, MIXING_VESSEL_MAX_L)):
+                now_v["lowestSetAt"] = datetime.now(timezone.utc).isoformat()
 
     if isinstance(stored_mix.get("batch"), dict):
         incoming_mix["batch"] = deepcopy(stored_mix["batch"])
@@ -25283,25 +25310,49 @@ def _mixing_sim_enabled(config: dict[str, Any]) -> bool:
     return bool(_mixing_cfg(config).get("simulate"))
 
 
+def _mixing_plug(config: dict[str, Any], role: str) -> str:
+    """What a role switches right now: its plug, the stand-in of a dry run
+    (which needs no real plugs at all), or nothing."""
+    if _mixing_sim_enabled(config):
+        return MIXING_SIMULATED
+    switch = _mixing_cfg(config).get("switches", {}).get(role, {})
+    return _normalise_entity_id(switch.get("switchEntity")) if isinstance(switch, dict) else ""
+
+
+def _mixing_plug_away(hass: HomeAssistant, plug: str) -> bool:
+    """Home Assistant quietly skips a plug it can't reach, so an order sent to
+    one now would only look as if it had been carried out."""
+    state = hass.states.get(plug)
+    return state is not None and str(state.state).lower() == "unavailable"
+
+
 async def _async_mixing_set_switch(
     hass: HomeAssistant, config: dict[str, Any], role: str, on: bool, context: Any
 ) -> None:
-    if on and hass.data.get(DOMAIN, {}).get("unloading"):
+    store = hass.data.setdefault(DOMAIN, {})
+    if on and store.get("unloading"):
         raise RuntimeError("OpenReef is unloading; new water runs are blocked")
-    if _mixing_sim_enabled(config):
-        # Before the entity check on purpose — a dry run needs no real plugs at all.
-        sim = hass.data.setdefault(DOMAIN, {}).setdefault(
-            MIXING_RUNTIME, {}).setdefault("simSwitches", {})
-        sim[role] = bool(on)
-        return
-    switch = _mixing_cfg(config).get("switches", {}).get(role, {})
-    entity = _normalise_entity_id(switch.get("switchEntity")) if isinstance(switch, dict) else ""
-    if not entity:
-        return
-    await hass.services.async_call(
-        "switch", "turn_on" if on else "turn_off",
-        {ATTR_ENTITY_ID: entity}, blocking=True, context=context,
-    )
+    plug = _mixing_plug(config, role)
+    running = store.setdefault(MIXING_ON, {})
+    if role in MIXING_RUN_SWITCH_ROLES:
+        if not on:
+            plug = running.get(role, plug)  # the one it switched on, whatever is bound now
+            if role in running and _mixing_plug_away(hass, plug):
+                raise HomeAssistantError(f"{plug} is not available")
+        elif plug and mixing_engine.low_water(_mixing_cfg(config)):
+            store.setdefault(MIXING_LOW_HELD, {})[role] = plug
+            return
+        elif plug:
+            running[role] = plug  # noted first: an order that fails may still have been carried out
+    if plug == MIXING_SIMULATED:
+        store.setdefault(MIXING_RUNTIME, {}).setdefault("simSwitches", {})[role] = bool(on)
+    elif plug:
+        await hass.services.async_call(
+            "switch", "turn_on" if on else "turn_off",
+            {ATTR_ENTITY_ID: plug}, blocking=True, context=context,
+        )
+    if not on:
+        running.pop(role, None)
 
 
 async def _async_mixing_stop_switches(
@@ -25330,9 +25381,13 @@ def _mixing_run_stop_roles(cfg: dict[str, Any]) -> tuple[str, ...]:
 
 
 def _clear_mixing_circ_timer(hass: HomeAssistant) -> None:
-    store = hass.data.setdefault(DOMAIN, {})
-    store.pop(MIXING_CIRC_STIRRING, None)
-    unsub = store.pop(MIXING_CIRC_UNSUB, None)
+    unsub = hass.data.setdefault(DOMAIN, {}).pop(MIXING_CIRC_UNSUB, None)
+    if unsub is not None:
+        unsub()
+
+
+def _clear_mixing_settle_timer(hass: HomeAssistant) -> None:
+    unsub = hass.data.setdefault(DOMAIN, {}).pop(MIXING_SETTLE_UNSUB, None)
     if unsub is not None:
         unsub()
 
@@ -25342,6 +25397,118 @@ def _mixing_clear_circ_stamps(batch: dict[str, Any]) -> None:
     batch["nextCirculateAt"] = ""
 
 
+async def _async_mixing_clear_stuck_notice(hass: HomeAssistant) -> None:
+    try:
+        await hass.services.async_call(
+            "persistent_notification", "dismiss",
+            {"notification_id": MIXING_STUCK_NOTICE}, blocking=False)
+    except Exception:  # noqa: BLE001 - a notice must never break a water change
+        _LOGGER.debug("Could not clear %s", MIXING_STUCK_NOTICE)
+
+
+def _mixing_roles_with_work(cfg: dict[str, Any]) -> tuple[str, ...]:
+    """The mix run's plugs that the saved batch has a use for right now."""
+    batch = cfg.get("batch") if isinstance(cfg.get("batch"), dict) else {}
+    state = str(batch.get("state") or "idle")
+    if state == "heating":
+        return ("heater",)
+    if state == "salting":
+        return MIXING_RUN_SWITCH_ROLES
+    until = _parse_datetime(batch.get("circulateUntil"))
+    if state in ("ready", "storing") and until is not None and until > datetime.now(timezone.utc):
+        return ("mixPumpA", "mixPumpB")
+    return ()
+
+
+async def _async_mixing_settle(hass: HomeAssistant, entry: OpenReefConfigEntry) -> None:
+    """Bring the mix run's plugs into line with the saved station. Off goes
+    whatever OpenReef switched on that has no work left (a batch used up in the
+    middle of a stir), whose role is on another plug by now, or that stands in
+    less water than the keeper's lowest level. What a run loses to low water it
+    gets back once there is enough, if the keeper still wants it.
+
+    Every save ends here, but only the owner of the water lock acts: nobody
+    else can have changed any of this, and an unrelated save that lands while
+    a pump is being started would judge it by the station from before the
+    start. A plug that didn't take its order is tried again every minute, and
+    the keeper hears once about one that won't go off."""
+    if getattr(_mixing_lock(hass), "owner", None) is not asyncio.current_task():
+        return
+    _clear_mixing_settle_timer(hass)
+    store = hass.data.setdefault(DOMAIN, {})
+    running = store.setdefault(MIXING_ON, {})
+    held = store.setdefault(MIXING_LOW_HELD, {})
+    told = store.setdefault(MIXING_SETTLE_TOLD, set())
+    config = _config_from_entry(entry)
+    cfg = _mixing_cfg(config)
+    low = mixing_engine.low_water(cfg)
+    with_work = _mixing_roles_with_work(cfg)
+    bound = {_mixing_plug(config, role) for role in with_work}
+    stuck_on: list[str] = []
+    stuck_off: list[str] = []
+    for role in MIXING_RUN_SWITCH_ROLES:
+        plug = running.get(role)
+        if plug and (low or role not in with_work or plug not in bound):
+            state = hass.states.get(plug)
+            if low and role in with_work and not (state is not None and state.state == "off"):
+                held[role] = plug  # one the keeper switched off by hand stays theirs
+            try:
+                await _async_mixing_set_switch(hass, config, role, False, None)
+            except Exception as err:  # noqa: BLE001 - one dead plug must not keep the others on
+                stuck_on.append(role)
+                _LOGGER.log(logging.DEBUG if role in told else logging.WARNING,
+                            "Mixing-station %s did not switch off, trying again: %s", role, err)
+        if role not in with_work:
+            held.pop(role, None)
+        elif role in held and not low:
+            plug = held[role]
+            if (plug != _mixing_plug(config, role) or not cfg.get("enabled")
+                    or (role == "heater" and not cfg.get("heat", {}).get("enabled"))):
+                held.pop(role)
+                continue
+            try:
+                if _mixing_plug_away(hass, plug):
+                    raise HomeAssistantError(f"{plug} is not available")
+                await _async_mixing_set_switch(hass, config, role, True, None)
+                held.pop(role)
+            except Exception as err:  # noqa: BLE001 - one dead plug must not keep the others off
+                stuck_off.append(role)
+                _LOGGER.log(logging.DEBUG if role in told else logging.WARNING,
+                            "Mixing-station %s did not switch back on, trying again: %s", role, err)
+    news = [MIXING_ROLE_NAMES[role] for role in stuck_on if role not in told]
+    if told and not stuck_on:
+        await _async_mixing_clear_stuck_notice(hass)
+    told.clear()
+    told.update(stuck_on, stuck_off)
+    if news:
+        names = " and ".join(news)
+        await _async_send_mode_notification(
+            hass, config, MIXING_STUCK_NOTICE, "Mixing station",
+            f"{names[0].upper()}{names[1:]} did not switch off when told to"
+            + (", and the vessel is below your lowest level" if low else "")
+            + ". Check the plug. OpenReef tries again every minute.")
+    if not told or store.get("unloading"):
+        return
+
+    async def _again(_now: datetime) -> None:
+        store.pop(MIXING_SETTLE_UNSUB, None)
+        latest = _first_entry(hass)
+        if latest is None:
+            return
+        async with _mixing_lock(hass):
+            await _async_mixing_settle(hass, latest)
+
+    store[MIXING_SETTLE_UNSUB] = async_track_point_in_time(
+        hass, _again, datetime.now(timezone.utc) + timedelta(seconds=MIXING_SETTLE_RETRY_S))
+
+
+def _mixing_low_note(config: dict[str, Any]) -> str:
+    """The tail of an activity line about a vessel now below its lowest level."""
+    low = mixing_engine.low_water(_mixing_cfg(config))
+    return (f" (below your lowest level of {low['lowestLitres']:g} L: pumps and heater stay off)"
+            if low else "")
+
+
 async def _async_schedule_mixing_circulation(
     hass: HomeAssistant, entry: OpenReefConfigEntry, config: dict[str, Any]
 ) -> None:
@@ -25349,24 +25516,17 @@ async def _async_schedule_mixing_circulation(
     stir the stored batch for circulateForMin every circulateEveryH, never
     continuously (doc §5). The callbacks only stamp-and-save; the save pass
     re-enters here and arms whichever leg the stamps now call for, which is
-    what makes the chain restart-proof: the stamps ARE the schedule. A batch
-    that left the books mid-burst (used up by a water change, say) has no
-    stamps left to arm a stop leg, so this pass stops its pumps itself."""
-    stirring = hass.data.setdefault(DOMAIN, {}).get(MIXING_CIRC_STIRRING)
+    what makes the chain restart-proof: the stamps ARE the schedule."""
     _clear_mixing_circ_timer(hass)
     cfg = _mixing_cfg(config)
     batch = cfg.get("batch") if isinstance(cfg.get("batch"), dict) else {}
     storage = cfg.get("storage") if isinstance(cfg.get("storage"), dict) else {}
     every_h = _awc_num(storage.get("circulateEveryH"), 0, 0, MIXING_CIRCULATE_EVERY_MAX_H)
-    state = str(batch.get("state") or "idle")
-    stored = state in ("ready", "storing")
+    if str(batch.get("state") or "idle") not in ("ready", "storing"):
+        return
     now = datetime.now(timezone.utc)
     store = hass.data.setdefault(DOMAIN, {})
     until = _parse_datetime(batch.get("circulateUntil"))
-    if stirring and state != "salting" and not (stored and until is not None and until > now):
-        await _async_mixing_stop_switches(hass, config, ("mixPumpA", "mixPumpB"), None)
-    if not stored:
-        return
     if until is not None and until > now:
         # A burst is in flight — arm its stop leg no matter what the cadence
         # or enabled flag says NOW: this pass just cleared the old timer, and
@@ -25381,13 +25541,11 @@ async def _async_schedule_mixing_circulation(
                     return
                 cfg2 = _config_from_entry(latest)
                 batch2 = _mixing_cfg(cfg2).get("batch", {})
-                state2 = str(batch2.get("state") or "idle")
-                if state2 == "salting":
+                if str(batch2.get("state") or "idle") not in ("ready", "storing"):
+                    await _async_mixing_settle(hass, latest)
                     return
                 await _async_mixing_stop_switches(
                     hass, cfg2, ("mixPumpA", "mixPumpB"), None)
-                if state2 not in ("ready", "storing"):
-                    return
                 stamp = datetime.now(timezone.utc)
                 batch2["circulateUntil"] = ""
                 batch2["lastCirculatedAt"] = stamp.isoformat()
@@ -25398,10 +25556,9 @@ async def _async_schedule_mixing_circulation(
                 await _async_save_config(hass, latest, cfg2)  # save re-arms the start leg
 
         store[MIXING_CIRC_UNSUB] = async_track_point_in_time(hass, _stop, until)
-        store[MIXING_CIRC_STIRRING] = True
         return
-    if not cfg.get("enabled") or every_h <= 0:
-        return
+    if not cfg.get("enabled") or every_h <= 0 or mixing_engine.low_water(cfg):
+        return  # too little water: the stamp keeps, and arms once there is enough
     next_at = _parse_datetime(batch.get("nextCirculateAt"))
     if next_at is None:
         return  # stamped when the batch goes ready; absent = nothing scheduled
@@ -25415,7 +25572,7 @@ async def _async_schedule_mixing_circulation(
             cfg2 = _config_from_entry(latest)
             mix2 = _mixing_cfg(cfg2)
             batch2 = mix2.get("batch", {})
-            if (not mix2.get("enabled")
+            if (not mix2.get("enabled") or mixing_engine.low_water(mix2)
                     or str(batch2.get("state") or "idle") not in ("ready", "storing")):
                 return
             await _async_mixing_start_burst(hass, cfg2, None)
@@ -25502,8 +25659,8 @@ def _mixing_sync_reminders(config: dict[str, Any], now: datetime, event: str) ->
 def _mixing_close_batch(hass: HomeAssistant, config: dict[str, Any]) -> None:
     """The one way a MIX RUN leaves the books: the run reset to idle, the
     keeper's retest chore stood down. A stir under way keeps its stop timer
-    until the save's schedule pass switches the pumps off, so no caller can
-    leave them running. What happens to the vessel's water is the CALLER's
+    until the caller's save switches the pumps off (_async_mixing_settle), so
+    no caller can leave them running. What happens to the vessel's water is the CALLER's
     decision (discard empties it; an exhausted debit already emptied it; a
     stopped heat run keeps its RODI)."""
     _mixing_cfg(config)["batch"] = {
@@ -25595,8 +25752,8 @@ def _mixing_debit_batch(hass: HomeAssistant, config: dict[str, Any], litres: flo
                          "the vessel stands empty", "control")
         return {"outcome": "debited", "drawnL": round(litres, 2), "remainingL": 0.0}
     _append_activity(
-        config, f"Mixing station: {litres:g} L drawn by {note} — {remaining:g} L left",
-        "control")
+        config, f"Mixing station: {litres:g} L drawn by {note} — {remaining:g} L left"
+        f"{_mixing_low_note(config)}", "control")
     return {"outcome": "debited", "drawnL": round(litres, 2), "remainingL": remaining}
 
 
@@ -26210,15 +26367,32 @@ async def _async_mixing_recover_orphaned(
     them. Fail-safe per role (doc §11): booster and heater force OFF —
     unattended, their direction is the hazard; the mixing pumps re-assert ON
     during 'salting' — circulation is the safe direction and the vessel
-    provably holds water by that stage. (RODI runs need no branch here: their
-    stamps re-arm the stop leg in the schedule pass.)"""
-    state = _mixing_cfg(_config_from_entry(entry)).get("batch", {}).get("state")
-    if state not in ("heating", "salting", "ready", "storing"):
+    provably holds water by that stage. Below the keeper's lowest level it
+    doesn't, so then all three go off, whatever the batch says and even if
+    OpenReef believes they are off already. (RODI runs need no branch here:
+    their stamps re-arm the stop leg in the schedule pass.)"""
+    before = _mixing_cfg(_config_from_entry(entry))
+    if (before.get("batch", {}).get("state") not in ("heating", "salting", "ready", "storing")
+            and not (before.get("enabled") and mixing_engine.low_water(before))):
         return
     async with _mixing_lock(hass):
         config = _config_from_entry(entry)
-        batch = _mixing_cfg(config).get("batch", {})
+        cfg = _mixing_cfg(config)
+        batch = cfg.get("batch", {})
         st = batch.get("state")
+        low = bool(cfg.get("enabled") and mixing_engine.low_water(cfg))
+        if low:
+            # Most likely off already, so no alarm about a plug that isn't
+            # answering yet this early: it gets its order when it does.
+            store = hass.data.setdefault(DOMAIN, {})
+            plugs = {role: plug for role in MIXING_RUN_SWITCH_ROLES if (plug := _mixing_plug(config, role))}
+            store.setdefault(MIXING_ON, {}).update(plugs)
+            store.setdefault(MIXING_SETTLE_TOLD, set()).update(plugs)
+            await _async_mixing_stop_switches(
+                hass, config, [r for r, plug in plugs.items() if not _mixing_plug_away(hass, plug)], None)
+            if st not in ("heating", "salting"):
+                await _async_mixing_settle(hass, entry)
+                return
         if st in ("ready", "storing"):
             # Only a restart mid-circulation-burst leaves pumps energised; the
             # cadence re-anchors from now and the schedule pass re-arms it.
@@ -26251,8 +26425,10 @@ async def _async_mixing_recover_orphaned(
             except Exception:  # noqa: BLE001 - recovery is best-effort; the clock still runs
                 _LOGGER.exception("Could not re-start the mixing pumps after a restart")
             _append_activity(
-                config, "Mixing station: restart during the mix — pumps re-started, "
-                "heater stays off", "info")
+                config, "Mixing station: restart during the mix — "
+                + ("too little water for the pumps, so they stay off, and so does the heater"
+                   if low else "pumps re-started, heater stays off"),
+                "warning" if low else "info")
         await _async_save_config(hass, entry, config)
 
 
@@ -26446,6 +26622,9 @@ async def websocket_mixing_advance(
             connection.send_error(msg["id"], "invalid_state",
                                   f"Nothing to confirm while the run is '{state}'")
             return
+        if reason := mixing_engine.low_water_reason(cfg):
+            connection.send_result(msg["id"], {"success": False, "reasons": [reason]})
+            return
         await _async_mixing_enter_stage(hass, config, "salting", connection.context(msg))
         _append_activity(
             config, "Mixing station: at temperature — salt goes in, pumps on", "control")
@@ -26528,8 +26707,8 @@ async def websocket_mixing_log_salinity(
             await _async_mixing_enter_stage(hass, config, "salting", connection.context(msg),
                                             new_dose=False)
             _append_activity(
-                config, f"Mixing station: retest {ppt:g} ppt out of band — back to mixing",
-                "warning")
+                config, f"Mixing station: retest {ppt:g} ppt out of band — back to mixing"
+                f"{_mixing_low_note(config)}", "warning")
         else:
             _append_activity(
                 config, f"Mixing station: tested {ppt:g} ppt — "
@@ -26650,7 +26829,8 @@ async def websocket_mixing_mark_used(
                              "control")
         else:
             _append_activity(
-                config, f"Mixing station: {litres:g} L used — {remaining:g} L left", "control")
+                config, f"Mixing station: {litres:g} L used — {remaining:g} L left"
+                f"{_mixing_low_note(config)}", "control")
         config = await _async_save_config(hass, entry, config)
     _mixing_send(connection, msg, hass, config)
 
@@ -26709,7 +26889,8 @@ async def websocket_mixing_set_level(
                     scaled = fresh * level / before if before > 0 else fresh
                     mix_v["freshLitres"] = round(max(0.0, min(scaled, level)), 2)
         _append_activity(
-            config, f"Mixing station: {vessel} level corrected to {litres:g} L", "control")
+            config, f"Mixing station: {vessel} level corrected to {litres:g} L"
+            f"{_mixing_low_note(config) if vessel == 'mix' and litres > 0 else ''}", "control")
         config = await _async_save_config(hass, entry, config)
     _mixing_send(connection, msg, hass, config)
 
@@ -30305,6 +30486,11 @@ def _screen_water(config: dict[str, Any], body: dict[str, Any], task: dict[str, 
     if mixing_engine.litres_left(mixing, litres) <= mixing_engine.EMPTY_L:
         raise small_screens.Refused(409, "empties_batch", "Log this one in OpenReef: it uses up the mixed saltwater, "
                                                           "which stops the mixing pump.")
+    after = deepcopy(mixing)
+    after["vessels"]["mix"]["estimatedLitres"] = mixing_engine.litres_left(mixing, litres)
+    if mixing["batch"].get("circulateUntil") and mixing_engine.low_water(after):
+        raise small_screens.Refused(409, "stops_the_stir", "Log this one in OpenReef: it takes the mixed saltwater "
+                                                           "below your lowest level, which stops the mixing pump.")
     return amount, unit
 
 
@@ -30902,8 +31088,13 @@ async def async_unload_entry(hass: HomeAssistant, entry: OpenReefConfigEntry) ->
     _nps_drain = _store.pop(NPS_DRAIN_UNSUB, None)
     if _nps_drain is not None:
         _nps_drain()
-    # The circulation chain likewise: its stamps re-arm it on the next setup.
+    # The circulation chain likewise: its stamps re-arm it on the next setup,
+    # which also puts a mix run's plugs back as they should be.
     _clear_mixing_circ_timer(hass)
+    _clear_mixing_settle_timer(hass)
+    _store.pop(MIXING_ON, None)
+    _store.pop(MIXING_LOW_HELD, None)
+    _store.pop(MIXING_SETTLE_TOLD, None)
     # RODI draws were interrupted without credit above; a stopped calibration
     # retains its measurement window for the next setup.
     _mixing_rodi = _store.pop(MIXING_RODI_UNSUB, None)
