@@ -1871,7 +1871,9 @@ Owner's guide: [brine-colony.md](brine-colony.md).
   changed. `ENRICH_DEFAULT_HOURS` (12, from Selcon's 1–12 h) and
   `ENRICH_JOIN_MIN_H` (6) keep their values.
 - **Brine Shrimp Feed** joins `PRODUCT_LIBRARY` as a `culture_feed` with no
-  dose, shelf clock or particle size, because its page gives none.
+  dose or particle size, because its page gives none. Its page says to use it
+  within three months of delivery. That is not an opened-bottle clock, so the
+  shelf clock stays unset and the note carries the sentence.
 
-Tests: `test_brine_resolve.py` (18), `test_enrichment_guide.py` (11),
-`test_panel_nps.mjs` (17 new).
+Tests: `test_brine_resolve.py` (24), `test_enrichment_guide.py` (11),
+`test_panel_nps.mjs` (18 new).

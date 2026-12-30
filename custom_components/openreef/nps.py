@@ -76,9 +76,10 @@ PRODUCT_LIBRARY: tuple[dict[str, Any], ...] = (
      "particleUmMin": 1, "particleUmMax": 20,
      "notes": "The Tigriopus tub's food — feed to a Granny Smith apple-skin green, half rate in "
               "week one, again when it clears."},
-    # Read on reefphyto.co.uk/products/brine-shrimp-feed, 2026-12-29. The page
-    # gives no dose in ml, no opened-bottle clock and no particle size, so
-    # none is set here (0 = no figure).
+    # Read on reefphyto.co.uk/products/brine-shrimp-feed, 2026-12-29 and
+    # 2026-12-30. The page gives no dose in ml and no particle size, and its
+    # three months run from delivery, not from opening, so none is set here
+    # (0 = no figure).
     {"name": "Brine Shrimp Feed", "brand": "Reefphyto", "category": "phyto",
      "feedingUse": "culture_feed",
      "bottleMl": 50, "shelfLifeDaysOpened": 0, "refrigerated": True, "stirDaily": True,
@@ -86,7 +87,8 @@ PRODUCT_LIBRARY: tuple[dict[str, Any], ...] = (
      "notes": "The brine shrimp colony's food: a microalgae concentrate for raising brine shrimp "
               "to adult in about two weeks at 25–28 °C. Their page: feed daily 'at a dose that "
               "keeps the culture water lightly but not densely coloured'. It gives no dose in "
-              "ml, so go by the colour. Refrigerate and shake. Sold in 30, 50 and 100 ml."},
+              "ml, so go by the colour. Their page: 'store refrigerated and use within three "
+              "months of delivery'. Shake before use. Sold in 30, 50 and 100 ml."},
     # Read on reefphyto.co.uk/products/rotifer-artemia-enrichment, 2026-12-29:
     # "Use 1–5 drops per 3 litres of culture water, adding enough within this
     # range to turn the water a light brown colour." "Allow 2–4 hours for

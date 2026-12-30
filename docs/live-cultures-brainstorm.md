@@ -891,7 +891,7 @@ a rinse. From 0.7.250:
 - The `drops` setting still counts drops per portion for the bottle's ledger. The page's range is
   per 3 litres, so a small soak tub needs fewer than the range reads; go by the light brown colour.
 
-Tests: `test_brine_colony.py` (35), `test_enrichment_guide.py` (11), `test_panel_cultures.mjs`
-(10 new). Two assertions in `test_cultures.py` that listed the species by name now include the new
+Tests: `test_brine_colony.py` (42), `test_enrichment_guide.py` (11), `test_panel_cultures.mjs`
+(14 new). Two assertions in `test_cultures.py` that listed the species by name now include the new
 one, and one that held the 6 h default now holds 4. `test_cultures_audit.py` held the same default
 in one soak-end time.

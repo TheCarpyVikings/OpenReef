@@ -141,7 +141,8 @@ also start again in another vessel.
   Its page describes a microalgae concentrate for raising brine shrimp to adult
   in about two weeks at 25–28 °C, fed daily "at a dose that keeps the culture
   water lightly but not densely coloured". It gives no dose in ml, so OpenReef
-  gives none. Refrigerate and shake.
+  gives none. The page says to "store refrigerated and use within three months
+  of delivery". Shake before use.
 - **Reefphyto Rotifer & Artemia Enrichment.** Its page says 1–5 drops per
   3 litres, enough to turn the water a light brown, 4–6 hours for *Artemia* and
   2–4 hours for rotifers, "Do not rinse before feeding", and "Use for pre-feed

@@ -43,6 +43,7 @@ class Library(unittest.TestCase):
         self.assertEqual((feed["shelfLifeDaysOpened"], feed["particleUmMin"], feed["particleUmMax"]), (0, 0, 0))
         self.assertNotIn("doseGuide", feed)
         self.assertIn("lightly but not densely coloured", feed["notes"])
+        self.assertIn("use within three months of delivery", feed["notes"])
         self.assertEqual(cultures.species_preset("brine_adult")["feedProduct"], feed["name"])
 
     def test_the_enrichment_note_says_what_the_page_says(self):
