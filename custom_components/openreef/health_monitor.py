@@ -125,18 +125,19 @@ class Monitor:
         if self._settle_until is not None:
             self._beat()
 
-    def _config(self) -> dict[str, Any]:
+    def config(self) -> dict[str, Any]:
+        """The settings as they stand, worked out once per change. Not to be altered."""
         raw = self.entry.options.get(self._settings_key)
         if self._cached is None or self._cached[0] is not raw:
             self._cached = (raw, self._normalise())
         return self._cached[1]
 
     def _sensors(self) -> dict[str, Mapping[str, Any]]:
-        return {sensor_id: sensor for sensor_id, sensor in self._config()["sensors"].items()
+        return {sensor_id: sensor for sensor_id, sensor in self.config()["sensors"].items()
                 if sensor.get("enabled") and sensor.get("entity_id")}
 
     def _switches(self) -> set[str]:
-        return {item["switch_entity_id"] for item in self._config()["equipment"].values()
+        return {item["switch_entity_id"] for item in self.config()["equipment"].values()
                 if item.get("armed") and item.get("switch_entity_id")}
 
     @callback
@@ -179,7 +180,7 @@ class Monitor:
         self._scored_at = monotonic()
         now = dt_util.now()
         try:
-            answer = self._answer(self._config(), self._trends(), now)
+            answer = self._answer(self.config(), self._trends(), now)
             if answer["seen"]:
                 self._record(answer, now)
         except Exception:
@@ -210,7 +211,7 @@ class Monitor:
         return {sensor_id: sensor for sensor_id, sensor in self._sensors().items() if sensor.get("kind") != "binary"}
 
     def _trends(self) -> dict[str, dict[str, Any]]:
-        profile = health.tank_profile(self._config())
+        profile = health.tank_profile(self.config())
         return {sensor_id: health.analyse_trend(sensor_id, sensor, *self._history[sensor["entity_id"]][:2], profile)
                 for sensor_id, sensor in self._trend_sensors().items() if sensor["entity_id"] in self._history}
 
