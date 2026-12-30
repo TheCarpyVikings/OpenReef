@@ -175,7 +175,12 @@ def _mode(config: Mapping[str, Any]) -> tuple[str, str]:
     return active, label.strip() if isinstance(label, str) and label.strip() else known[active]
 
 
-def _digits(sensor_id: str) -> int:
+def mode_name(config: Mapping[str, Any]) -> str:
+    return _mode(config)[1]
+
+
+def sensor_digits(sensor_id: str) -> int:
+    """The decimals the panel shows."""
     if sensor_id in ("ph", "alkalinity", "nitrate", "dissolved_oxygen"):
         return 2
     if sensor_id == "phosphate":
@@ -267,7 +272,7 @@ def analyse_trend(sensor_id: str, sensor: Mapping[str, Any], points: list[dict[s
         return learning(sensor_id, sensor)
     rule = TREND_RULES.get(sensor_id)
     unit = f" {sensor['unit']}" if sensor.get("unit") else ""
-    digits = _digits(sensor_id)
+    digits = sensor_digits(sensor_id)
     values = [point["value"] for point in points]
     delta = abs(values[-1] - values[0])
     swing = max(values) - min(values)
@@ -365,7 +370,7 @@ def _sensor_alert(sensor_id: str, sensor: Mapping[str, Any], status: str, state:
     if sensor.get("kind") == "binary":
         return f"{label} active", f"{entity or 'Sensor'} reports {str(state).replace('_', ' ')}"
     unit = sensor.get("unit") or ""
-    reading = fixed(parse_float(state) or 0.0, _digits(sensor_id))
+    reading = fixed(parse_float(state) or 0.0, sensor_digits(sensor_id))
     span = f"{_text(sensor.get('min'))} - {_text(sensor.get('max'))} {unit}".strip()
     return (f"{label} {'outside range' if status == 'critical' else 'near threshold'}",
             f"{reading} {unit} · target {span}")

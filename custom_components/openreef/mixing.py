@@ -257,6 +257,15 @@ def mix_vessel_litres(cfg: Any) -> float:
     return min(litres, vol) if vol > 0 else litres
 
 
+EMPTY_L = 0.05  # a vessel left with this or less counts as empty, and its batch as used up
+
+
+def litres_left(cfg: Any, litres: float) -> float:
+    """What a draw leaves in the mix vessel. 2 dp: the hatchery's draws are sub-litre
+    (a 0.5 L cone, a 750 ml container) and must not round to the nearest 100 ml."""
+    return round(max(0.0, mix_vessel_litres(cfg) - litres), 2)
+
+
 def mix_vessel_fresh_litres(cfg: Any) -> float:
     """Fresh RODI that has landed ON standing saltwater since the batch was
     last salted (doc §32) — the litres the next dose is for. The vessel's own

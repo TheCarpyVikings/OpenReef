@@ -1,6 +1,6 @@
 /**
  * Settings tab structure (Stage A of docs/settings-audit-2026-09-13.md):
- * thirty sections file under six groups in nav-rail order with jump chips;
+ * the sections file under six groups in nav-rail order with jump chips;
  * the "How this works" block is closed by default and remembers its toggle;
  * operations that already live on a feature tab are no longer duplicated in
  * Settings. Section CONTENT is pinned by each feature's own suite — what is
@@ -16,7 +16,7 @@ const SECTION_METHODS = ["_profileSettings", "_guideSettings", "_missionSettings
   "_npsSettings", "_hatcherySettings", "_culturesSettings", "_equipmentSettings", "_cameraSettings", "_captureSettings",
   "_timelapseSettings", "_overlaySettings", "_feedWatchSettings", "_visionSettings", "_pulseSettings", "_diagramSettings", "_coralsSettings",
   "_modePreviewSettings", "_alertsSettings", "_lightingScheduleSettings", "_interlockSettings", "_energySettings",
-  "_systemCheckSettings", "_backupRestoreSettings"];
+  "_smallScreensSettings", "_systemCheckSettings", "_backupRestoreSettings"];
 
 async function shell() {
   const panel = await makePanel({});

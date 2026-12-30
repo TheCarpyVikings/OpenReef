@@ -230,6 +230,7 @@ from .const import (
     TIMELAPSE_MAX_DAYS,
     TIMELAPSE_MIN_CADENCE,
     TIMELAPSE_SUBDIR,
+    salinity_ppt_to_sg,
     salinity_sg_to_ppt,
     salinity_value_looks_like_sg,
 )
@@ -247,6 +248,7 @@ from . import health_monitor
 from . import heater_health as heater_engine
 from . import heater_monitor
 from . import nps as nps_engine
+from . import small_screens
 from . import feeding as feeding_engine
 from . import spawning
 from . import vision
@@ -314,6 +316,9 @@ WEEK_DAYS = {"mon", "tue", "wed", "thu", "fri", "sat", "sun"}
 MODE_TIMER_UNSUB = "mode_timer_unsub"
 MODE_SCHEDULE_UNSUB = "mode_schedule_unsub"
 CONFIG_UPDATED_EVENT = f"{DOMAIN}_config_updated"
+# A small screen logged something. Not CONFIG_UPDATED_EVENT: an open panel answers
+# that one with a full get_config, whose alert sync can switch the siren.
+RECORDS_UPDATED_EVENT = f"{DOMAIN}_records_updated"
 ATO_DUTY_CYCLE_UNSUB = "ato_duty_cycle_unsub"
 ATO_DUTY_CYCLE_OFF_UNSUB = "ato_duty_cycle_off_unsub"
 ATO_DUTY_CYCLE_LAST = "ato_duty_cycle_last"
@@ -3728,6 +3733,8 @@ def _normalise_core_config(settings: Any) -> dict[str, Any]:
                 }
                 if display_unit:
                     entry["displayUnit"] = display_unit
+                if _parse_datetime(item.get("loggedAt")) is not None:
+                    entry["loggedAt"] = item["loggedAt"]
                 safe_entries.append(entry)
             normalised_readings[parameter] = _newest_readings(safe_entries)
         config["manualReadings"] = normalised_readings
@@ -3915,6 +3922,9 @@ def _normalise_core_config(settings: Any) -> dict[str, Any]:
             draw = item.get("draw")
             if isinstance(draw, dict) and (drawn := _awc_num(draw.get("litres"), 0, 0, MIXING_VESSEL_MAX_L)) > 0:
                 safe_entry["draw"] = {"litres": round(drawn, 2), "batch": _awc_str(draw.get("batch"), 40)}
+            # When a small screen logged it, whatever time it was given.
+            if _parse_datetime(item.get("loggedAt")) is not None:
+                safe_entry["loggedAt"] = item["loggedAt"]
             safe.append(safe_entry)
         if safe:
             completions[task_id] = safe
@@ -5847,9 +5857,15 @@ async def _async_sync_alert_notifications(
             blocking=False,
         )
 
-    # Maintenance reminders — in-HA persistent notifications for due/overdue tasks.
-    # Idempotent + re-synced on every save, so marking a task done clears it instantly.
-    # The once-daily phone push is fired separately by _handle_maintenance_reminder.
+    await _async_sync_maintenance_notifications(hass, config)
+    return changed
+
+
+async def _async_sync_maintenance_notifications(hass: HomeAssistant, config: dict[str, Any]) -> None:
+    """Maintenance reminders — in-HA persistent notifications for due/overdue tasks.
+
+    Idempotent + re-synced on every save, so marking a task done clears it instantly.
+    The once-daily phone push is fired separately by _handle_maintenance_reminder."""
     maintenance = config.get("maintenance", {})
     reminders = maintenance.get("reminders", {}) if isinstance(maintenance, dict) else {}
     maint_tasks = maintenance.get("tasks", {}) if isinstance(maintenance, dict) else {}
@@ -5886,8 +5902,6 @@ async def _async_sync_alert_notifications(
             },
             blocking=False,
         )
-
-    return changed
 
 
 async def _async_toggle_escalation_outputs(
@@ -7238,6 +7252,7 @@ def _preserve_unowned_automation(
     stored_maintenance = (entry.options.get(CONF_SETTINGS) or {}).get("maintenance")
     if isinstance(stored_maintenance, dict) and isinstance(config.get("maintenance"), dict):
         _maintenance_keep_taken_back(stored_maintenance, config["maintenance"])
+    _merge_screen_records(entry.options.get(CONF_SETTINGS), config)
     try:
         task = asyncio.current_task()
     except RuntimeError:  # synchronous bookkeeping outside an event loop
@@ -7310,11 +7325,12 @@ def _persist_alert_bookkeeping(
     )
 
 
-async def _async_save_config(
+def _prepare_save(
     hass: HomeAssistant, entry: OpenReefConfigEntry, config: dict[str, Any], *,
     feeding_changed: bool = False,
     feeding_rotation_changed: bool = False,
 ) -> dict[str, Any]:
+    """The settings to store for ``config``: other owners' records kept, checked and stamped."""
     _preserve_unowned_automation(hass, entry, config)
     _feeding_capture(entry.options.get(CONF_SETTINGS), config, preserve_foods=not feeding_changed,
                      rotation_changed=feeding_rotation_changed)
@@ -7337,6 +7353,29 @@ async def _async_save_config(
         _awc_cfg(normalised).setdefault("state", {})["scheduleArmedAt"] = (
             datetime.now(timezone.utc).isoformat()
         )
+    return normalised
+
+
+async def _async_save_records(hass: HomeAssistant, entry: OpenReefConfigEntry, config: dict[str, Any]) -> dict[str, Any]:
+    """Store a job or test result from a small screen, and stop there.
+
+    ``_async_save_config`` goes on to re-arm every timer, run the ATO's duty check, write to
+    the dosing pumps, switch the alert siren and take pictures. A small screen's key may cause
+    none of that, so this only clears the job's reminder and tells open panels to look again."""
+    normalised = _prepare_save(hass, entry, config)
+    hass.config_entries.async_update_entry(entry, options={**entry.options, CONF_SETTINGS: normalised})
+    await _async_sync_maintenance_notifications(hass, normalised)
+    _fire_event(hass, RECORDS_UPDATED_EVENT, {"entry_id": entry.entry_id})
+    return normalised
+
+
+async def _async_save_config(
+    hass: HomeAssistant, entry: OpenReefConfigEntry, config: dict[str, Any], *,
+    feeding_changed: bool = False,
+    feeding_rotation_changed: bool = False,
+) -> dict[str, Any]:
+    normalised = _prepare_save(hass, entry, config, feeding_changed=feeding_changed,
+                               feeding_rotation_changed=feeding_rotation_changed)
     transitions = _sync_alert_state(hass, normalised)
     _trust_check_summary(hass, normalised, update=True)
     options = dict(entry.options)
@@ -9925,6 +9964,40 @@ def _maintenance_keep_draws(stored: dict[str, Any], incoming: Any) -> None:
                 row["draw"] = dict(draws[row["id"]])
 
 
+def _merge_screen_records(stored: Any, incoming: dict[str, Any]) -> None:
+    """Put back what a small screen logged after ``incoming`` was read, in place.
+
+    Unlike ``_merge_recent_completions`` this goes by when the entry was LOGGED, so one
+    with an earlier time on it survives too, and it covers test results. An entry the
+    client could see and no longer has was deleted, and stays deleted."""
+    stored = stored if isinstance(stored, dict) else {}
+    maintenance = stored.get("maintenance") if isinstance(stored.get("maintenance"), dict) else {}
+    held = incoming.get("maintenance") if isinstance(incoming.get("maintenance"), dict) else {}
+    synced = _parse_datetime(held.get("completionsSyncedAt"))
+    taken_back = {str(row.get("id")) for row in _maintenance_rows(maintenance.get("takenBack"))}
+    for source, newest_first in ((maintenance.get("completions"), True), (stored.get("manualReadings"), False)):
+        for name, rows in (source.items() if isinstance(source, dict) else ()):
+            late = [row for row in _maintenance_rows(rows)
+                    if (at := _parse_datetime(row.get("loggedAt"))) is not None and (synced is None or at >= synced)
+                    and row.get("id") not in taken_back]
+            if not late:
+                continue
+            if newest_first:
+                into = _dict_at(_dict_at(incoming, "maintenance"), "completions")
+            else:
+                into = _dict_at(incoming, "manualReadings")
+            kept = into[name] = into[name] if isinstance(into.get(name), list) else []
+            have = {row.get("id") for row in _maintenance_rows(kept)}
+            late = [deepcopy(row) for row in late if row.get("id") not in have]
+            kept[:] = late + kept if newest_first else kept + late
+
+
+def _dict_at(parent: dict[str, Any], key: str) -> dict[str, Any]:
+    if not isinstance(parent.get(key), dict):
+        parent[key] = {}
+    return parent[key]
+
+
 def _merge_recent_completions(stored: Any, incoming: dict[str, Any]) -> None:
     """Protect completions the client's snapshot predates, in place on ``incoming``.
 
@@ -11730,6 +11803,36 @@ def _manual_reading_unit(parameter: str, value: float, given: str, own: str) -> 
     )
 
 
+def _manual_test_unit(config: dict[str, Any], parameter: str) -> str:
+    sensor = config.get("sensors", {}).get(parameter, {})
+    return sensor.get("unit") or MVP_SENSORS.get(parameter, {}).get("unit", "")
+
+
+def _manual_reading_apply(config: dict[str, Any], parameter: str, value: float, *, given_time: str = "",
+                          given_unit: str = "", source: str = "", notes: str = "",
+                          screen: dict[str, str] | None = None) -> None:
+    """Add one test result to ``config``. ``screen`` is the small screen's own marks on it."""
+    readings = config.setdefault("manualReadings", {})
+    if not isinstance(readings, dict):
+        readings = {}
+        config["manualReadings"] = readings
+    timestamp = _manual_reading_time(given_time) if given_time else datetime.now(timezone.utc).isoformat()
+    unit = _manual_test_unit(config, parameter)
+    if given_unit:
+        unit = _manual_reading_unit(parameter, value, given_unit, unit)
+    readings.setdefault(parameter, []).append(
+        {
+            "id": f"{parameter}:{timestamp}:{len(readings.get(parameter, []))}",
+            "timestamp": timestamp,
+            "value": value,
+            "unit": unit,
+            "source": source,
+            "notes": notes,
+            **(screen or {}),
+        }
+    )
+
+
 async def _handle_record_manual_reading(
     hass: HomeAssistant, call: ServiceCall
 ) -> None:
@@ -11738,45 +11841,27 @@ async def _handle_record_manual_reading(
         raise HomeAssistantError("OpenReef is not configured")
 
     config = _config_from_entry(entry)
-    readings = config.setdefault("manualReadings", {})
-    if not isinstance(readings, dict):
-        readings = {}
-        config["manualReadings"] = readings
-
     parameter = call.data["parameter"]
     if parameter not in MANUAL_TEST_PARAMETERS:
         raise ServiceValidationError(f"Unsupported OpenReef manual test parameter: {parameter}")
-    given_time = call.data.get("timestamp") or call.data.get("date")
-    timestamp = _manual_reading_time(given_time) if given_time else datetime.now(timezone.utc).isoformat()
-    sensor = config.get("sensors", {}).get(parameter, {})
-    unit = sensor.get("unit") or MVP_SENSORS.get(parameter, {}).get("unit", "")
-    if call.data.get("unit"):
-        unit = _manual_reading_unit(parameter, call.data["value"], call.data["unit"], unit)
-    source = call.data.get("source") or ""
-    notes = call.data.get("notes") or ""
-    readings.setdefault(parameter, []).append(
-        {
-            "id": f"{parameter}:{timestamp}:{len(readings.get(parameter, []))}",
-            "timestamp": timestamp,
-            "value": call.data["value"],
-            "unit": unit,
-            "source": source,
-            "notes": notes,
-        }
-    )
-
+    _manual_reading_apply(
+        config, parameter, call.data["value"], given_time=call.data.get("timestamp") or call.data.get("date") or "",
+        given_unit=call.data.get("unit") or "", source=call.data.get("source") or "",
+        notes=call.data.get("notes") or "")
     await _async_save_config(hass, entry, config)
 
 
 def _maintenance_complete_apply(hass: Any, config: dict[str, Any], entry_id: Any, task_id: str, *,
                                 timestamp: Any = None, notes: Any = "", volume: Any = None,
                                 volume_unit: Any = None, new_water: Any = None,
-                                source: str = "service") -> tuple[tuple[str, str] | None, dict[str, Any]]:
+                                source: str = "service", where: str = "",
+                                screen: dict[str, str] | None = None) -> tuple[tuple[str, str] | None, dict[str, Any]]:
     """Log a maintenance task done straight into the stored config — the
     completion entry, the activity line, the done event, the vessel debit.
-    Shared by the record_task_completion service and the digest push's
-    "Done" button (0.7.140). Returns (refusal, entry), the refusal being
-    (code, message)."""
+    Shared by the record_task_completion service, the digest push's "Done"
+    button (0.7.140) and the small screens, whose own marks on the entry are
+    ``screen``. ``where`` ends the activity line. Returns (refusal, entry), the
+    refusal being (code, message)."""
     maintenance = config.setdefault("maintenance", {})
     if not isinstance(maintenance, dict):
         maintenance = {}
@@ -11797,6 +11882,7 @@ def _maintenance_complete_apply(hass: Any, config: dict[str, Any], entry_id: Any
         "id": _maintenance_entry_id(task_id, timestamp),
         "timestamp": timestamp,
         "notes": str(notes or ""),
+        **(screen or {}),
     }
     if isinstance(volume, (int, float)) and not isinstance(volume, bool):
         completion["volume"] = round(float(volume), 2)
@@ -11815,7 +11901,7 @@ def _maintenance_complete_apply(hass: Any, config: dict[str, Any], entry_id: Any
     entries.insert(0, completion)
     label = tasks[task_id].get("label", task_id) if isinstance(tasks[task_id], dict) else task_id
     _append_activity(
-        config, f"Maintenance done: {label}" + (" (from the phone)" if source == "phone" else ""),
+        config, f"Maintenance done: {label}" + (" (from the phone)" if source == "phone" else where),
         "control")
     _fire_event(hass, MAINTENANCE_DONE_EVENT,
                 _maintenance_done_payload(entry_id, task_id, task_cfg, completion, source))
@@ -11828,7 +11914,7 @@ def _maintenance_complete_apply(hass: Any, config: dict[str, Any], entry_id: Any
     return None, completion
 
 
-def _maintenance_take_back(config: dict[str, Any], entry_id: str) -> dict[str, Any]:
+def _maintenance_take_back(config: dict[str, Any], entry_id: str, where: str = "") -> dict[str, Any]:
     """Undo one logged job. The id goes on a list that every save respects, so
     the job stays gone whoever still holds a copy of it."""
     maintenance = config["maintenance"]
@@ -11857,7 +11943,7 @@ def _maintenance_take_back(config: dict[str, Any], entry_id: str) -> dict[str, A
     water = f", {returned:g} L put back in the mix vessel" if returned else ""
     if kept:
         water += f", {kept:g} L not put back because {why}"
-    _append_activity(config, f"Maintenance taken back: {label}{water}", "warning" if kept else "control")
+    _append_activity(config, f"Maintenance taken back: {label}{where}{water}", "warning" if kept else "control")
     return {"entry_id": entry_id, "label": label, "timestamp": entry["timestamp"], "taken_back": True,
             "litres_returned": round(returned, 2), "message": f"{label} taken back{water}."}
 
@@ -11927,7 +12013,11 @@ async def websocket_maintenance_take_back(
     connection.send_result(msg["id"], {"result": result, "config": config})
 
 
-@websocket_api.websocket_command({vol.Required("type"): "openreef/get_config"})
+@websocket_api.websocket_command({
+    vol.Required("type"): "openreef/get_config",
+    # Only read: what a panel asks for when a small screen has logged something.
+    vol.Optional("quiet", default=False): bool,
+})
 @websocket_api.async_response
 async def websocket_get_config(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
@@ -11935,8 +12025,9 @@ async def websocket_get_config(
     """Return the current OpenReef core configuration."""
     entry = _first_entry(hass)
     config = _config_from_entry(entry)
-    trust_check = _trust_check_summary(hass, config, update=True)
-    if entry is not None:
+    quiet = msg.get("quiet", False)
+    trust_check = _trust_check_summary(hass, config, update=not quiet)
+    if entry is not None and not quiet:
         _sync_alert_state(hass, config)
         _persist_entry_config(hass, entry, config)
         escalation_before = deepcopy(config.get("alertEscalation") or {})
@@ -13715,6 +13806,10 @@ def _sanitize_imported_config(incoming: dict[str, Any], current: dict[str, Any])
     for key in _EXPORT_STRIP_KEYS:
         if key in current:
             incoming[key] = deepcopy(current[key])
+    if isinstance(incoming.get("maintenance"), dict):
+        # A restore replaces the records. Read as an old panel's save, the backup
+        # would be given back what a small screen logged since it was made.
+        incoming["maintenance"]["completionsSyncedAt"] = datetime.now(timezone.utc).isoformat()
 
 
 @websocket_api.websocket_command({vol.Required("type"): "openreef/config_export"})
@@ -25467,12 +25562,10 @@ def _mixing_debit_batch(hass: HomeAssistant, config: dict[str, Any], litres: flo
             return {"outcome": "untested"}
         return {"outcome": "no_water"}
     available = mixing_engine.mix_vessel_litres(cfg)
-    # 2 dp: the hatchery's draws are sub-litre (a 0.5 L cone, a 750 ml
-    # container) and must not round to the nearest 100 ml on the ledger.
-    remaining = round(max(0.0, available - litres), 2)
+    remaining = mixing_engine.litres_left(cfg, litres)
     mix_v = cfg.setdefault("vessels", {}).setdefault("mix", {})
     mix_v["estimatedLitres"] = remaining
-    if remaining <= 0.05:
+    if remaining <= mixing_engine.EMPTY_L:
         shortfall = round(litres - available, 2)
         _mixing_empty_vessel(cfg)
         _mixing_close_batch(hass, config)
@@ -29982,9 +30075,393 @@ async def websocket_vision_summary(
     )
 
 
+# --- Small screens: what a key can ask for (docs/small-screens.md) --------------------------
+#
+# A key never switches anything. These four requests read the settings, or add a job or a
+# test result through the same code as the panel and the services, saved by
+# ``_async_save_records``. Anything that could go on to stop or start a pump is refused.
+
+SCREEN_SHAPE = 1  # the look answer's shape; a new field keeps it, a changed one does not
+SCREEN_KIT_MAX = 40
+#: Highest result worth believing, in OpenReef's usual unit for the test.
+SCREEN_TEST_MAX = {"alkalinity": 40, "calcium": 2000, "magnesium": 5000, "nitrate": 1000,
+                   "phosphate": 50, "salinity": 100, "ph": 14, "temp": 60}
+SCREEN_ALERT_ORDER = {"critical": 0, "warning": 1}
+SCREEN_JOB_WORDS = {"ok": "ok", "warning": "due", "critical": "overdue"}
+
+
+def _screen_time(value: Any) -> str | None:
+    at = _parse_datetime(value) if isinstance(value, str) else value
+    return at.astimezone(timezone.utc).isoformat(timespec="seconds") if at is not None else None
+
+
+def _screen_readings(hass: HomeAssistant, config: dict[str, Any], now_local: datetime) -> list[dict[str, Any]]:
+    stale_after = timedelta(minutes=int((config.get("sensorHealth") or {}).get("staleAfterMinutes", 180)))
+    unmuted = {**config, "alerts": {**(config.get("alerts") or {}), "muteUntil": {}}}
+    readings = []
+    for sensor_id, sensor in (config.get("sensors") or {}).items():
+        if not isinstance(sensor, dict) or not sensor.get("enabled"):
+            continue
+        entity_id = _normalise_entity_id(sensor.get("entity_id"))
+        state = hass.states.get(entity_id) if entity_id else None
+        said = state.state if state is not None else None
+        low_expected = _sensor_low_suppressed(config, sensor, now_local)
+        status = health_engine.sensor_status(sensor_id, sensor, said, config, now_local, low_expected=low_expected)
+        # Muting hides the colour, not whether the reading is in range.
+        truth = health_engine.sensor_status(sensor_id, {**sensor, "alertsEnabled": True}, said, unmuted,
+                                            now_local, low_expected=low_expected)
+        binary = sensor.get("kind") == "binary"
+        value: Any = None
+        if truth != "unknown":
+            value = (str(said).replace("_", " ") if binary else
+                     float(health_engine.fixed(health_engine.parse_float(said), health_engine.sensor_digits(sensor_id))))
+        updated = _state_timestamp(state, "last_updated") if value is not None else None
+        age = max(timedelta(0), now_local - updated) if updated is not None else None
+        readings.append({
+            "id": sensor_id, "name": str(sensor.get("label") or sensor_id), "value": value,
+            "unit": "" if binary else str(sensor.get("unit") or ""), "status": status,
+            "inRange": {"ok": True, "warning": None if binary else True, "critical": False}.get(truth),
+            "ageSeconds": int(age.total_seconds()) if age is not None else None,
+            # A float switch or leak sensor says nothing for months when all is well.
+            "stale": None if age is None else not binary and age > stale_after,
+        })
+    return readings
+
+
+def _screen_alerts(hass: HomeAssistant, config: dict[str, Any], now_local: datetime) -> list[dict[str, Any]]:
+    # Working alerts out notes values as it goes. It notes them on this copy.
+    private = {**config, "alerts": deepcopy(config.get("alerts") or {}),
+               "sensorHealth": deepcopy(config.get("sensorHealth") or {})}
+    latest: dict[str, dict[str, Any]] = {}
+    for row in private["alerts"].get("history") or []:  # newest first
+        latest.setdefault(row.get("sensor_id"), row)
+    alerts = []
+    for item in _active_alert_items(hass, private, now_local=now_local):
+        row = latest.get(item["id"]) or {}
+        since = row.get("timestamp") if row.get("state") == item["severity"] else None
+        alerts.append({"title": item["title"], "severity": item["severity"], "since": _screen_time(since)})
+    return sorted(alerts, key=lambda alert: SCREEN_ALERT_ORDER.get(alert["severity"], 2))
+
+
+def _screen_can_tick(task_id: str) -> bool:
+    """Hatchery, culture, food, feeding and dosing-line jobs are done where they are recorded:
+    there the tap also moves a clock, a bottle or a pump card, and a plain tick would not."""
+    return not _maintenance_task_source(task_id) and task_id != MAINTENANCE_HAND_FEED_TASK_ID
+
+
+def _screen_tasks(config: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    maintenance = config.get("maintenance") or {}
+    if not maintenance.get("enabled", True):
+        return {}
+    return {str(task_id): task for task_id, task in (maintenance.get("tasks") or {}).items()
+            if isinstance(task, dict) and task.get("enabled")}
+
+
+def _screen_jobs(config: dict[str, Any], now_local: datetime) -> list[dict[str, Any]]:
+    maintenance = config.get("maintenance") or {}
+    last_done = {task_id: at for task_id, rows in (maintenance.get("completions") or {}).items()
+                 if (at := _maintenance_last_done(rows)) is not None}
+    # The due rules only ask when a job was last done. Handing them that one entry each
+    # saves reading a full history three times over.
+    config = {**config, "maintenance": {**maintenance, "completions": {
+        task_id: [{"timestamp": at.isoformat()}] for task_id, at in last_done.items()}}}
+    due = {item["id"]: item["severity"] for item in _maintenance_due_items(config, now_local)}
+    jobs = []
+    for task_id, task in _screen_tasks(config).items():
+        at, _state = _maintenance_next_due_at(config, task_id, task, now_local)
+        can_tick = _screen_can_tick(task_id)
+        jobs.append({
+            "id": task_id, "name": str(task.get("label") or task_id),
+            "state": SCREEN_JOB_WORDS[due.get(task_id, "ok")],
+            "lastDone": _screen_time(last_done.get(task_id)),
+            "nextDue": None if task_id in due else _screen_time(at),
+            "canTick": can_tick, "takesWater": can_tick and bool(task.get("logsVolume")),
+        })
+    return jobs
+
+
+def _screen_result(config: dict[str, Any], test_id: str, row: dict[str, Any], *, rounded: bool) -> dict[str, Any]:
+    """A saved result as the panel words it: a salinity logged as SG is shown as SG."""
+    value, unit, digits = float(row["value"]), str(row.get("unit") or ""), health_engine.sensor_digits(test_id)
+    if test_id == "salinity" and row.get("displayUnit") == "SG":
+        value, unit, digits = round(salinity_ppt_to_sg(value), 4), "SG", 4
+    return {"value": float(health_engine.fixed(value, digits)) if rounded else value,
+            "unit": unit or _screen_test_unit(config, test_id), "at": _screen_time(row["timestamp"])}
+
+
+def _screen_test_unit(config: dict[str, Any], test_id: str) -> str:
+    # Results are kept in ppt whatever the probe reads in.
+    return MVP_SENSORS["salinity"]["unit"] if test_id == "salinity" else _manual_test_unit(config, test_id)
+
+
+def _screen_tests(config: dict[str, Any]) -> list[dict[str, Any]]:
+    oldest = datetime.min.replace(tzinfo=timezone.utc)
+    tests = []
+    for test_id, name in health_engine.MANUAL_TESTS.items():
+        rows = (config.get("manualReadings") or {}).get(test_id) or []
+        last = max(rows, key=lambda row: _parse_datetime(row.get("timestamp")) or oldest, default=None)
+        tests.append({
+            "id": test_id, "name": str((config["sensors"].get(test_id) or {}).get("label") or name),
+            "unit": _screen_test_unit(config, test_id),
+            "last": _screen_result(config, test_id, last, rounded=True) if last else None,
+        })
+    return tests
+
+
+async def _async_screen_look(hass: HomeAssistant, _key: small_screens.Key, _body: dict[str, Any]) -> dict[str, Any]:
+    """Everything a small screen draws, read from the code the panel and the reminders use.
+    It saves, sends and syncs nothing."""
+    entry = _first_entry(hass)
+    monitor = hass.data[DOMAIN].get(health_monitor.KEY)
+    # The monitor works the settings out once per change; without it, a look every 15 s would.
+    config = monitor.config() if monitor else _config_from_entry(entry)
+    health = monitor.current if monitor else {}
+    now_local = dt_util.now()
+    mode = config.get("mode") or {}
+    return {
+        "shape": SCREEN_SHAPE, "openreef": INTEGRATION_VERSION, "now": _screen_time(now_local),
+        "health": {"score": health.get("score"), "status": health.get("status") or "unknown",
+                   "topReason": health.get("top_reason") or "", "workedOutAt": _screen_time(health.get("worked_out_at"))},
+        "mode": {"name": health_engine.mode_name(config), "startedAt": _screen_time(mode.get("startedAt")),
+                 "endsAt": _screen_time(mode.get("expiresAt")) if mode.get("autoReturn") else None},
+        "alerts": _screen_alerts(hass, config, now_local),
+        "readings": _screen_readings(hass, config, now_local),
+        "jobs": _screen_jobs(config, now_local),
+        "tests": _screen_tests(config),
+    }
+
+
+def _screen_logged(config: dict[str, Any], entry_id: str) -> tuple[str, str, dict[str, Any]] | None:
+    """What was saved under this id: (job or test, which one, the entry)."""
+    for kind, lists in (("job", config["maintenance"]["completions"]), ("test", config.get("manualReadings") or {})):
+        for name, rows in lists.items():
+            for row in rows:
+                if row.get("id") == entry_id:
+                    return kind, name, row
+    return None
+
+
+def _screen_asked_before(
+    keys: small_screens.Keys, key: small_screens.Key, config: dict[str, Any], entry_id: str, kind: str, name: str
+) -> dict[str, Any] | None:
+    """The entry an earlier copy of this request saved, or None for a new one."""
+    if any(row["id"] == entry_id for row in config["maintenance"]["takenBack"]):
+        raise small_screens.Refused(409, "taken_back", "That job was logged and then taken back.")
+    logged = _screen_logged(config, entry_id)
+    if logged is None:
+        if keys.has_saved(key["id"], entry_id):
+            raise small_screens.Refused(409, "deleted", "That was saved, and then deleted in OpenReef.")
+        return None
+    if logged[:2] != (kind, name):
+        raise small_screens.Refused(409, "request_id_used", "That request id was used for something else.")
+    return logged[2]
+
+
+def _screen_check_guard(config: dict[str, Any]) -> None:
+    """Refuse to move the vessel's litres where automatic water changes depend on them: they
+    decide whether a change may run, or a change that draws straight from it uses the batch up."""
+    guard = (_mixing_cfg(config).get("integrations") or {}).get("awcGuard")
+    if guard == "block" or not _mixing_fresh_from_vessel(config):
+        raise small_screens.Refused(409, "guards_water_changes", "Do this one in OpenReef: your automatic water "
+                                                                 "changes depend on this saltwater.")
+
+
+def _screen_water(config: dict[str, Any], body: dict[str, Any], task: dict[str, Any]) -> tuple[float | None, str]:
+    """(amount, unit) of a water change, refused where the litres could stop a pump."""
+    if body.get("water") is None and body.get("waterUnit") is None:
+        return None, ""
+    if not task.get("logsVolume"):
+        raise small_screens.Refused(422, "no_water", "This job doesn't take a water amount.")
+    amount, unit = round(small_screens.number(body.get("water"), "water amount"), 2), body.get("waterUnit")
+    if unit not in ("L", "%"):
+        raise small_screens.Refused(422, "bad_unit", "Give the water in L or %.")
+    tank = _maintenance_tank_litres(config)
+    most = 100 if unit == "%" else tank or AWC_TANK_MAX_L
+    if not 0 < amount <= most:
+        raise small_screens.Refused(422, "bad_amount", f"The water has to be more than 0 and at most {most:g} {unit}.")
+    unit = "L" if unit == "L" else "pct"
+    litres = round(_mixing_manual_change_litres({"volume": amount, "volumeUnit": unit}, tank), 1)
+    mixing = _mixing_cfg(config)
+    guard = str((mixing.get("integrations") or {}).get("awcGuard") or "warn")
+    if (litres <= 0.05 or not mixing.get("enabled") or guard == "off" or not _mixing_maintenance_from_vessel(config)
+            or (mixing.get("batch") or {}).get("state") not in ("ready", "storing")):
+        return amount, unit  # nothing comes off a batch
+    _screen_check_guard(config)
+    if mixing_engine.litres_left(mixing, litres) <= mixing_engine.EMPTY_L:
+        raise small_screens.Refused(409, "empties_batch", "Log this one in OpenReef: it uses up the mixed saltwater, "
+                                                          "which stops the mixing pump.")
+    return amount, unit
+
+
+@_automation_stock_transaction
+async def _async_screen_job(hass: HomeAssistant, key: small_screens.Key, body: dict[str, Any]) -> dict[str, Any]:
+    keys = small_screens.still_held(hass, key)
+    small_screens.only(body, "request", "job", "at", "water", "waterUnit")
+    entry_id = small_screens.request_id(key, body)
+    entry = _first_entry(hass)
+    config = _config_from_entry(entry)
+    task_id = body.get("job") if isinstance(body.get("job"), str) else ""
+    logged = _screen_asked_before(keys, key, config, entry_id, "job", task_id)
+    repeat = logged is not None
+    if logged is None:
+        task = _screen_tasks(config).get(task_id)
+        if task is None:
+            raise small_screens.Refused(422, "unknown_job", "OpenReef isn't tracking that job.")
+        if not _screen_can_tick(task_id):
+            raise small_screens.Refused(422, "not_from_here", "This job has its own button in OpenReef, so do it there.")
+        at = small_screens.when(body.get("at"), dt_util.as_utc)
+        water, unit = _screen_water(config, body, task)
+        keys.check_room(key["id"])
+        error, logged = _maintenance_complete_apply(
+            hass, config, entry.entry_id, task_id, timestamp=at.isoformat(), volume=water, volume_unit=unit,
+            source="screen", where=f" (from {key['name']})",
+            screen={"id": entry_id, "loggedAt": datetime.now(timezone.utc).isoformat()})
+        if error is not None:
+            raise small_screens.Refused(422, "unknown_job", "OpenReef isn't tracking that job.")
+        await _async_save_records(hass, entry, config)
+        keys.saved(key["id"], entry_id)
+    task = config["maintenance"]["tasks"].get(task_id) or {}
+    return {"entry": entry_id, "job": task_id, "name": str(task.get("label") or task_id),
+            "at": _screen_time(logged["timestamp"]), "litresFromBatch": (logged.get("draw") or {}).get("litres", 0),
+            "repeat": repeat}
+
+
+@_automation_stock_transaction
+async def _async_screen_take_back(hass: HomeAssistant, key: small_screens.Key, body: dict[str, Any]) -> dict[str, Any]:
+    keys = small_screens.still_held(hass, key)
+    small_screens.only(body, "entry")
+    entry_id = body.get("entry")
+    if not isinstance(entry_id, str) or not entry_id.startswith(small_screens.entry_prefix(key)):
+        raise small_screens.Refused(403, "not_yours", "This screen didn't log that.")
+    entry = _first_entry(hass)
+    config = _config_from_entry(entry)
+    if any(row["id"] == entry_id for row in config["maintenance"]["takenBack"]):
+        return {"entry": entry_id, "takenBack": True, "litresReturned": 0, "repeat": True,
+                "message": "That job was already taken back."}
+    logged = _screen_logged(config, entry_id)
+    if logged is None or logged[0] != "job":
+        raise small_screens.Refused(404, "no_such_job", "OpenReef has no such job to take back.")
+    at = _parse_datetime(logged[2].get("loggedAt"))
+    if at is None or datetime.now(timezone.utc) - at > small_screens.TAKE_BACK_FOR:
+        raise small_screens.Refused(409, "too_late", "It's too late to take that back here, so do it in OpenReef.")
+    if logged[2].get("draw"):
+        _screen_check_guard(config)
+    keys.check_room(key["id"])
+    result = _maintenance_take_back(config, entry_id, f" (from {key['name']})")
+    await _async_save_records(hass, entry, config)
+    keys.saved(key["id"], f"{entry_id} back")
+    return {"entry": entry_id, "takenBack": True, "litresReturned": result["litres_returned"], "repeat": False,
+            "message": result["message"]}
+
+
+@_automation_stock_transaction
+async def _async_screen_test(hass: HomeAssistant, key: small_screens.Key, body: dict[str, Any]) -> dict[str, Any]:
+    keys = small_screens.still_held(hass, key)
+    small_screens.only(body, "request", "test", "value", "unit", "at", "kit")
+    entry_id = small_screens.request_id(key, body)
+    entry = _first_entry(hass)
+    config = _config_from_entry(entry)
+    test_id = body.get("test") if isinstance(body.get("test"), str) else ""
+    logged = _screen_asked_before(keys, key, config, entry_id, "test", test_id)
+    repeat = logged is not None
+    name = str((config["sensors"].get(test_id) or {}).get("label") or test_id)
+    if logged is None:
+        if test_id not in MANUAL_TEST_PARAMETERS:
+            raise small_screens.Refused(422, "unknown_test", "OpenReef has no such test.")
+        value = small_screens.number(body.get("value"), "result")
+        own = _screen_test_unit(config, test_id)
+        given = small_screens.text(body.get("unit"), "unit", 20)
+        kit = small_screens.text(body.get("kit"), "kit's name", SCREEN_KIT_MAX)
+        try:
+            unit = _manual_reading_unit(test_id, value, given, own)
+        except ServiceValidationError:
+            choices = "ppt, or in SG like 1.0264" if test_id == "salinity" else own
+            raise small_screens.Refused(
+                422, "bad_unit", f"Give this result in {choices}." if own else "This result has no unit.") from None
+        most = SCREEN_TEST_MAX[test_id] if own == MVP_SENSORS[test_id]["unit"] else 1e6
+        if not 0 <= value <= most:
+            raise small_screens.Refused(422, "bad_value", f"The result has to be from 0 to {most:g}.")
+        at = small_screens.when(body.get("at"), dt_util.as_utc)
+        keys.check_room(key["id"])
+        _manual_reading_apply(config, test_id, value, given_time=at.isoformat(), given_unit=unit, source=kit,
+                              screen={"id": entry_id, "loggedAt": datetime.now(timezone.utc).isoformat()})
+        _append_activity(config, f"Test result saved: {name} {value:g}{f' {unit}' if unit else ''} (from {key['name']})", "info")
+        saved = _screen_logged(_normalise_core_config(config), entry_id)
+        if saved is None:
+            raise small_screens.Refused(409, "history_full", "OpenReef already has too many newer results for this test.")
+        logged = saved[2]
+        await _async_save_records(hass, entry, config)
+        keys.saved(key["id"], entry_id)
+    return {"entry": entry_id, "test": test_id, "name": name, **_screen_result(config, test_id, logged, rounded=False),
+            "kit": logged["source"], "repeat": repeat}
+
+
+SCREEN_ACTIONS = {
+    "look": ("GET", _async_screen_look),
+    "job": ("POST", _async_screen_job),
+    "take-back": ("POST", _async_screen_take_back),
+    "test": ("POST", _async_screen_test),
+}
+
+
+@websocket_api.websocket_command({vol.Required("type"): "openreef/small_screens_list"})
+@websocket_api.require_admin
+@callback
+def websocket_small_screens_list(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    try:
+        connection.send_result(msg["id"], {"screens": small_screens.ready(hass).listed(), "max": small_screens.KEYS_MAX})
+    except small_screens.Refused as refusal:
+        connection.send_error(msg["id"], refusal.code, refusal.message)
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "openreef/small_screens_create",
+    vol.Required("name"): cv.string,
+})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def websocket_small_screens_create(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Answer with the new key. This is the only time it is ever sent."""
+    try:
+        screen, key = await small_screens.ready(hass).async_create(msg["name"])
+    except small_screens.Refused as refusal:
+        connection.send_error(msg["id"], refusal.code, refusal.message)
+        return
+    connection.send_result(msg["id"], {"screen": screen, "key": key})
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "openreef/small_screens_remove",
+    vol.Required("screenId"): cv.string,
+})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def websocket_small_screens_remove(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    try:
+        await small_screens.ready(hass).async_remove(msg["screenId"])
+    except small_screens.Refused as refusal:
+        connection.send_error(msg["id"], refusal.code, refusal.message)
+        return
+    connection.send_result(msg["id"], {"removed": True})
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: OpenReefConfigEntry) -> None:
+    """The integration is being deleted: its small screens' keys go with it."""
+    await small_screens.async_forget(hass)
+
+
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Set up OpenReef services and websocket commands."""
     websocket_api.async_register_command(hass, websocket_get_config)
+    websocket_api.async_register_command(hass, websocket_small_screens_list)
+    websocket_api.async_register_command(hass, websocket_small_screens_create)
+    websocket_api.async_register_command(hass, websocket_small_screens_remove)
     websocket_api.async_register_command(hass, websocket_save_config)
     websocket_api.async_register_command(hass, websocket_update_config_alias)
     websocket_api.async_register_command(hass, websocket_coral_photo_upload)
@@ -30157,6 +30634,10 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
             supports_response=answers[0] if answers else SupportsResponse.NONE,
         )
 
+    if getattr(hass, "http", None) is not None:
+        from .small_screens_view import SmallScreenView
+
+        hass.http.register_view(SmallScreenView(hass, SCREEN_ACTIONS))
     return True
 
 
@@ -30229,6 +30710,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: OpenReefConfigEntry) -> 
     await beta_feedback.async_start(hass, entry)  # BETA-FEEDBACK: remove after beta
     _start_health_monitor(hass, entry)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    await small_screens.async_start(hass)
     return True
 
 
@@ -30364,6 +30846,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: OpenReefConfigEntry) ->
         return False
     if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
         return False
+    await small_screens.async_stop(hass)
     health_monitor.stop(hass)
     _clear_mode_timer(hass)
     _clear_equipment_timers(hass)

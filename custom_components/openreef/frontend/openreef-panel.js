@@ -106,6 +106,8 @@ class OpenReefPanel extends HTMLElement {
     this._cultures = { summary: null, at: 0, loading: false, error: "", loadError: "", message: "", demo: false, timelineDays: 14 };
     this._cooling = { status: null, at: 0, loading: false, error: "" };
     this._heaterHealth = { status: null, at: 0, loading: false, error: "" };
+    // Small screens' keys. Never in _config: that is saved, backed up and sent on.
+    this._smallScreens = { list: null, max: 8, at: 0, busy: false, name: "", made: null, copied: false, error: "" };
     this._npsDemoStash = null;
     this._icp = { subview: "dashboard", view: "import", pending: null, drift: [], selectedReportId: "", sampleType: "tank", lab: "auto", busy: false, error: "", message: "", lastText: null, lastFileName: "", lastKind: "" };
     this._icpDashboard = { payload: null, loading: false, error: "", requestId: 0 };
@@ -316,6 +318,7 @@ class OpenReefPanel extends HTMLElement {
       try { this._configEventUnsub(); } catch {}
       this._configEventUnsub = null;
     }
+    this._smallScreens.made = null;
     this._configEventSubscribing = false;
     if (this._pulseKeyHandler) {
       window.removeEventListener("keydown", this._pulseKeyHandler);
@@ -419,23 +422,30 @@ class OpenReefPanel extends HTMLElement {
     const conn = this._hass?.connection;
     if (!this.isConnected || this._configEventUnsub || this._configEventSubscribing || !conn?.subscribeMessage) return;
     this._configEventSubscribing = true;
+    const unsubs = [];
     try {
-      this._configEventUnsub = await conn.subscribeMessage(
-        (msg) => this._handleConfigUpdatedEvent(msg),
-        { type: "subscribe_events", event_type: "openreef_config_updated" },
-      );
+      for (const [eventType, quiet] of [["openreef_config_updated", false], ["openreef_records_updated", true]]) {
+        unsubs.push(await conn.subscribeMessage(
+          (msg) => this._handleConfigUpdatedEvent(msg, quiet),
+          { type: "subscribe_events", event_type: eventType },
+        ));
+      }
+      this._configEventUnsub = () => unsubs.forEach((unsub) => unsub());
     } catch {
+      unsubs.forEach((unsub) => unsub());
       this._configEventUnsub = null;
     } finally {
       this._configEventSubscribing = false;
     }
   }
 
-  _handleConfigUpdatedEvent(msg) {
+  // quiet: a small screen logged something. Its key must not set off the alert
+  // sync a full get_config does, so the panel only reads.
+  _handleConfigUpdatedEvent(msg, quiet = false) {
     const event = msg?.event || msg || {};
     const data = event.data || msg?.data || {};
     if (data.entry_id && this._entryId && data.entry_id !== this._entryId) return;
-    this._queueExternalConfigRefresh();
+    this._queueExternalConfigRefresh(quiet);
   }
 
   _canRefreshFromConfigEvent() {
@@ -446,12 +456,15 @@ class OpenReefPanel extends HTMLElement {
     return true;
   }
 
-  _queueExternalConfigRefresh() {
+  _queueExternalConfigRefresh(quiet = false) {
     if (this._configEventRefreshTimer) window.clearTimeout(this._configEventRefreshTimer);
+    else this._configEventQuiet = true;
+    this._configEventQuiet = this._configEventQuiet && quiet;
     this._configEventRefreshTimer = window.setTimeout(() => {
       this._configEventRefreshTimer = null;
       if (!this._canRefreshFromConfigEvent()) return;
-      this._refreshConfigSilently();
+      this._refreshConfigSilently("", this._configEventQuiet);
+      if (this._configEventQuiet) return;
       // An external save invalidates the backend-compiled NPS summaries too.
       // ...and the coral diary is where NPS animals are registered now (0.7.194):
       // a save from the Corals tab or the Reef layer dialog recompiles coverage.
@@ -486,11 +499,11 @@ class OpenReefPanel extends HTMLElement {
     }
   }
 
-  async _refreshConfigSilently(message = "") {
+  async _refreshConfigSilently(message = "", quiet = false) {
     if (!this._hass || this._busy) return false;
     this._busy = true;
     try {
-      const result = await this._callWS({ type: "openreef/get_config" });
+      const result = await this._callWS({ type: "openreef/get_config", ...(quiet ? { quiet: true } : {}) });
       this._entryId = result.entry_id || this._entryId;
       this._config = result.config || result.settings || this._config;
       this._integrationVersion = result.version || this._integrationVersion;
@@ -1334,6 +1347,10 @@ class OpenReefPanel extends HTMLElement {
       if (action === "spawn-exec-refresh") this._loadSpawnExecStatus(true);
       if (action === "cooling-refresh") this._loadCoolingStatus(true);
       if (action === "heater-refresh") this._loadHeaterHealth(true);
+      if (action === "small-screen-make") this._smallScreenMake();
+      if (action === "small-screen-copy") this._smallScreenCopy();
+      if (action === "small-screen-done") { this._smallScreens.made = null; this._render(); }
+      if (action === "small-screen-remove") this._smallScreenRemove(id);
       if (action === "heater-respond") this._heaterRespond(id, target.dataset.response, target.dataset.load, target.dataset.role);
       if (action === "heater-reset") { this._heaterReset = { id, action: target.dataset.response }; this._render(); }
       if (action === "heater-reset-cancel") { this._heaterReset = null; this._render(); }
@@ -2263,6 +2280,10 @@ class OpenReefPanel extends HTMLElement {
       const field = target.dataset.field;
       const value = target.type === "checkbox" ? target.checked : target.type === "number" ? Number(target.value) : target.value;
 
+      if (target.dataset.smallScreenName !== undefined) {
+        this._smallScreens.name = target.value;
+        return;
+      }
       if (target.dataset.brineResolve && this._brineResolve) {
         this._brineResolve[target.dataset.brineResolve] = target.value;
         if (target.dataset.brineResolve === "discard") this._brineResolve.discardTyped = true;
@@ -32891,7 +32912,7 @@ const rigSteps = [
         sections: () => [this._cameraSettings(), this._captureSettings(), this._timelapseSettings(), this._feedWatchSettings(), this._visionSettings()] },
       { id: "system", label: "Safety & system", icon: "🛡️",
         sections: () => [this._equipmentSettings(), this._modePreviewSettings(), this._alertsSettings(), this._interlockSettings(),
-          this._energySettings(), this._systemCheckSettings(), this._backupRestoreSettings()] },
+          this._energySettings(), this._smallScreensSettings(), this._systemCheckSettings(), this._backupRestoreSettings()] },
     ];
   }
 
@@ -33569,6 +33590,111 @@ const rigSteps = [
       "Feeding non-photosynthetic corals: species, the brine feed-exchange, the feed truce, food pumps and the bottle shelf.",
       body,
     );
+  }
+
+  // The keys small screens connect with (docs/small-screens.md). Administrators only.
+  _smallScreensSettings() {
+    const state = this._smallScreens;
+    const admin = this._hass?.user?.is_admin !== false;
+    if (admin && this._settingsSectionOpen("small-screens")) this._loadSmallScreens();
+    const made = state.made;
+    const full = (state.list || []).length >= state.max;
+    const list = !state.list ? (state.error ? "" : `<p class="muted">Loading…</p>`)
+      : !state.list.length ? `<p class="muted">No screens yet.</p>`
+      : state.list.map((screen) => `
+        <div class="small-screen-row">
+          <div>
+            <strong>${this._escape(screen.name)}</strong>
+            <small>Made ${this._escape(this._formatActivityTime(screen.madeAt))} · ${screen.usedAt ? `last used ${this._escape(this._formatActivityTime(screen.usedAt))}` : "not used yet"}</small>
+          </div>
+          <button class="danger-text compact-button" data-action="small-screen-remove" data-id="${this._escape(screen.id)}" aria-label="Remove ${this._escape(screen.name)}" ${state.busy ? "disabled" : ""}>Remove</button>
+        </div>`).join("");
+    const add = made ? `
+        <div class="small-screen-made" role="status">
+          <strong>Key for ${this._escape(made.name)}</strong>
+          <code class="small-screen-key">${this._escape(made.key)}</code>
+          <p>Copy it to the screen now. OpenReef won't show it again.</p>
+          <div class="button-row">
+            <button class="primary" data-action="small-screen-copy">${state.copied ? "Copied" : "Copy key"}</button>
+            <button class="secondary" data-action="small-screen-done">Done</button>
+          </div>
+        </div>`
+      : full ? `<p class="muted">You can have ${state.max} screens. Remove one to add another.</p>` : `
+        <label class="small-screen-add">Name of the screen
+          <input type="text" maxlength="40" data-small-screen-name value="${this._escape(state.name)}" placeholder="Desk clock" autocomplete="off">
+        </label>
+        <div class="button-row"><button class="primary" data-action="small-screen-make" ${state.busy || !state.list ? "disabled" : ""}>Make a key</button></div>`;
+    return this._settingsPanel(
+      "small-screens",
+      "Small screens",
+      "A key for a small screen by the tank or on a desk.",
+      `
+      <section class="mapping-section small-screens">
+        <p>A key lets a small screen look at your tank, tick off jobs and save test results. It can't switch anything or change a setting.</p>
+        ${admin ? `
+        ${state.error ? `<div class="notice error" role="alert">${this._escape(state.error)}</div>` : ""}
+        ${list}
+        ${add}
+        <small class="awc-hint">Lost a screen? Remove it here and its key stops working at once.</small>` : `<p class="muted">Only a Home Assistant administrator can add or remove small screens.</p>`}
+      </section>`,
+    );
+  }
+
+  async _smallScreensCall(payload) {
+    const state = this._smallScreens;
+    if (state.busy) return null;
+    state.busy = true;
+    try {
+      const result = await this._callWS(payload);
+      state.error = "";
+      return result;
+    } catch (err) {
+      state.error = err?.message || "OpenReef couldn't do that.";
+      return null;
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  async _loadSmallScreens(force = false) {
+    const state = this._smallScreens;
+    if (!this._hass || state.busy || (!force && Date.now() - state.at < 60000)) return;
+    state.at = Date.now();
+    const result = await this._smallScreensCall({ type: "openreef/small_screens_list" });
+    if (result) Object.assign(state, { list: result.screens, max: result.max });
+    if (!this._isEditingFormControl()) this._render();
+  }
+
+  async _smallScreenMake() {
+    const state = this._smallScreens;
+    const name = state.name.trim();
+    if (!name) state.error = "Give the screen a name first.";
+    else {
+      const result = await this._smallScreensCall({ type: "openreef/small_screens_create", name });
+      if (result) {
+        Object.assign(state, { made: { name: result.screen.name, key: result.key }, copied: false, name: "" });
+        state.list = [...(state.list || []), result.screen];
+      }
+    }
+    this._render();
+  }
+
+  async _smallScreenCopy() {
+    if (!this._smallScreens.made) return;
+    await this._copyText(this._smallScreens.made.key, "Key copied", "Couldn't copy the key. Select it and copy it yourself.");
+    this._smallScreens.copied = !this._error;
+    this._render();
+  }
+
+  async _smallScreenRemove(id) {
+    const state = this._smallScreens;
+    const screen = (state.list || []).find((item) => item.id === id);
+    if (!screen || !window.confirm(`Remove ${screen.name}? Its key stops working at once.`)) return;
+    if (await this._smallScreensCall({ type: "openreef/small_screens_remove", screenId: id })) {
+      state.list = state.list.filter((item) => item.id !== id);
+      if (state.made?.name === screen.name) state.made = null;
+    }
+    this._render();
   }
 
   _backupRestoreSettings() {
@@ -38645,6 +38771,14 @@ ${parts.buttons}
         .mapping-head h3 { margin-bottom: 0; }
         .mapping-section { display: grid; gap: 12px; border: 1px solid color-mix(in srgb, var(--openreef-accent) 22%, #223447); border-radius: 8px; padding: 14px; background: rgba(11, 23, 36, .82); }
         .mapping-section + .mapping-section { margin-top: 12px; }
+        .small-screens p { margin: 0; }
+        .small-screen-row { display: flex; gap: 12px; align-items: center; justify-content: space-between; border-top: 1px solid #223447; padding-top: 12px; }
+        .small-screen-row > div { min-width: 0; overflow-wrap: anywhere; }
+        .small-screen-row small { display: block; color: #8da2ba; line-height: 1.35; }
+        .small-screen-row button { flex: none; min-height: 44px; }
+        .small-screen-add { display: grid; gap: 6px; }
+        .small-screen-made { display: grid; gap: 10px; border: 1px solid var(--openreef-accent); border-radius: 8px; padding: 14px; }
+        .small-screen-key { overflow-wrap: anywhere; user-select: all; -webkit-user-select: all; font-size: 14px; line-height: 1.5; color: #eaf6ff; }
         .equipment-editor { position: relative; overflow: hidden; background: linear-gradient(180deg, var(--openreef-accent-soft), rgba(14, 26, 40, .96) 32%, #0e1a28); border-color: var(--openreef-accent-border); box-shadow: inset 4px 0 0 var(--openreef-accent); }
         .equipment-editor.disarmed-editor { border-color: #334155; background: #101824; box-shadow: inset 4px 0 0 #475569; }
         .equipment-editor-head { display: grid; grid-template-columns: minmax(180px, 260px) 1fr auto; gap: 12px; align-items: end; padding-bottom: 12px; margin-bottom: 4px; border-bottom: 1px solid rgba(148, 163, 184, .16); }
