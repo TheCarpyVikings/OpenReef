@@ -16,7 +16,7 @@ from collections.abc import Iterable
 from copy import deepcopy
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import voluptuous as vol
 
@@ -123,6 +123,7 @@ from .const import (
     MODE_EQUIPMENT_TIMER_MAX_SECONDS,
     MODE_EQUIPMENT_CYCLE_MIN_SECONDS,
     MODE_VERIFY_DEFAULT_DELAY_SECONDS,
+    EQUIPMENT_HELD_RETRY_SECONDS,
     EQUIPMENT_MAX_OFF_MAX_SECONDS,
     ICP_REPORTS_MAX,
     MANUAL_TEST_CADENCE_PRESETS,
@@ -266,7 +267,9 @@ from .const import (
     DOSING_DRIVER_TYPES,
     DOSING_EVENTS_MAX,
     DOSING_FLUSH_INTERVAL_S,
+    DOSING_BRUSHED_CAL_RUN_S,
     DOSING_HA_MAX_DOSE_RUN_S,
+    DOSING_OFFLINE_NOTICE_S,
     DOSING_HA_TIMED_BINDING_ROLES,
     DOSING_MANUAL_PRIME_MAX_S,
     DOSING_MAX_CHANNELS,
@@ -329,6 +332,7 @@ DELAYED_EQUIPMENT_UNSUBS = "delayed_equipment_unsubs"
 # MODE_VERIFY_UNSUB is a single one-shot read-back unsub like MODE_TIMER_UNSUB.
 EQUIPMENT_TIMER_UNSUBS = "equipment_timer_unsubs"
 MAX_OFF_UNSUBS = "max_off_unsubs"
+MAX_OFF_HELD = "max_off_held"  # caps past their time that the ATO rules still hold off
 MODE_VERIFY_UNSUB = "mode_verify_unsub"
 WAVEMAKER_REMINDER_UNSUB = "wavemaker_reminder_unsub"
 WAVEMAKER_REMINDER_LAST = "wavemaker_reminder_last"
@@ -4377,6 +4381,21 @@ def _collect_entity_ids(config: dict[str, Any]) -> set[str]:
     return entity_ids
 
 
+def _binding_owner_name(config: dict[str, Any], owner: str) -> str:
+    """An output's owner ("dosing.food.powerSwitch") as the panel names it."""
+    area, _, rest = owner.partition(".")
+    if area == "dosing":
+        cid = rest.rpartition(".")[0]
+        channel = _dosing_channels(config).get(cid) or {}
+        return f"dosing pump {channel.get('name') or cid}"
+    return {
+        "awc.drain": "the water change drain pump", "awc.fill": "the water change fill pump",
+        "awc.fill2": "the water change's second fill pump", "mixing.rodiBooster": "the RODI booster",
+        "mixing.mixPumpA": "mixing pump 1", "mixing.mixPumpB": "mixing pump 2",
+        "mixing.heater": "the mixing heater",
+    }.get(owner, owner)
+
+
 def _automation_binding_errors(config: dict[str, Any]) -> dict[str, str]:
     """Writable outputs must belong to exactly one independent controller.
 
@@ -4391,7 +4410,7 @@ def _automation_binding_errors(config: dict[str, Any]) -> dict[str, str]:
         if not entity:
             return
         if entity.split(".", 1)[0] != domain:
-            errors[owner] = f"{owner} requires a {domain} entity ({entity})"
+            errors[owner] = f"{_binding_owner_name(config, owner)} requires a {domain} entity, not {entity}"
         owners.setdefault(entity, []).append(owner)
 
     awc = config.get("automaticWaterChange") or {}
@@ -4413,8 +4432,11 @@ def _automation_binding_errors(config: dict[str, Any]) -> dict[str, str]:
             add(f"mixing.{role}", binding.get("switchEntity"), "switch")
     for entity, paths in owners.items():
         if len(paths) > 1:
+            names = list(dict.fromkeys(_binding_owner_name(config, path) for path in paths))
+            text = (f"{entity} is shared by {', '.join(names[:-1])} and {names[-1]}. Give each its own"
+                    if len(names) > 1 else f"{entity} is bound twice on {names[0]}. Give each its own")
             for path in paths:
-                errors[path] = f"{entity} is shared by {', '.join(paths)}; use separate outputs"
+                errors[path] = text
     return errors
 
 
@@ -7700,12 +7722,28 @@ async def _async_schedule_delayed_equipment_on(
     label = _equipment_label(equipment_id, mapped)
     run_at = datetime.now(timezone.utc) + timedelta(seconds=delay_seconds)
 
-    async def _turn_on_after_delay(_now: datetime) -> None:
-        delayed_store = hass.data.setdefault(DOMAIN, {}).setdefault(
-            DELAYED_EQUIPMENT_UNSUBS, {}
-        )
-        delayed_store.pop(key, None)
+    waiting = False
+    armed: Any = None
 
+    def _arm(at: datetime) -> None:
+        nonlocal armed
+        armed = async_track_point_in_time(hass, _turn_on_after_delay, at)
+        hass.data.setdefault(DOMAIN, {}).setdefault(DELAYED_EQUIPMENT_UNSUBS, {})[key] = armed
+
+    async def _turn_on_after_delay(_now: datetime) -> None:
+        if _equipment_profile_for_config(equipment_id, mapped) == "ato":
+            # A water change must not start between the check and the switch.
+            async with _awc_lock(hass):
+                await _turn_on()
+        else:
+            await _turn_on()
+
+    async def _turn_on() -> None:
+        nonlocal waiting
+        delayed_store = hass.data.setdefault(DOMAIN, {}).get(DELAYED_EQUIPMENT_UNSUBS) or {}
+        if delayed_store.get(key) is not armed:
+            return  # called off, or armed afresh, while this one waited its turn
+        delayed_store.pop(key)
         latest_entry = _first_entry(hass)
         if latest_entry is None or latest_entry.entry_id != entry.entry_id:
             return
@@ -7733,6 +7771,24 @@ async def _async_schedule_delayed_equipment_on(
         if state is None or state.state in UNAVAILABLE_STATES or state.state == "on":
             return
 
+        # The tank has moved on since Running was pressed: ask again.
+        block_reason = _equipment_safety_block_reason(
+            hass, latest_config, equipment_id, latest_mapped, "on"
+        )
+        if block_reason and _awc_ato_suspended(latest_config):
+            # The end of the change switches it on, by its own rules.
+            await _async_awc_owe_ato_locked(hass, latest_entry, [equipment_id])
+            return
+        if block_reason:
+            _arm(datetime.now(timezone.utc) + timedelta(seconds=EQUIPMENT_HELD_RETRY_SECONDS))
+            if not waiting:
+                waiting = True
+                _append_activity(
+                    latest_config, f"{label} is waiting to restart: {block_reason}", "warning"
+                )
+                await _async_save_config(hass, latest_entry, latest_config)
+            return
+
         await hass.services.async_call(
             "switch",
             "turn_on",
@@ -7742,12 +7798,13 @@ async def _async_schedule_delayed_equipment_on(
         )
         _append_activity(
             latest_config,
-            f"Delayed restart completed: {label} turned on after {delay_seconds}s",
+            f"Delayed restart completed: {label} turned on"
+            + ("" if waiting else f" after {delay_seconds}s"),
             "control",
         )
         await _async_save_config(hass, latest_entry, latest_config)
 
-    delayed[key] = async_track_point_in_time(hass, _turn_on_after_delay, run_at)
+    _arm(run_at)
 
 
 # --- Mode Actions V2: per-equipment timers, max-off caps, exit verification ------- #
@@ -8102,13 +8159,30 @@ async def _async_arm_max_off_timer(
     if old_unsub is not None:
         old_unsub()
 
-    async def _handle(_now: datetime) -> None:
-        cap_store = hass.data.setdefault(DOMAIN, {}).setdefault(MAX_OFF_UNSUBS, {})
-        cap_store.pop(key, None)
+    armed: Any = None
 
+    def _arm(at: datetime) -> None:
+        nonlocal armed
+        armed = async_track_point_in_time(hass, _handle, at)
+        hass.data.setdefault(DOMAIN, {}).setdefault(MAX_OFF_UNSUBS, {})[key] = armed
+
+    async def _handle(_now: datetime) -> None:
         latest_entry = _first_entry(hass)
         if latest_entry is None or latest_entry.entry_id != entry.entry_id:
             return
+        mapped = (_config_from_entry(latest_entry).get("equipment") or {}).get(equipment_id)
+        if isinstance(mapped, dict) and _equipment_profile_for_config(equipment_id, mapped) == "ato":
+            # A water change must not start between the check and the switch.
+            async with _awc_lock(hass):
+                await _restore(latest_entry)
+        else:
+            await _restore(latest_entry)
+
+    async def _restore(latest_entry: OpenReefConfigEntry) -> None:
+        cap_store = hass.data.setdefault(DOMAIN, {}).get(MAX_OFF_UNSUBS) or {}
+        if cap_store.get(key) is not armed:
+            return  # called off, or armed afresh by a save, while this one waited its turn
+        cap_store.pop(key)
         latest_config = _config_from_entry(latest_entry)
         latest_mode = latest_config.get("mode", {})
         if not isinstance(latest_mode, dict):
@@ -8126,6 +8200,22 @@ async def _async_arm_max_off_timer(
         label = _equipment_label(equipment_id, mapped)
         sw_state = hass.states.get(switch_entity) if switch_entity else None
         if switch_entity and (sw_state is None or sw_state.state != "on"):
+            block_reason = _equipment_safety_block_reason(
+                hass, latest_config, equipment_id, mapped, "on"
+            )
+            if block_reason:
+                # The limit still stands: look again until the hold is over.
+                _arm(datetime.now(timezone.utc) + timedelta(seconds=EQUIPMENT_HELD_RETRY_SECONDS))
+                held = hass.data.setdefault(DOMAIN, {}).setdefault(MAX_OFF_HELD, {})
+                if held.get(key) != cap_timers[equipment_id].get("fireAt"):
+                    held[key] = cap_timers[equipment_id].get("fireAt")
+                    _append_activity(
+                        latest_config,
+                        f"{label} is past its max-off limit but stays off. {block_reason}",
+                        "warning",
+                    )
+                    await _async_save_config(hass, latest_entry, latest_config)
+                return
             await hass.services.async_call(
                 "switch",
                 "turn_on",
@@ -8148,7 +8238,7 @@ async def _async_arm_max_off_timer(
         )
         await _async_save_config(hass, latest_entry, latest_config)
 
-    store[key] = async_track_point_in_time(hass, _handle, run_at)
+    _arm(run_at)
 
 
 async def _async_schedule_max_off_timers(
@@ -8625,38 +8715,67 @@ async def _async_awc_owe_ato(
     Without this the plug stayed off for good: a mode had switched it off, the
     change found it off and owed it nothing, and Running only tries once."""
     async with _awc_lock(hass):
-        config = _config_from_entry(entry)
-        state = _awc_cfg(config).setdefault("state", {})
-        armed = dict(_armed_ato_equipment(config))
-        labels = ", ".join(_equipment_label(eid, armed.get(eid) or {}) for eid in equipment_ids)
-        one = len(equipment_ids) == 1
-        # Running judged the hold before it switched its other plugs. A Stop or
-        # an acknowledged fault may have ended the change since, and handed the
-        # ATO to the keeper. Filing it now would switch it on behind them.
-        if not _awc_ato_suspended(config):
-            _append_activity(
-                config,
-                f"{labels} {'was' if one else 'were'} not switched on: the water change ended while "
-                "Running was being applied. Check the water level, then press Running again",
-                "warning")
-            await _async_save_config(hass, entry, config)
-            return
-        state["atoTurnedOff"] = list(dict.fromkeys([*_awc_ato_turned_off(state), *equipment_ids]))
-        if state.get("status") == "fault":
-            # Acknowledging a fault leaves the ATO off (_async_awc_leave_ato_off).
-            _append_activity(
-                config,
-                f"{labels} {'stays' if one else 'stay'} off: the water change has faulted. "
-                "Once that is cleared, switch the ATO on yourself",
-                "control")
-        else:
-            _append_activity(
-                config,
-                f"{labels} {'stays' if one else 'stay'} off for the water change: "
-                "back on when it and its settling time are over",
-                "control")
+        await _async_awc_owe_ato_locked(hass, entry, equipment_ids)
+
+
+async def _async_awc_owe_ato_locked(
+    hass: HomeAssistant, entry: OpenReefConfigEntry, equipment_ids: list[str],
+) -> None:
+    """The body of _async_awc_owe_ato, for a caller that holds the AWC lock."""
+    config = _config_from_entry(entry)
+    state = _awc_cfg(config).setdefault("state", {})
+    armed = dict(_armed_ato_equipment(config))
+    labels = ", ".join(_equipment_label(eid, armed.get(eid) or {}) for eid in equipment_ids)
+    one = len(equipment_ids) == 1
+    # Running judged the hold before it switched its other plugs. A Stop or
+    # an acknowledged fault may have ended the change since, and handed the
+    # ATO to the keeper. Filing it now would switch it on behind them.
+    if not _awc_ato_suspended(config):
+        _append_activity(
+            config,
+            f"{labels} {'was' if one else 'were'} not switched on: the water change ended while "
+            "Running was being applied. Check the water level, then press Running again",
+            "warning")
         await _async_save_config(hass, entry, config)
-        await _async_arm_awc_ato_restore(hass, entry, config)
+        return
+    state["atoTurnedOff"] = list(dict.fromkeys([*_awc_ato_turned_off(state), *equipment_ids]))
+    if state.get("status") == "fault":
+        # Acknowledging a fault leaves the ATO off (_async_awc_leave_ato_off).
+        _append_activity(
+            config,
+            f"{labels} {'stays' if one else 'stay'} off: the water change has faulted. "
+            "Once that is cleared, switch the ATO on yourself",
+            "control")
+    else:
+        _append_activity(
+            config,
+            f"{labels} {'stays' if one else 'stay'} off for the water change: "
+            "back on when it and its settling time are over",
+            "control")
+    await _async_save_config(hass, entry, config)
+    await _async_arm_awc_ato_restore(hass, entry, config)
+
+
+def _drop_late_ato_restarts(hass: HomeAssistant, config: dict[str, Any]) -> list[str]:
+    """Forget every timer that would still switch an ATO on later (its restart
+    delay or its max-off limit), and return the equipment ids they belonged to."""
+    entry = _first_entry(hass)
+    store = hass.data.setdefault(DOMAIN, {})
+    caps = (config.get("mode") or {}).get("maxOffTimers")
+    dropped = []
+    for equipment_id, mapped in (config.get("equipment") or {}).items():
+        if (entry is None or not isinstance(mapped, dict)
+                or _equipment_profile_for_config(equipment_id, mapped) != "ato"):
+            continue
+        found = isinstance(caps, dict) and caps.pop(equipment_id, None) is not None
+        for registry in (DELAYED_EQUIPMENT_UNSUBS, MAX_OFF_UNSUBS):
+            unsub = (store.get(registry) or {}).pop(_delayed_equipment_key(entry, equipment_id), None)
+            if unsub is not None:
+                unsub()
+                found = True
+        if found:
+            dropped.append(equipment_id)
+    return dropped
 
 
 async def _async_awc_leave_ato_off(hass: HomeAssistant, config: dict[str, Any], why: str) -> None:
@@ -8665,7 +8784,7 @@ async def _async_awc_leave_ato_off(hass: HomeAssistant, config: dict[str, Any], 
     if _awc_sim_enabled(config):
         return
     state = _awc_cfg(config).get("state", {})
-    owed = _awc_ato_turned_off(state)
+    owed = [*_awc_ato_turned_off(state), *_drop_late_ato_restarts(hass, config)]
     state["atoTurnedOff"] = []
     if not owed or (config.get("interlocks") or {}).get("atoDutyCycleEnabled"):
         return
@@ -14780,13 +14899,22 @@ async def _async_dosing_sync_locked(
                 if enable:
                     await hass.services.async_call("switch", "turn_off", {ATTR_ENTITY_ID: enable}, blocking=True)
                     if not await _async_dosing_wait_state(hass, enable, "off"):
-                        raise ValueError("Device disable could not be verified")
+                        # A controller that is off cannot answer. That is offline,
+                        # not a refused write; one that answers "on" still is.
+                        answer = hass.states.get(enable)
+                        if answer is not None and answer.state not in UNAVAILABLE_STATES:
+                            raise ValueError("Device disable could not be verified")
+                        if "enabledSwitch" not in unavailable:
+                            unavailable.append("enabledSwitch")
             if missing or unavailable:
                 changed = _dosing_set_sync(
                     sync, state="offline", lastError=_dosing_sync_gap_text(unbound, unavailable, conflict),
                     pendingWrites={role: value for role, value in desired.items()
                                    if role in missing or role in unavailable}) or changed
                 desired_map.pop(cid, None)
+                if (enable and "enabledSwitch" in unavailable and channel.get("enabled")
+                        and (config.get("dosing") or {}).get("enabled", True)):
+                    await _async_dosing_notify_offline(hass, config, runtime, cid, channel)
                 continue
             # Guard switches are written before the master enable, including on
             # a fresh boot where all numeric settings were already restored.
@@ -14829,6 +14957,8 @@ async def _async_dosing_sync_locked(
                             lastError="", pendingWrites={})
                 channel.setdefault("calibration", {})["syncedToDevice"] = True
                 changed = True
+            for spell in ("failureSaid", "offlineSince", "offlineSaid"):
+                runtime.setdefault(spell, {}).pop(cid, None)
             desired_map.pop(cid, None)
         except Exception as err:  # rejected writes must leave the channel disabled
             if enable:
@@ -14840,15 +14970,48 @@ async def _async_dosing_sync_locked(
             changed = _dosing_set_sync(sync, state="failed", lastError=str(err), pendingWrites=desired) or changed
             runtime.setdefault("failedAt", {})[cid] = datetime.now(timezone.utc).isoformat()
             desired_map.pop(cid, None)
-            if _dosing_notify_enabled(config, "syncIssues"):
-                await _async_send_mode_notification(
-                    hass, config, f"openreef_dosing_sync_{cid}",
-                    f"Dosing sync failed: {channel.get('name', cid)}",
-                    "Device settings could not be verified. Dosing remains disabled.")
+            await _async_dosing_notify_sync_failed(
+                hass, config, runtime, cid, channel,
+                "Device settings could not be verified. Dosing remains disabled.")
     if wrote_any:
         _async_arm_dosing_verify(hass, entry)
     if changed:
         await _async_dosing_save(hass, entry, config, sync_only=True)
+
+
+async def _async_dosing_notify_sync_failed(
+    hass: HomeAssistant, config: dict[str, Any], runtime: dict[str, Any],
+    cid: str, channel: dict[str, Any], message: str,
+) -> None:
+    """Say once that a pump will not sync. It is tried again every minute, and
+    the same message every minute says nothing new; a full sync ends the spell."""
+    said = runtime.setdefault("failureSaid", {})
+    if said.get(cid) or not _dosing_notify_enabled(config, "syncIssues"):
+        return
+    said[cid] = True
+    await _async_send_mode_notification(
+        hass, config, f"openreef_dosing_sync_{cid}",
+        f"Dosing sync failed: {channel.get('name', cid)}", message)
+
+
+async def _async_dosing_notify_offline(
+    hass: HomeAssistant, config: dict[str, Any], runtime: dict[str, Any],
+    cid: str, channel: dict[str, Any],
+) -> None:
+    """Say once that a pump's controller has stopped answering, and only after a
+    few minutes: a restart or a Wi-Fi blip is over by then."""
+    now = datetime.now(timezone.utc)
+    since = _parse_datetime(runtime.setdefault("offlineSince", {}).setdefault(cid, now.isoformat()))
+    said = runtime.setdefault("offlineSaid", {})
+    if (said.get(cid) or since is None or not _dosing_notify_enabled(config, "syncIssues")
+            or (now - since).total_seconds() < DOSING_OFFLINE_NOTICE_S):
+        return
+    said[cid] = True
+    await _async_send_mode_notification(
+        hass, config, f"openreef_dosing_offline_{cid}",
+        f"Dosing pump not answering: {channel.get('name', cid)}",
+        "OpenReef cannot reach its controller, so it cannot check or change what it doses. "
+        "Check its power and Wi-Fi. OpenReef sets it up again by itself once it answers.")
 
 
 def _async_arm_dosing_verify(hass: HomeAssistant, entry: OpenReefConfigEntry) -> None:
@@ -14910,11 +15073,9 @@ async def _async_dosing_verify(hass: HomeAssistant, entry: OpenReefConfigEntry) 
                     pass
             desired_map.pop(cid, None)
             failed = True
-            if _dosing_notify_enabled(config, "syncIssues"):
-                await _async_send_mode_notification(
-                    hass, config, f"openreef_dosing_sync_{cid}",
-                    f"Dosing sync failed: {channel.get('name', cid)}",
-                    "Device settings could not be verified. Dosing is disabled until a complete sync succeeds.")
+            await _async_dosing_notify_sync_failed(
+                hass, config, runtime, cid, channel,
+                "Device settings could not be verified. Dosing is disabled until a complete sync succeeds.")
         if failed:
             await _async_dosing_save(hass, entry, config, sync_only=True)
         if retry:
@@ -15640,15 +15801,28 @@ async def _async_dosing_ha_finish(
         await _async_nps_truce_engage(hass, entry)
 
 
+_HA_RUN_RESTARTING = "OpenReef is restarting. Try again in a minute."
+
+
+class _HaRun(NamedTuple):
+    """Whether a timed run started, and if not, why, in words for the keeper."""
+
+    started: bool
+    reason: str = ""
+
+    def __bool__(self) -> bool:
+        return self.started
+
+
 async def _async_dosing_ha_run(
     hass: HomeAssistant, entry: OpenReefConfigEntry, config: dict[str, Any],
     cid: str, channel: dict[str, Any], target_ml: float, burst_s: float | None = None,
-) -> bool:
+) -> _HaRun:
     water_lock = _awc_lock(hass)
     if getattr(water_lock, "owner", None) is asyncio.current_task():
         return await _async_dosing_ha_start_locked(hass, entry, config, cid, channel, target_ml, burst_s)
     if getattr(_dosing_lock(hass), "owner", None) is asyncio.current_task():
-        return False  # never invert AWC -> dosing ownership
+        return _HaRun(False, "OpenReef is busy with another pump. Try again in a moment.")  # never invert AWC -> dosing ownership
     async with water_lock:
         return await _async_dosing_ha_start_locked(hass, entry, config, cid, channel, target_ml, burst_s)
 
@@ -15656,21 +15830,24 @@ async def _async_dosing_ha_run(
 async def _async_dosing_ha_start_locked(
     hass: HomeAssistant, entry: OpenReefConfigEntry, config: dict[str, Any],
     cid: str, channel: dict[str, Any], target_ml: float, burst_s: float | None = None,
-) -> bool:
+) -> _HaRun:
     async with _dosing_lock(hass):
         if hass.data.setdefault(DOMAIN, {}).get("unloading"):
-            return False
+            return _HaRun(False, _HA_RUN_RESTARTING)
         latest = _config_from_entry(entry)
         current = _dosing_channels(latest).get(cid)
         if ((channel.get("guards") or {}).get("suspendDuringAwc", True)
                 and _dosing_awc_suspended(latest)):
-            return False
-        if (current is None or not (latest.get("dosing") or {}).get("enabled", True)
-                or (current.get("state") or {}).get("haRunEndsAt")
+            return _HaRun(False, "A water change is running or settling, and this pump waits for it to finish.")
+        if not (latest.get("dosing") or {}).get("enabled", True):
+            return _HaRun(False, "Dosing is switched off in Settings.")
+        if current is not None and (current.get("state") or {}).get("haRunEndsAt"):
+            return _HaRun(False, "The pump is already running.")
+        if (current is None
                 or any(current.get(key) != channel.get(key) for key in
                        ("enabled", "chemical", "driver", "calibration", "guards", "schedule", "reservoir"))
                 or (current.get("state") or {}).get("suspendedUntil") != (channel.get("state") or {}).get("suspendedUntil")):
-            return False
+            return _HaRun(False, "This pump's settings changed a moment ago. Try again.")
         # Execute against the fresh ledger as well as fresh settings. A watcher
         # snapshot must not reset a completed run's daily cap or delivery record.
         today = dt_util.now().strftime("%Y-%m-%d")
@@ -15686,43 +15863,51 @@ async def _async_dosing_ha_start_locked(
 async def _async_dosing_ha_run_locked(
     hass: HomeAssistant, entry: OpenReefConfigEntry, config: dict[str, Any],
     cid: str, channel: dict[str, Any], target_ml: float, burst_s: float | None = None,
-) -> bool:
+) -> _HaRun:
     """Energise an ha_switch_timed channel's pump: for exactly the calibrated
     runtime of ``target_ml``, or (``burst_s``) a raw timed burst that credits
     nothing — the prime/calibration ceremony. Arms the stop timer and stamps the
     persisted in-flight trace (the matched-drain pattern). Caller validates
     guards; this validates the physics."""
-    if _automation_binding_errors(config) or channel.get("chemical") == "kalk":
-        return False
+    conflicts = _automation_binding_errors(config)
+    if conflicts:
+        own = [text for owner, text in conflicts.items() if owner.startswith(f"dosing.{cid}.")]
+        return _HaRun(False, f"No pump can start until this is put right: {(own or list(conflicts.values()))[0]}.")
+    if channel.get("chemical") == "kalk":
+        return _HaRun(False, "Kalkwasser needs a pump with its own safety limits, so OpenReef never doses it from a plain switch.")
     if (channel.get("state") or {}).get("haRunEndsAt"):
-        return False
+        return _HaRun(False, "The pump is already running.")
     driver = channel.get("driver") or {}
     switch_entity = (driver.get("entities") or {}).get("powerSwitch")
     if not switch_entity:
-        return False
+        return _HaRun(False, "Bind the pump switch entity first.")
     switch_state = hass.states.get(switch_entity)
-    if switch_state is None or str(switch_state.state).lower() != "off":
-        return False
+    if switch_state is None or switch_state.state in UNAVAILABLE_STATES:
+        return _HaRun(False, f"The pump's switch ({switch_entity}) is not answering.")
+    if str(switch_state.state).lower() != "off":
+        return _HaRun(False, f"The pump's switch ({switch_entity}) is already on. Switch it off, then try again.")
     cal = channel.get("calibration") or {}
     if burst_s is not None:
         runtime_s = max(1.0, min(float(burst_s), DOSING_HA_MAX_DOSE_RUN_S))
         target_ml = 0.0
     else:
         ml_per_s = _awc_num(cal.get("mlPerS"), 0, 0, 200)
-        if ml_per_s <= 0 or target_ml <= 0:
-            return False
+        if ml_per_s <= 0:
+            return _HaRun(False, "Calibrate this pump's flow first.")
+        if target_ml <= 0:
+            return _HaRun(False, "The dose has to be more than 0 ml.")
         maximum = dosing_engine.compile_schedule(channel, None, dt_util.now())["plan"].get("maxDailyMl") or 0
         already = float((channel.get("state") or {}).get("haDosedTodayMl") or 0)
         if maximum > 0 and already + target_ml > maximum + 0.001:
-            return False
+            return _HaRun(False, f"{target_ml:g} ml would go over today's limit of {maximum:g} ml "
+                                 f"({already:g} ml dosed so far today).")
         runtime_s = awc_engine.runtime_for_volume_s(
             target_ml / 1000.0, ml_per_s, 1.0, _awc_num(cal.get("spinUpMl"), 0, -50, 50))
         if runtime_s <= 0 or runtime_s > DOSING_HA_MAX_DOSE_RUN_S:
-            _dosing_record_event(
-                channel, "skip",
-                f"Dose skipped: {target_ml:g} ml needs {runtime_s:.0f} s — over the "
-                f"{DOSING_HA_MAX_DOSE_RUN_S:.0f} s per-dose safety cap (check the flow calibration)")
-            return False
+            over = (f"{target_ml:g} ml needs {runtime_s:.0f} s — over the "
+                    f"{DOSING_HA_MAX_DOSE_RUN_S:.0f} s per-dose safety cap (check the flow calibration)")
+            _dosing_record_event(channel, "skip", f"Dose skipped: {over}")
+            return _HaRun(False, over)
     started = datetime.now(timezone.utc)
     ends = started + timedelta(seconds=runtime_s)
     state = channel.setdefault("state", {})
@@ -15751,7 +15936,7 @@ async def _async_dosing_ha_run_locked(
     # The recovery trace and bounded stop timer exist BEFORE energising. An
     # accepted command followed by a network error must still have a stop path.
     if hass.data.setdefault(DOMAIN, {}).get("unloading"):
-        return False
+        return _HaRun(False, _HA_RUN_RESTARTING)
     try:
         await hass.services.async_call(
             "switch", "turn_on", {ATTR_ENTITY_ID: switch_entity}, blocking=True)
@@ -15759,14 +15944,16 @@ async def _async_dosing_ha_run_locked(
         if confirmed:
             state["haRunConfirmed"] = True
             await _async_dosing_save(hass, entry, config)
-            return True
+            return _HaRun(True)
     except Exception:
         pass  # command outcome is uncertain; attempt OFF immediately below
     try:
         await hass.services.async_call("switch", "turn_off", {ATTR_ENTITY_ID: switch_entity}, blocking=True)
     except Exception:
         pass
-    return False  # keep the stop timer and persisted trace for reconciliation
+    # Keep the stop timer and persisted trace for reconciliation.
+    return _HaRun(False, f"The pump's switch ({switch_entity}) did not confirm it came on, "
+                         "so OpenReef told it to switch off. Check the pump has stopped.")
 
 
 
@@ -16907,11 +17094,11 @@ async def websocket_dosing_calibrate_start(
             if (channel.get("state") or {}).get("haRunEndsAt"):
                 connection.send_error(msg["id"], "busy", "The pump is already running")
                 return
-            if not await _async_dosing_ha_run(
-                    hass, entry, config, msg["channel_id"], channel, 0.0,
-                    burst_s=DOSING_BRUSHED_CAL_RUN_S):
-                connection.send_error(msg["id"], "not_bound",
-                                      "Bind the pump switch entity first")
+            ran = await _async_dosing_ha_run(
+                hass, entry, config, msg["channel_id"], channel, 0.0,
+                burst_s=DOSING_BRUSHED_CAL_RUN_S)
+            if not ran:
+                connection.send_error(msg["id"], "not_started", ran.reason)
                 return
             _dosing_record_event(channel, "calibrate_run", "30 s calibration burst started")
             await _async_dosing_save(hass, entry, config)
@@ -17063,10 +17250,10 @@ async def websocket_dosing_dose_now(
             if (channel.get("state") or {}).get("haRunEndsAt"):
                 connection.send_error(msg["id"], "busy", "The pump is already running")
                 return
-            if not await _async_dosing_ha_run(
-                    hass, entry, config, msg["channel_id"], channel, ml):
-                connection.send_error(msg["id"], "not_bound",
-                                      "Bind the pump switch entity and calibrate the flow first")
+            ran = await _async_dosing_ha_run(
+                hass, entry, config, msg["channel_id"], channel, ml)
+            if not ran:
+                connection.send_error(msg["id"], "not_started", ran.reason)
                 return
             _dosing_record_event(channel, "manual_dose", f"{ml:g} ml manual dose started", ml=ml)
             await _async_dosing_save(hass, entry, config)
@@ -17110,9 +17297,10 @@ async def websocket_dosing_prime(
             if (channel.get("state") or {}).get("haRunEndsAt"):
                 connection.send_error(msg["id"], "busy", "The pump is already running")
                 return
-            if not await _async_dosing_ha_run(
-                    hass, entry, config, msg["channel_id"], channel, 0.0, burst_s=seconds):
-                connection.send_error(msg["id"], "not_bound", "Bind the pump switch entity first")
+            ran = await _async_dosing_ha_run(
+                hass, entry, config, msg["channel_id"], channel, 0.0, burst_s=seconds)
+            if not ran:
+                connection.send_error(msg["id"], "not_started", ran.reason)
                 return
             channel.setdefault("reservoir", {})["primedAt"] = datetime.now(timezone.utc).isoformat()
             _dosing_record_event(channel, "prime", f"Primed ~{seconds:.0f} s")

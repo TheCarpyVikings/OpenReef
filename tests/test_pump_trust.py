@@ -264,8 +264,96 @@ def test_a_refused_smart_plug_prime_stamps_nothing():
     hass = _hass(entry, **{"switch.pump": "on"})  # already on: the run is refused
     install_scheduler(integration)
     conn = _prime(hass, entry)
-    assert conn.error_codes == ["not_bound"], conn.error_codes
+    assert conn.error_codes == ["not_started"], conn.error_codes
     assert not _saved(entry)["reservoir"]["primedAt"]
+
+
+def _burst(hass, entry):
+    conn = FakeConnection()
+    run(integration.websocket_dosing_calibrate_start(hass, conn, {"id": 1, "channel_id": "pump"}))
+    return conn
+
+
+def _dose(hass, entry, ml):
+    conn = FakeConnection()
+    run(integration.websocket_dosing_dose_now(hass, conn, {"id": 1, "channel_id": "pump", "ml": ml}))
+    return conn
+
+
+def test_the_30_s_burst_runs_a_smart_plug_pump_for_30_s():
+    # The button answered "Unknown error" and the pump never ran.
+    entry = _entry(_pump(SMART_PLUG, calibration={"mlPerS": 0}))
+    hass = _hass(entry)
+    install_scheduler(integration)
+    conn = _burst(hass, entry)
+    assert not conn.errors, conn.errors
+    assert hass.states.get("switch.pump").state == "on"
+    state = _saved(entry)["state"]
+    ran = datetime.fromisoformat(state["haRunEndsAt"]) - datetime.fromisoformat(state["haRunStartedAt"])
+    assert ran == timedelta(seconds=30)
+    assert state["haRunTargetMl"] == 0, "a calibration burst is never counted as a dose"
+
+
+def test_every_name_the_integration_uses_is_there():
+    # The burst's length was used and never imported, which only shows when the
+    # button is pressed. This reads every function without running any.
+    import builtins
+    import dis
+    from types import CodeType
+
+    def codes(code):
+        yield code
+        for const in code.co_consts:
+            if isinstance(const, CodeType):
+                yield from codes(const)
+
+    from openreef import cultures, health, mixing, nps
+    for module in (integration, dosing, cultures, health, mixing, nps):
+        with open(module.__file__, encoding="utf-8") as source:
+            top = compile(source.read(), module.__file__, "exec")
+        missing = sorted({
+            f"{op.argval} in {code.co_name}" for code in codes(top) for op in dis.get_instructions(code)
+            if op.opname == "LOAD_GLOBAL" and op.argval not in vars(module) and not hasattr(builtins, op.argval)})
+        assert not missing, (module.__name__, missing)
+
+
+def test_a_timed_run_that_does_not_start_says_why():
+    # All of these used to read "Bind the pump switch entity first".
+    water_change = {"automaticWaterChange": {"enabled": True, "state": {"status": "draining"}}}
+    unbound = {"driver": {"entities": {"powerSwitch": ""}}}
+    cases = [
+        ("already on", {}, {}, {"switch.pump": "on"}, "is already on"),
+        ("not answering", {}, {}, {"switch.pump": "unavailable"}, "is not answering"),
+        ("not bound", unbound, {}, {}, "Bind the pump switch entity first"),
+        ("kalkwasser", {"chemical": "kalk"}, {}, {}, "own safety limits"),
+        ("a water change", {}, water_change, {}, "water change is running"),
+        ("shared", {}, {"mixingStation": {"switches": {"mixPumpA": {"switchEntity": "switch.pump"}}}}, {},
+         "switch.pump is shared by dosing pump Pump and mixing pump 1. Give each its own"),
+    ]
+    for what, over, extra, states, words in cases:
+        for press in (_prime, _burst):
+            pump = _pump(SMART_PLUG)
+            for key, value in over.items():
+                pump[key] = {**pump[key], **value} if isinstance(value, dict) else value
+            cfg = {"dosing": {"enabled": True, "channels": {"pump": pump}}, **deepcopy(extra)}
+            entry = FakeEntry(options={CONF_SETTINGS: integration._normalise_core_config(cfg)})
+            hass = _hass(entry, **states)
+            install_scheduler(integration)
+            conn = press(hass, entry)
+            assert conn.error_codes == ["not_started"], (what, conn.errors, conn.results)
+            assert words in conn.errors[0].message, (what, conn.errors[0].message)
+            assert not [c for c in hass.services.calls if c.service == "turn_on"], what
+
+
+def test_a_manual_dose_that_does_not_start_says_why():
+    entry = _entry(_pump(SMART_PLUG, state={"haDoseDate": NOW_LOCAL.strftime("%Y-%m-%d"), "haDosedTodayMl": 22}))
+    hass = _hass(entry)
+    install_scheduler(integration)
+    conn = _dose(hass, entry, 10)
+    assert conn.error_codes == ["not_started"], (conn.errors, conn.results)
+    assert "10 ml would go over today's limit of 25 ml (22 ml dosed so far today)" in conn.errors[0].message, (
+        conn.errors[0].message)
+    assert hass.states.get("switch.pump").state == "off"
 
 
 def test_a_firmware_prime_that_cannot_be_sent_stamps_nothing():

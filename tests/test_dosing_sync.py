@@ -1244,6 +1244,83 @@ def test_enable_returns_after_a_long_time_with_the_settings_not_answering():
     _assert_enable_returns("stepper", ENTITIES, _settings_silent(ENTITIES))
 
 
+def _notices(hass, text):
+    return [c for c in _calls(hass, "persistent_notification", "create") if text in str(c.data).lower()]
+
+
+def test_a_controller_that_is_off_reads_offline_and_is_said_once():
+    # It used to read as a failed write, with "Dosing sync failed" sent again
+    # every minute for as long as the controller had no power.
+    for kind, bound in (("standard", STD_ENTITIES), ("stepper", ENTITIES)):
+        hass, entry, _bound = _loop_rig(kind, states=_controller_offline(bound))
+        _answer_like_home_assistant(hass)
+        passes = 0
+        for _ in range(4):
+            passes += _settle(hass, entry)[0]
+            _a_minute_later(hass)
+        sync = _saved_channel(entry, "pump")["sync"]
+        assert sync["state"] == "offline" and "not answering" in sync["lastError"], (kind, sync)
+        assert len(_enable_calls(hass, bound, "turn_off")) == passes, f"{kind}: every pass still tries to stop it"
+        assert not _enable_calls(hass, bound, "turn_on"), kind
+        assert not _notices(hass, "sync failed"), f"{kind}: nothing was refused"
+        assert not _notices(hass, "not answering"), f"{kind}: a restart or a Wi-Fi blip is not worth a notice"
+        runtime = hass.data[integration.DOMAIN][integration.DOSING_RUNTIME]
+        runtime["offlineSince"]["pump"] = (datetime.now(timezone.utc) - timedelta(minutes=6)).isoformat()
+        for _ in range(4):
+            _a_minute_later(hass)
+            _settle(hass, entry)
+        assert len(_notices(hass, "not answering")) == 1, kind
+        # Back, then off again: that is a new spell, and is said again.
+        _back_online(hass, bound)
+        _finish_sync(hass, entry)
+        assert _saved_channel(entry, "pump")["sync"]["state"] == "synced", kind
+        for ent in bound.values():
+            hass.states.set(ent, "unavailable")
+        _settle(hass, entry)
+        assert len(_notices(hass, "not answering")) == 1, kind
+        runtime["offlineSince"]["pump"] = (datetime.now(timezone.utc) - timedelta(minutes=6)).isoformat()
+        _settle(hass, entry)
+        assert len(_notices(hass, "not answering")) == 2, kind
+
+
+def test_a_disabled_pump_that_is_unplugged_sends_no_notice():
+    hass, entry, bound = _loop_rig("standard", states=_controller_offline(STD_ENTITIES))
+    entry.options[CONF_SETTINGS]["dosing"]["channels"]["pump"]["enabled"] = False
+    _answer_like_home_assistant(hass)
+    _settle(hass, entry)
+    hass.data[integration.DOMAIN][integration.DOSING_RUNTIME].setdefault("offlineSince", {})["pump"] = (
+        datetime.now(timezone.utc) - timedelta(minutes=6)).isoformat()
+    _settle(hass, entry)
+    assert not _notices(hass, "openreef")
+    assert _enable_calls(hass, bound, "turn_off"), "it is still told to stop"
+
+
+def test_a_pump_that_answers_but_will_not_stop_is_a_failure_and_is_said_once():
+    # The controller is there and says "on": that must never pass for offline.
+    hass, entry, bound = _loop_rig("stepper", states={ENTITIES["enabledSwitch"]: "on"})
+    hass.services._states = None  # commands are taken and nothing changes
+    for _ in range(4):
+        _settle(hass, entry)
+        _a_minute_later(hass)
+    sync = _saved_channel(entry, "pump")["sync"]
+    assert sync["state"] == "failed" and "disable could not be verified" in sync["lastError"], sync
+    assert not _enable_calls(hass, bound, "turn_on") and not _calls(hass, "number", "set_value")
+    assert len(_notices(hass, "sync failed")) == 1, "the same trouble a minute later is not news"
+
+
+def test_a_setting_that_never_reads_back_is_said_once():
+    hass, entry, _bound = _loop_rig("stepper")
+    hass.services._states = None
+    for _ in range(4):
+        scheduler = install_scheduler(integration)
+        _settle(hass, entry)
+        run(scheduler.fire_all())  # the first read-back, and one retry
+        run(scheduler.fire_all())  # the second
+        assert _saved_channel(entry, "pump")["sync"]["state"] == "failed"
+        _a_minute_later(hass)
+    assert len(_notices(hass, "sync failed")) == 1
+
+
 def _main() -> int:
     tests = sorted(
         (name, obj) for name, obj in globals().items()
