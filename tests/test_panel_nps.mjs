@@ -1330,8 +1330,9 @@ test("the enrichment tile holds the Selcon until instar II", async () => {
     // tap explains which product that is right for (ReefPhyto's live algae).
     assert(html.includes(">Dose now<") && html.includes('data-action="nps-enrich-dose"'),
       "the early-dose tap is missing from the holding tile");
-    assert(html.includes("freshly hatched nauplii") && html.includes("wait for instar II"),
-      "the tap must carry both protocols");
+    assert(html.includes("Products differ, so check your bottle's own page") && html.includes("wait for instar II"),
+      "the tap must say products differ and keep the emulsion's rule");
+    assert(!html.includes("6–12 h") && !html.includes("freshly hatched"), "no figure the page does not give");
     // Dosed early: the soak runs from the dose, the tile says the feeding
     // stage is still ahead, and no second first-dose is offered.
     html = withEnrich({ status: "enriching", hoursElapsed: 1, hoursLeft: 11,
@@ -2578,6 +2579,7 @@ test("a ripe hatchery joins a running soak — the tile says so, and a refusal l
       ],
       enrichment: { hours: 12, doseMl: 1, doseDelayH: 0, batchDoseDelayH: 0, productId: "rp",
         productName: "Rotifer & Artemia Enrichment", splitDose: false, sourceVesselId: "",
+        guide: { known: true, product: "Rotifer & Artemia Enrichment", brand: "Reefphyto", minH: 4, maxH: 6, rinse: false, dose: "1–5 drops per 3 litres, enough to turn the water a light brown" },
         state: { status: "enriching", hoursElapsed: 0.6, hoursLeft: 11.4, percent: 5,
           firstDoseDue: false, secondDoseDue: false, moltInHours: 0 },
         join },
@@ -2590,7 +2592,7 @@ test("a ripe hatchery joins a running soak — the tile says so, and a refusal l
     assert(v2.includes(">Harvest now<"), "Hatchery 2 must offer its harvest mid-soak");
     assert(!/nps-hatch-loaded" data-id="v2"[^>]*disabled/.test(v2), "with 11.4 h of soak left the harvest must be enabled");
     assert(v2.includes("harvest joins the soak · ~11.4 h of it left"), `the tile must say the harvest joins the soak: ${v2}`);
-    assert(v2.includes("a live-algae enrichment needs 6–12 h"), "the button's title must carry the protocol");
+    assert(v2.includes("Reefphyto's page allows 4–6 h for Artemia"), "the button's title must carry the linked bottle's own range");
     assert(html.includes("can still be harvested into it") && html.includes("~11.4 h that remain"), "the container line must say a harvest can still land");
     noPlaceholders(html, "hatchery card mid-soak");
     // Holding for the molt: the join gets the whole soak.
@@ -3239,6 +3241,55 @@ test("a split between tank, colony and bin goes out as one command", async () =>
   await panel._brineResolveSubmit();
   assert(JSON.stringify(sent[0]) === JSON.stringify({ type: "openreef/nps_brine_resolve", source: "container", fed_ml: 100, colony_ml: 16, discard_ml: 184 }), JSON.stringify(sent[0]));
   assert(panel._nps.message === "100 ml fed to the tank, 16 ml grown on, 184 ml thrown away — logged.", panel._nps.message);
+});
+
+// ---- soak advice follows the linked bottle's own page ----------------------
+
+const reefGuide = { known: true, product: "Rotifer & Artemia Enrichment", brand: "Reefphyto", minH: 4, maxH: 6, rinse: false, dose: "1–5 drops per 3 litres, enough to turn the water a light brown" };
+const doneSoak = (guide) => v2HatcherySummary({
+  enrichment: { hours: 6, doseMl: 1, doseDelayH: 0, batchDoseDelayH: 0, productId: "rae", productName: "Rotifer & Artemia Enrichment",
+    splitDose: false, sourceVesselId: "v1", ...(guide ? { guide } : {}),
+    join: { active: true, ok: false, hoursLeft: 0, minHours: 3, holding: false },
+    state: { status: "done", hoursElapsed: 6.2, hoursLeft: 0, percent: 100, firstDoseDue: false, secondDoseDue: false } },
+});
+
+test("a finished soak in Reefphyto's enrichment says feed without rinsing", async () => {
+  const panel = await npsPanel();
+  panel._nps.summary.hatchery = doneSoak(reefGuide);
+  const html = panel._npsTab();
+  assert(html.includes("<strong>done</strong> — feed without rinsing"), "the tile must give the page's rule");
+  assert(html.includes("Feed without rinsing.&quot;>Soak done<") || html.includes('Feed without rinsing.">Soak done<'), "the Soak done tap must say the same");
+  assert(html.includes("ready to feed"), "the vessel drawing must not say rinse");
+  assert(!/rinse &amp; load|Rinse before feeding|mesh cycle to rinse/.test(html), "no rinse advice for a bottle whose page says not to");
+});
+
+test("a finished soak in any other enrichment still says rinse", async () => {
+  const panel = await npsPanel();
+  panel._nps.summary.hatchery = doneSoak(null);
+  const html = panel._npsTab();
+  assert(html.includes("<strong>done</strong> — rinse &amp; load") && html.includes("Rinse before feeding."), "an unknown product keeps the cautious advice");
+  panel._nps.summary.hatchery = doneSoak({ known: false, rinse: true });
+  assert(panel._npsTab().includes("<strong>done</strong> — rinse &amp; load"), "and so does a served unknown guide");
+});
+
+test("the settings line gives the page's range and flags a saved soak outside it, without changing it", async () => {
+  const panel = await npsPanel();
+  panel._config.consumables = { products: {
+    rae: { name: "Rotifer & Artemia Enrichment", brand: "Reefphyto", category: "enrichment" },
+    sel: { name: "Selcon", brand: "American Marine", category: "enrichment" } } };
+  panel._nps.summary.library = [
+    { name: "Selcon", brand: "American Marine", category: "enrichment" },
+    { name: "Rotifer & Artemia Enrichment", brand: "Reefphyto", category: "enrichment",
+      enrichGuide: { soakH: { artemia: [4, 6], rotifer: [2, 4] }, rinse: false, dose: "1–5 drops per 3 litres, enough to turn the water a light brown" } }];
+  const artemia = panel._enrichGuideFor("rae", "artemia");
+  assert(artemia.known && artemia.minH === 4 && artemia.maxH === 6 && artemia.rinse === false, JSON.stringify(artemia));
+  assert(panel._enrichGuideFor("rae", "rotifer").maxH === 4, "the rotifer range is its own");
+  for (const pid of ["sel", "", "missing"]) assert(JSON.stringify(panel._enrichGuideFor(pid, "artemia")) === JSON.stringify({ known: false, rinse: true }), `${pid} has no page figures`);
+  const late = panel._enrichGuideHint(artemia, "Artemia", 12);
+  assert(late.includes("1–5 drops per 3 litres") && late.includes("Allow 4–6 h for Artemia, then feed without rinsing."), late);
+  assert(late.includes("This soak is set to 12 h."), "a saved time outside the range is pointed out");
+  assert(!panel._enrichGuideHint(artemia, "Artemia", 5).includes("This soak is set to"), "a time inside the range needs no remark");
+  assert(panel._enrichGuideHint(panel._enrichGuideFor("sel", "artemia"), "Artemia", 12) === "", "no line for a bottle with no page figures");
 });
 
 runTests();

@@ -238,7 +238,7 @@ def test_normalise_cultures_defaults_and_junk():
     assert out["enabled"] is False and out["tempEntity"] == "" and out["jars"] == {}
     assert {k: out["bottle"][k] for k in ("volumeMl", "remainingMl", "filledAt", "doseMl")} == {"volumeMl": 1000, "remainingMl": 0, "filledAt": "", "doseMl": 20}
     assert out["bottle"]["history"] == [] and not out["bottle"]["lastLoadEnriched"]
-    assert out["enrichment"]["drops"] == 3 and out["enrichment"]["soakH"] == 6 and out["enrichment"]["state"]["startedAt"] == ""
+    assert out["enrichment"]["drops"] == 3 and out["enrichment"]["soakH"] == 4 and out["enrichment"]["state"]["startedAt"] == ""
     assert "phytoDose" not in out, "the tank's phyto lives on the shelf product now (0.7.129)"
     out = integration._normalise_cultures({"enabled": 1, "jars": {
         "c1": {"name": "x" * 80, "species": "unicorn", "volumeL": 999, "cadence": {"harvestPct": 200},

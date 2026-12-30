@@ -2477,6 +2477,8 @@ test("the colony tile shows three dates and no single age, a size-word harvest a
     assert(tile.includes("data-colony-topup") && tile.includes("Where did it go?"), "the top-up is offered, by pointing at the batch");
     assert(!tile.includes("top-up due") && !tile.includes("topup due"), "a top-up is never nagged for");
     assert(tile.includes("Look at the colour, then feed"), "the next action is the colony's own");
+    assert(html.includes("The brine shrimp colony, on its own clock"), "a colony-only rack is headed as one");
+    assert(!html.includes("Rotifer bottle") && !html.includes("The rig — live"), "a colony-only rack has no rotifer bottle card and no cone rig");
   } finally { restore(); }
 });
 
@@ -2604,6 +2606,29 @@ test("colony reminders: look and feed, harvest by size, water change; no restart
     assert(tasks.culture_b1_water_change?.cadenceDays === 7, "the weekly water change is missing");
     assert(!tasks.culture_b1_restart, "a colony is never restarted on a clock");
     noPlaceholders(JSON.stringify(tasks), "colony reminders");
+  } finally { restore(); }
+});
+
+test("the rotifer soak in Reefphyto's enrichment is bottled without a rinse; the settings carry the page's range", async () => {
+  const restore = freezeTime(NOW);
+  try {
+    const done = summaryFixture();
+    done.enrichment = { ...done.enrichment, soakH: 6, soak: { status: "done", percent: 100, hoursLeft: 6.5, hoursElapsed: 7.5 }, portionMl: 625, jarId: "c1", jarName: "Rotifers A",
+      guide: { known: true, product: "Rotifer & Artemia Enrichment", brand: "Reefphyto", minH: 2, maxH: 4, rinse: false, dose: "1–5 drops per 3 litres, enough to turn the water a light brown" } };
+    const panel = await culturesPanel({ consumables: { products: { rae: { name: "Rotifer & Artemia Enrichment", brand: "Reefphyto", category: "enrichment" } } } }, done);
+    const html = panel._culturesTab();
+    assert(html.includes("done — net and bottle, no rinse") && html.includes(">Bottled</button>"), "the soak tile must follow the page");
+    assert(!html.includes("Rinsed &amp; bottled") && !html.includes("rinse on the net"), "no rinse wording for this bottle");
+    panel._culturesLoadSummary = async () => {};
+    assert(panel._pulseInsightCards().some((c) => c.title === "Soak done — bottle the rotifers"), "the Pulse line follows too");
+    panel._config.nps.cultures.enrichment = { productId: "rae", drops: 3, soakH: 6 };
+    panel._nps.summary = { library: [{ name: "Rotifer & Artemia Enrichment", brand: "Reefphyto",
+      enrichGuide: { soakH: { artemia: [4, 6], rotifer: [2, 4] }, rinse: false, dose: "1–5 drops per 3 litres, enough to turn the water a light brown" } }] };
+    const settings = panel._culturesSettings();
+    assert(settings.includes('data-field="soakH" value="6"'), "the saved soak time is shown as saved");
+    assert(settings.includes("Allow 2–4 h for rotifers, then feed without rinsing.") && settings.includes("This soak is set to 6 h."), "the page's range sits under the field");
+    assert(!/6–12 h|Darren/.test(settings), "the old figure and the personal note are gone");
+    noPlaceholders(html + settings, "product-tied soak");
   } finally { restore(); }
 });
 

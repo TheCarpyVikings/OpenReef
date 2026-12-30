@@ -11769,7 +11769,7 @@ class OpenReefPanel extends HTMLElement {
     const confirmation = review && available ? `
       <p>${empty
         ? `Confirm that you physically emptied the old brine before harvesting ${this._escape(name)}. The handling clock will start from ${this._escape(at)}, when that harvest was logged. Recorded volume and water use stay unchanged.`
-        : `Undo the harvest from ${this._escape(name)} at ${this._escape(at)}? This restores its previous batch, container contents and water accounting. You can then log a discard and harvest again.`}</p>
+        : `Undo the harvest from ${this._escape(name)} at ${this._escape(at)}? This restores its previous batch, container contents and water accounting. You can then log where the old brine went and harvest again.`}</p>
       <div class="button-row"><button class="secondary compact-button" data-action="nps-hatch-repair-save" data-id="${empty ? "emptied" : "undo"}"${pending ? " disabled" : ""}>${pending ? "Saving…" : empty ? "Yes, I emptied it — correct the clock" : "Yes, undo this harvest"}</button>
       <button class="secondary compact-button" data-action="nps-hatch-repair-cancel"${pending ? " disabled" : ""}>Cancel</button></div>` : `
       <p>Latest harvest: ${this._escape(name)} · ${this._escape(at)}.</p>
@@ -11802,7 +11802,7 @@ class OpenReefPanel extends HTMLElement {
       if (result?.config) this._config = result.config;
       this._nps.message = action === "emptied"
         ? "Corrected — the container clock now starts at the logged harvest time."
-        : "Harvest undone — the previous batch and container records are restored. Log the discard before harvesting again.";
+        : "Harvest undone — the previous batch and container records are restored. Log where the old brine went before harvesting again.";
       this._nps.error = "";
       this._npsHarvestRepairReview = "";
       if (this._feedingUi) { this._feedingUi.at = 0; this._feedingLoad(true); }
@@ -12292,7 +12292,8 @@ class OpenReefPanel extends HTMLElement {
             : es.hoursLeft == null
               ? "SOAKING — holding in clean water until instar II (or dose now)"
               : `ENRICHING — ${es.hoursLeft} h of soak left`)
-          : "ENRICHMENT DONE — mesh cycle to rinse, then load" };
+          : this._enrichGuide(this._nps?.summary?.hatchery?.enrichment).rinse
+            ? "ENRICHMENT DONE — mesh cycle to rinse, then load" : "ENRICHMENT DONE — feed without rinsing" };
     }
     if (hs.status === "ready" || hs.status === "overdue") {
       return { ...base, stage: "ready", hatchPct: 100,
@@ -12512,7 +12513,7 @@ class OpenReefPanel extends HTMLElement {
 
   // The enrichment vessel: a beaker mid-soak — oily swirl, bubbles, % of the
   // soak done. Only drawn while a batch is actually enriching.
-  _npsEnrichVesselSvg(state) {
+  _npsEnrichVesselSvg(state, guide) {
     const pct = Math.max(0, Math.min(100, Number(state?.percent) || 0));
     const fillH = Math.round(58 * 0.8);
     const doneish = state?.status === "done" || state?.status === "overdue";
@@ -12527,7 +12528,7 @@ class OpenReefPanel extends HTMLElement {
         <circle cx="58" cy="78" r="1.8" fill="#ffcc80" opacity="0.7" class="nps-bub"></circle>
         <circle cx="52" cy="96" r="2" fill="#ffe0b2" opacity="0.6" class="nps-bub"></circle>
         <text x="52" y="60" text-anchor="middle" font-size="14">🧪</text>
-        <text x="52" y="120" text-anchor="middle" font-size="10" fill="#90a4ae">${this._escape(doneish ? "rinse & load" : `${Math.round(pct)}%`)}</text>
+        <text x="52" y="120" text-anchor="middle" font-size="10" fill="#90a4ae">${this._escape(doneish ? (guide.rinse ? "rinse & load" : "ready to feed") : `${Math.round(pct)}%`)}</text>
       </svg>`;
   }
 
@@ -14016,6 +14017,33 @@ class OpenReefPanel extends HTMLElement {
       available: Number(batch.remainingMl) > 0 && ["fresh", "aging"].includes(freshness?.status) && !soaking };
   }
 
+  // Soak advice follows the linked bottle's own page. Running soaks read the
+  // summary's guide; the settings form reads the shelf library for whatever
+  // bottle is picked, saved or not, by the backend's rule (name and brand).
+  // A bottle with no page figures keeps the cautious rinse.
+  _enrichGuide(block) {
+    return block?.guide && typeof block.guide === "object" ? block.guide : { known: false, rinse: true };
+  }
+
+  _enrichGuideFor(productId, animal) {
+    const product = (this._config?.consumables?.products || {})[productId];
+    const key = (v) => String(v || "").toLowerCase();
+    const item = product && (this._nps?.summary?.library || []).find((p) => p.enrichGuide?.soakH?.[animal]
+      && key(p.name) === key(product.name) && key(p.brand) === key(product.brand));
+    if (!item) return { known: false, rinse: true };
+    const [minH, maxH] = item.enrichGuide.soakH[animal];
+    return { known: true, product: item.name, brand: item.brand, minH, maxH, rinse: !!item.enrichGuide.rinse, dose: item.enrichGuide.dose };
+  }
+
+  // The settings line under a soak field: the page's dose, range and rinse
+  // rule, and the saved time when it sits outside that range. The saved time
+  // itself is the owner's and is never changed here.
+  _enrichGuideHint(guide, animalWord, hours) {
+    if (!guide.known) return "";
+    const outside = Number(hours) < guide.minH || Number(hours) > guide.maxH;
+    return `<small class="awc-hint" data-enrich-guide>${this._escape(guide.brand)}'s page for ${this._escape(guide.product)}: ${this._escape(guide.dose)}. Allow ${this._escape(String(guide.minH))}–${this._escape(String(guide.maxH))} h for ${animalWord}, then ${guide.rinse ? "rinse before feeding" : "feed without rinsing"}.${outside ? ` <strong>This soak is set to ${this._escape(String(hours))} h.</strong> Change it above if you use this bottle.` : ""}</small>`;
+  }
+
   // "Where did it go?" (the container or the fridge bottle): fed to the tank
   // by hand, grown on in the colony, thrown away — one batch, split in one go.
   // The backend decides whether the batch is past its window and holds the
@@ -14472,6 +14500,9 @@ class OpenReefPanel extends HTMLElement {
       && Number(reservoirSum.remainingMl) > 0;
     const enrichSum = hatch.enrichment || {};
     const enrichState = enrichSum.state || {};
+    const enrichGuide = this._enrichGuide(enrichSum);
+    const enrichRange = enrichGuide.known
+      ? `${this._escape(enrichGuide.brand)}'s page allows ${this._escape(String(enrichGuide.minH))}–${this._escape(String(enrichGuide.maxH))} h for Artemia` : "";
     const enrichIdle = !enrichState.status || enrichState.status === "none";
     // May a ripe harvest join the soak? The backend's verdict (0.7.169) —
     // the tile draws it, never its own arithmetic, so what it says is what
@@ -14514,7 +14545,7 @@ class OpenReefPanel extends HTMLElement {
             ? `<small style="color:var(--warning-color,#f5a524)" title="A harvest needs at least ${this._escape(String(join.minHours))} h of soak to load; this soak has ~${joinLeft} h left. Let it finish, tap Soak done, feed or refrigerate the enriched batch, then harvest — or cancel the soak.">soak too far along to join (~${joinLeft} h left) — wait for Soak done</small>`
             : `<small style="color:var(--warning-color,#f5a524)" title="The soak has finished. Tap Soak done, then feed or refrigerate the enriched batch before harvesting — or cancel the soak.">soak finished — tap Soak done first</small>`;
       const joinTitle = hasBatch && join.active && join.ok
-        ? ` The container is soaking: this harvest joins the soak and the newest nauplii get ${join.holding ? "the whole soak once the dose goes in" : `~${joinLeft} h of it`} (a live-algae enrichment needs 6–12 h; an oil emulsion still waits for their molt).`
+        ? ` The container is soaking: this harvest joins the soak and the newest nauplii get ${join.holding ? "the whole soak once the dose goes in" : `~${joinLeft} h of it`} (${enrichRange || "an oil emulsion still waits for their molt"}).`
         : "";
       const buttons = [
         vs.status === "none" || !vs.status
@@ -14646,14 +14677,14 @@ class OpenReefPanel extends HTMLElement {
           : " The soak has finished — tap Soak done, then feed or refrigerate the enriched batch before the next harvest."
       : "";
     const soakAvailability = !enrichIdle
-      ? `The container is in an enrichment cycle${enrichState.hoursLeft != null && Number(enrichState.hoursLeft) > 0 ? ` with ~${this._escape(String(enrichState.hoursLeft))} h left` : ""}. Finish and rinse before feeding; use another food source meanwhile.${joinCopy} The rack forecast assumes plain harvests and does not schedule this soak.`
+      ? `The container is in an enrichment cycle${enrichState.hoursLeft != null && Number(enrichState.hoursLeft) > 0 ? ` with ~${this._escape(String(enrichState.hoursLeft))} h left` : ""}. ${enrichGuide.rinse ? "Finish and rinse before feeding" : "Finish the soak before feeding"}; use another food source meanwhile.${joinCopy} The rack forecast assumes plain harvests and does not schedule this soak.`
       : "";
     const hatchReservoirLine = `${soakAvailability || primeLine}${!soakAvailability && freshLine ? ` · ${freshLine}` : ""}${fxCfg.channelId
       ? "" : ` · Hand-dosing mode — link a live-food pump in Settings to automate the dosing.`}`;
     // The enrichment vessel tile — only while a batch is soaking.
     const enrichTile = !enrichIdle ? `
       <div class="feeding-tile" data-enrich-vessel>
-        ${this._npsEnrichVesselSvg(enrichState)}
+        ${this._npsEnrichVesselSvg(enrichState, enrichGuide)}
         <small><strong>Enrichment</strong> · ${enrichSum.productName ? this._escape(enrichSum.productName) : "no bottle linked — pick one in Settings"}</small>
         <small>${enrichState.status === "enriching"
           ? (enrichState.firstDoseDue
@@ -14663,7 +14694,7 @@ class OpenReefPanel extends HTMLElement {
               : `~${this._escape(String(enrichState.hoursLeft))} h of soak left${Number(enrichState.moltInHours) > 0 ? ` · dosed early — feeding stage (instar II) in ~${this._escape(String(enrichState.moltInHours))} h` : ""}`)
           : enrichState.status === "overdue"
             ? `<span style="color:var(--warning-color,#f5a524)">load now — the boost is draining</span>`
-            : "<strong>done</strong> — rinse &amp; load"}</small>
+            : `<strong>done</strong> — ${enrichGuide.rinse ? "rinse &amp; load" : "feed without rinsing"}`}</small>
         ${enrichState.secondDoseDue ? `<small><span style="color:var(--warning-color,#f5a524)">Top-up due</span></small>` : ""}
         ${enrichSum.pauseReason ? `<small class="awc-hint">${this._escape(enrichSum.pauseReason)}</small>` : ""}
         <div class="button-row" style="flex-wrap:wrap;justify-content:center;">
@@ -14672,10 +14703,10 @@ class OpenReefPanel extends HTMLElement {
             // goes in with freshly hatched nauplii. Same core as "Add dose";
             // the soak clock runs from the dose.
             : !enrichSum.pauseReason && enrichState.status === "enriching" && enrichState.hoursLeft == null
-              ? `<button class="secondary compact-button" data-action="nps-enrich-dose" title="Start the soak before the planned +${this._escape(String(enrichSum.batchDoseDelayH ?? enrichSum.doseDelayH ?? 8))} h. ReefPhyto's Rotifer &amp; Artemia Enrichment is live algae: their page says to add it to freshly hatched nauplii and allow 6–12 h (12 h loads the most DHA). An oil emulsion such as Selcon should wait for instar II — dosed before the molt it only fouls the water. The soak clock runs from the dose.">Dose now</button>`
+              ? `<button class="secondary compact-button" data-action="nps-enrich-dose" title="Start the soak before the planned +${this._escape(String(enrichSum.batchDoseDelayH ?? enrichSum.doseDelayH ?? 8))} h. Products differ${enrichRange ? `: ${enrichRange}` : ", so check your bottle's own page"}. An oil emulsion such as Selcon should wait for instar II — dosed before the molt it only fouls the water. The soak clock runs from the dose.">Dose now</button>`
               : ""}
           ${!enrichSum.pauseReason && enrichState.secondDoseDue ? `<button class="secondary compact-button" data-action="nps-enrich-second-dose">Log top-up</button>` : ""}
-          <button class="secondary compact-button" data-action="nps-enrich-loaded" ${enrichState.status === "enriching" ? "disabled" : ""} title="Confirm the completed soak. The boost window starts at the planned soak end. Rinse before feeding.">Soak done</button>
+          <button class="secondary compact-button" data-action="nps-enrich-loaded" ${enrichState.status === "enriching" ? "disabled" : ""} title="Confirm the completed soak. The boost window starts at the planned soak end. ${enrichGuide.rinse ? "Rinse before feeding." : "Feed without rinsing."}">Soak done</button>
           <button class="danger-text compact-button" data-action="nps-enrich-cancel">Cancel</button>
         </div>
       </div>` : "";
@@ -15042,8 +15073,9 @@ const rigSteps = [
       bottle: { status: "fresh", remainingMl: 480, hoursLeft: 88, filledAt: iso(26), volumeMl: 1000, doseMl: 20, shelfDays: 5,
         enriched: true, boost: { status: "gutloaded", hoursLeft: 19.5 }, usageMlDay: 160,
         history: [{ event: "fed_tank", at: iso(15), ml: 40, slot: "dusk" }, { event: "enriched", at: iso(5), ml: 625 }, { event: "filled", at: iso(26), ml: 625 }] },
-      enrichment: { productId: "demo_enrich", productName: "Rotifer & Artemia Enrichment", drops: 3, soakH: 6, boostWarmH: 8, boostColdH: 24,
-        soak: { status: "soaking", percent: 55, hoursLeft: 2.7, hoursElapsed: 3.3 }, portionMl: 300, jarId: "a", jarName: "Rotifers A" },
+      enrichment: { productId: "demo_enrich", productName: "Rotifer & Artemia Enrichment", drops: 3, soakH: 4, boostWarmH: 8, boostColdH: 24,
+        guide: { known: true, product: "Rotifer & Artemia Enrichment", brand: "Reefphyto", minH: 2, maxH: 4, rinse: false, dose: "1–5 drops per 3 litres, enough to turn the water a light brown" },
+        soak: { status: "soaking", percent: 55, hoursLeft: 1.8, hoursElapsed: 2.2 }, portionMl: 300, jarId: "a", jarName: "Rotifers A" },
       nextHarvest: { status: "wait", hoursUntil: 14, driver: "depletion" },
       backup: [
         { species: "rotifer_L", speciesName: rot.name || "Rotifers (L-type)", running: 2, backedUp: true, continuityDays: 23 },
@@ -16602,7 +16634,7 @@ const rigSteps = [
       ["Settle", "air OFF for 15–30 min — crud and dead rotifers sink to the cone tip, the live ones stay up."],
       ["Purge: crack ①", "mesh half OFF — the first ~50 ml of tip crud runs straight to waste. Mesh half back ON."],
       ["Harvest: ① part-open", "25 % of the cone through the 50 µm net — the water to waste (never the tank), every rotifer stays on the net."],
-      ["Bottle (or enrich)", "rinse the net into the fridge bottle; its 5-day clock starts. A crop for the corals can take 1–5 drops of enrichment for 6 h first."],
+      ["Bottle (or enrich)", "rinse the net into the fridge bottle; its 5-day clock starts. A crop for the corals can soak in the enrichment first: Reefphyto's page says 1–5 drops per 3 litres and 2–4 h for rotifers."],
       ["Refill", "the same volume back in as fresh 1.020 — mix + RODI per the jug, from the mixing vessel."],
       ["Feed", "air ON · concentrate to leafy green, little and often. Tap \"Harvested + fed\" with the tint."],
       ["Fortnightly restart", "settle, purge, then the WHOLE cone through the net into a clean one — the split into B rides this step."],
@@ -16748,12 +16780,14 @@ const rigSteps = [
     const bottle = sum.bottle || {};
     const anyPhyto = jars.some((j) => j.kind === "phyto");
     const onlyPhyto = jars.length > 0 && jars.every((j) => j.kind === "phyto");
+    // A rack that is only the brine colony has no rotifer bottle and no cone rig.
+    const onlyColony = jars.length > 0 && jars.every((j) => j.kind === "brine");
 
     const head = `
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
         <div style="flex:1;min-width:260px;">
           <p class="eyebrow" style="margin:0 0 2px;">Cultures</p>
-          <h2 style="margin:0 0 4px;">${onlyPhyto ? "Phyto, on its own clock" : anyPhyto ? "Rotifers, pods and phyto, on their own clocks" : "Rotifers and pods, on their own clocks"}</h2>
+          <h2 style="margin:0 0 4px;">${onlyColony ? "The brine shrimp colony, on its own clock" : onlyPhyto ? "Phyto, on its own clock" : anyPhyto ? "Rotifers, pods and phyto, on their own clocks" : "Rotifers and pods, on their own clocks"}</h2>
           <p class="muted" style="margin:0;">${onlyPhyto
             ? "Check the colour before splitting. Recipes, light and measurements are below each vessel."
             : "Observe each culture, then choose its next action. Recipes and care details are below each vessel."}</p>
@@ -16839,7 +16873,7 @@ const rigSteps = [
     const phytoCard = anyPhyto ? this._missionSummaryCard("Phyto available", `${Math.round(phytoAvailable)} ml`,
       phytoAvailable > 0 ? "Harvested food in usable fridge bottles" : "No harvested phyto available — check the cultures below",
       phytoAvailable > 0 ? "ok" : "warning", "nps") : dueCard;
-    const summaryCards = `<div class="summary-grid feeding-summary">${bottleCard}${phytoCard}${tempCard}</div>`;
+    const summaryCards = `<div class="summary-grid feeding-summary">${onlyColony ? "" : bottleCard}${phytoCard}${tempCard}</div>`;
     const careOverview = this._feedingDetails("cultures-care-overview", "Care schedule & species backups", `<div class="summary-grid">${dueCard}${jarsCard}</div>`);
     const alerts = [
       ...actJars.map((j) => `${j.name}: ${j.risk.reason}`),
@@ -16880,7 +16914,7 @@ const rigSteps = [
             <option value="bottle" ${(j.harvestTo || "bottle") !== "tank" ? "selected" : ""}>the fridge bottle</option>
             <option value="tank" ${j.harvestTo === "tank" ? "selected" : ""}>straight into the tank</option>
           </select></label>
-        <div class="culture-field"><span></span><label class="culture-tick" title="The DHA step: this crop goes into the soak (${this._escape(String(sum.enrichment?.drops ?? 3))} drops, ${this._escape(String(sum.enrichment?.soakH ?? 6))} h) instead of straight into the bottle. Rinse and bottle when the soak is done."><input type="checkbox" data-cultures-enrich="${this._escape(j.id)}" ${sum.enrichment?.pauseReason || (sum.enrichment?.soak?.status && sum.enrichment.soak.status !== "none") ? "disabled" : ""}> enrich this crop</label></div>
+        <div class="culture-field"><span></span><label class="culture-tick" title="The DHA step: this crop goes into the soak (${this._escape(String(sum.enrichment?.drops ?? 3))} drops, ${this._escape(String(sum.enrichment?.soakH ?? 4))} h) instead of straight into the bottle. ${this._enrichGuide(sum.enrichment).rinse ? "Rinse and bottle" : "Bottle it, no rinse,"} when the soak is done."><input type="checkbox" data-cultures-enrich="${this._escape(j.id)}" ${sum.enrichment?.pauseReason || (sum.enrichment?.soak?.status && sum.enrichment.soak.status !== "none") ? "disabled" : ""}> enrich this crop</label></div>
         ${sum.enrichment?.pauseReason ? `<small class="awc-hint">${this._escape(sum.enrichment.pauseReason)}</small>` : ""}
         <label class="culture-field" title="Fresh water used to rinse the retained crop into its bottle, soak or tank. Discard the sieved culture water. Enter the measured amount when drawing it from the saltwater vessel.">Rinsed in<span class="unit"><input type="number" min="1" max="20000" step="1" placeholder="fresh saltwater ml" data-cultures-bottle-ml="${this._escape(j.id)}"><small class="muted">ml</small></span></label>
         <label class="culture-tick"><input type="checkbox" data-cultures-rinse-from-vessel="${this._escape(j.id)}" ${this._culturesWaterFromVessel() ? "checked" : ""}> Rinse water from saltwater vessel</label>` : "";
@@ -17032,10 +17066,10 @@ const rigSteps = [
         </svg>
         <small><strong>Soak</strong> · ${this._escape(sum.enrichment?.jarName || "rotifers")}</small>
         <small>${soak.status === "soaking" ? `${this._escape(String(sum.enrichment?.drops ?? 3))} drops in · ~${this._escape(String(soak.hoursLeft))} h to go`
-          : soak.status === "done" ? `<span style="color:#7e57c2">done — rinse on the net and bottle · ~${this._escape(String(soak.hoursLeft))} h of warm boost left</span>`
+          : soak.status === "done" ? `<span style="color:#7e57c2">done — ${this._enrichGuide(sum.enrichment).rinse ? "rinse on the net and bottle" : "net and bottle, no rinse"} · ~${this._escape(String(soak.hoursLeft))} h of warm boost left</span>`
             : `<span style="color:var(--warning-color,#f5a524)">warm window spent — viability and enrichment are unverified</span>`}</small>
         <div class="button-row" style="flex-wrap:wrap;justify-content:center;">
-          <button class="${soak.status === "soaking" ? "secondary" : "primary"} compact-button" data-action="cultures-enrich-done" title="Rinse after the configured soak; the enrichment clock retains its original completion time" ${soak.status !== "done" ? "disabled" : ""}>Rinsed &amp; bottled</button>
+          <button class="${soak.status === "soaking" ? "secondary" : "primary"} compact-button" data-action="cultures-enrich-done" title="Bottle after the configured soak; the enrichment clock retains its original completion time" ${soak.status !== "done" ? "disabled" : ""}>${this._enrichGuide(sum.enrichment).rinse ? "Rinsed &amp; bottled" : "Bottled"}</button>
           <button class="secondary compact-button" data-action="cultures-enrich-plain" title="Give up on the soak: the portion goes into the bottle unenriched">Bottle it plain</button>
         </div>
       </div>` : "";
@@ -17134,7 +17168,7 @@ const rigSteps = [
         <small><strong>${++stepNo}. The shelf.</strong> ${phytoJar ? "Add Reefphyto's Phytoplankton Nutrient (f/2) from the presets and link it to the vessel below — every seed and split debits it by the fresh litres. " : ""}${anyRot || anyPod ? "Add the concentrate, the Copepod Feed and the enrichment from the Reefphyto presets in NPS settings, then link each jar's feed bottle below. " : ""}Reef Juice is a tank dose, nothing to do with the jars — it lives on the NPS food shelf with its own dose and reminder. Follow the supplier’s storage directions for unused starter; five days is an upper estimate for refrigerated rotifers, not a viability guarantee${phytoJar ? "; a phyto starter is best used within four weeks" : ""}.</small>
         <small><strong>${++stepNo}. Reminders.</strong> Once seeded, <em>Sync culture reminders</em> puts every chore on the phone, anchored on the real stamps.</small>
       </article>` : "";
-    const rigPanel = st.summary && jars.length ? this._culturesRigPanel() : "";
+    const rigPanel = st.summary && jars.length && !onlyColony ? this._culturesRigPanel() : "";
     const timelinePanel = st.summary && jars.length ? this._culturesTimelinePanel() : "";
 
     return `
@@ -17591,8 +17625,9 @@ const rigSteps = [
           ${Object.entries(products).map(([pid, p]) => `<option value="${this._escape(pid)}" ${(cultures.enrichment?.productId || "") === pid ? "selected" : ""}>${this._escape(p?.name || pid)}</option>`).join("")}
         </select></label>
         <label>Drops per portion<input type="number" min="1" max="10" step="1" data-scope="nps-culture-enrich" data-field="drops" value="${this._escape(String(cultures.enrichment?.drops ?? 3))}"></label>
-        <label>Soak (h)<input type="number" min="2" max="12" step="0.5" data-scope="nps-culture-enrich" data-field="soakH" value="${this._escape(String(cultures.enrichment?.soakH ?? 6))}" title="Reefphyto's product page says 6–12 h, its culture guide 2–4 h — ask Darren; 6 h is the default"></label>
+        <label>Soak (h)<input type="number" min="2" max="12" step="0.5" data-scope="nps-culture-enrich" data-field="soakH" value="${this._escape(String(cultures.enrichment?.soakH ?? 4))}" title="How long a rotifer portion soaks. Reefphyto's page says 2–4 h for rotifers; another product may need longer."></label>
       </div>
+      ${this._enrichGuideHint(this._enrichGuideFor(cultures.enrichment?.productId || this._config?.nps?.hatchery?.enrichment?.productId, "rotifer"), "rotifers", cultures.enrichment?.soakH ?? 4)}
       <small class="awc-hint">Falls back to the brine hatchery's sensor when blank. Advisory only — the clocks never move with temperature, the copy does: a jar over its species' hard line gets a real warning (the heatwave lesson).</small>
       <small class="awc-hint"><strong>Jars</strong> (up to ${this._escape(String(this._cultures?.summary?.maxJars || 6))}). Start with ONE rotifer jar; when it is dense, "Split into B" on the Cultures tab seeds the second — a second culture; check the dates to stagger its restart. A phyto vessel is its own line: the split's B share seeds a windowsill backup.</small>
       ${jarRows}
@@ -17735,7 +17770,7 @@ const rigSteps = [
     // --- The mission row: four numbers that run the day -------------------
     const batchCard = (es.status && es.status !== "none")
       ? this._missionSummaryCard("Soak",
-        es.status === "enriching" ? (es.hoursLeft == null ? "holding" : `${es.hoursLeft} h left`) : "rinse & load",
+        es.status === "enriching" ? (es.hoursLeft == null ? "holding" : `${es.hoursLeft} h left`) : this._enrichGuide(hatch.enrichment).rinse ? "rinse & load" : "ready to feed",
         es.firstDoseDue ? "planned dose time — confirm instar II" : es.status === "enriching" ? (es.hoursLeft == null ? "holding in clean water — dose now, or wait for instar II" : "gut-loading in the vessel") : "the boost clock is running",
         es.status === "overdue" || es.firstDoseDue ? "warning" : "ok", "hatchery")
       : hs.status === "incubating"
@@ -22433,7 +22468,7 @@ const rigSteps = [
         const sum = this._cultures?.summary || {};
         const soak = sum.enrichment?.soak || {};
         if (soak.status === "done" || soak.status === "fading") {
-          push("cultures-soak", "Cultures", soak.status === "done" ? "Soak done — rinse and bottle the rotifers" : "The soak's warm window is spent",
+          push("cultures-soak", "Cultures", soak.status === "done" ? `Soak done — ${this._enrichGuide(sum.enrichment).rinse ? "rinse and bottle" : "bottle"} the rotifers` : "The soak's warm window is spent",
             soak.status === "done" ? `~${soak.hoursLeft} h of warm boost left before it fades.` : "Check viability and storage conditions; the elapsed timer cannot confirm live food.", "warning");
         } else if (sum.bottle?.boost?.status === "gutloaded") {
           push("cultures-boost", "Cultures", `Rotifer bottle: gut-loaded, ~${sum.bottle.boost.hoursLeft} h of boost left`, "Use promptly after checking activity; this is an estimated enrichment window.", "ok");
@@ -33303,7 +33338,8 @@ const rigSteps = [
         <label>Hatchery temp sensor (optional)<input data-scope="nps-hatchery" data-field="tempEntity" value="${this._escape(npsCfg.hatchery?.tempEntity || "")}" placeholder="sensor.hatchery_temperature"></label>
       </div>
       <small class="awc-hint">Use a water-temperature sensor where possible. 25–28 °C is a common hatching range. The 8% per degree model is an uncalibrated planning heuristic, not a validated biological equation; confirm hatch-out and use your product’s instructions.</small>
-      ${this._howItWorks("hatchery-enrichment", `<p><strong>Enrichment</strong> — "Enrich brine" starts a soak in the loaded holding container. Select the dose and duration for your product and nauplii density. Selcon’s manufacturer gives 1–12 h with aeration; 12 h is this app’s default. The 12 h warm / 48 h cold post-soak windows are planning limits, not guarantees of DHA retention or viability.</p><p><strong>First dose at +hours</strong> — instar I cannot feed; enrichment uptake starts at instar II, often several hours after hatching. This reminder counts from loading, which may happen well after hatch-out. Confirm the feeding stage; 0 means the batch can already feed. Cold storage delays development, so elapsed wall time alone cannot confirm readiness. A live-algae enrichment (ReefPhyto's Rotifer &amp; Artemia Enrichment) goes in with freshly hatched nauplii and needs 6–12 h — set 0 here, or tap "Dose now" on a holding soak; an oil emulsion should wait for the molt.</p>`)}
+      ${this._howItWorks("hatchery-enrichment", `<p><strong>Enrichment</strong> — "Enrich brine" starts a soak in the loaded holding container. Select the dose and duration for your product and nauplii density. Selcon’s manufacturer gives 1–12 h with aeration; 12 h is this app’s default. The 12 h warm / 48 h cold post-soak windows are planning limits, not guarantees of DHA retention or viability.</p><p><strong>First dose at +hours</strong> — instar I cannot feed; enrichment uptake starts at instar II, often several hours after hatching. This reminder counts from loading, which may happen well after hatch-out. Confirm the feeding stage; 0 means the batch can already feed. Cold storage delays development, so elapsed wall time alone cannot confirm readiness. Products differ: to dose before the planned hour set 0 here, or tap "Dose now" on a holding soak; an oil emulsion should wait for the molt. Reefphyto's Rotifer &amp; Artemia Enrichment page allows 4–6 h for Artemia and says not to rinse before feeding.</p>`)}
+      ${this._enrichGuideHint(this._enrichGuideFor(npsCfg.hatchery?.enrichment?.productId, "artemia"), "Artemia", npsCfg.hatchery?.enrichment?.hours ?? 12)}
       <div class="mini-grid">
         <label>Soak time (hours)<input type="number" min="1" max="36" data-scope="nps-enrichment" data-field="hours" value="${this._escape(String(npsCfg.hatchery?.enrichment?.hours ?? 12))}"></label>
         <label>Dose (ml)<input type="number" min="0.5" max="50" step="0.5" data-scope="nps-enrichment" data-field="doseMl" value="${this._escape(String(npsCfg.hatchery?.enrichment?.doseMl ?? 1))}"></label>

@@ -114,9 +114,12 @@ PH_TREND_DAYS = 3                  # daily pH maxima compared over this many day
 PH_FLAT_DELTA = 0.05               # pH per day under which the curve is flat
 LEARN_SAMPLES = 3          # rolling window, the hatch clock's contract
 SLOW_FACTOR = 1.5          # two slower clearing observations prompt inspection
-# Supplier-specific soak default; storage/boost windows are scheduling estimates,
-# not assays of DHA or viability. See docs/cultures-audit-2026-09-10.md.
-ENRICH_SOAK_H = 6.0
+# The rotifer soak's default for a vessel that has never saved one: the top
+# of Reefphyto's "2–4 hours for rotifers" (Rotifer & Artemia Enrichment page,
+# read 2026-12-29). A saved soak time is the keeper's and is left alone.
+# Storage/boost windows are scheduling estimates, not assays of DHA or
+# viability. See docs/cultures-audit-2026-09-10.md.
+ENRICH_SOAK_H = 4.0
 ENRICH_DROPS = 3
 ENRICH_DROP_ML = 0.05
 BOOST_WARM_H = 8.0
@@ -137,10 +140,11 @@ ACCLIMATE_STEPS_MAX = 4
 HARVEST_SIZES: tuple[str, ...] = ("small", "medium", "large")
 BRINE_TINT_WORDS = {"dense": "densely coloured", "light": "lightly coloured", "clear": "clear"}
 # How many nauplii a colony vessel is stocked to, as a guide. Planas et al.
-# 2017 (Aquaculture International 25, "Ongrowing and enrichment of n-3 HUFA
-# profile of adult Artemia", abstract; the full text was not open to read)
-# grew Artemia to adult in 25-100 L from 1, 2 and 3 nauplii per ml and report
-# the intermediate density as best overall. FAO Fisheries Technical Paper 361
+# 2017, "Ongrowing and enhancement of n-3 HUFA profile in adult Artemia:
+# short- vs long-time enrichment" (abstract, as indexed at
+# agris.fao.org/search/en/records/679ba4ca969e37f4376eec9b; the full text was
+# not open to read) grew Artemia to adult in 25-100 L from 1, 2 and 3 nauplii
+# per ml and report the intermediate density as best overall. FAO Fisheries Technical Paper 361
 # section 4.4 gives 5,000 larvae per litre (5 per ml) as the ceiling for a
 # stagnant batch culture "without interference on survival".
 COLONY_STOCK_NAUPLII_PER_ML = 2.0
@@ -178,7 +182,7 @@ SPECIES: tuple[dict[str, Any], ...] = (
      "purgeMl": 50.0,
      "tintTarget": "leafy green — spinach, not pea soup",
      "feedProduct": "Rotifer Feed Concentrate",
-     "enrichSoakH": 6.0, "enrichDrops": "1–5", "boostWarmH": 8.0, "boostColdH": 24.0,
+     "enrichSoakH": ENRICH_SOAK_H, "enrichDrops": "1–5 per 3 L", "boostWarmH": 8.0, "boostColdH": 24.0,
      "note": "Room temperature, no light, an open rigid airline to the cone tip at 1–2 bubbles/s "
              "(no airstone). Feed the concentrate to a leafy green, little and often: inspect "
              "activity when clear, and check before adding food when still green. Before a harvest: air off, settle, bleed "
@@ -2338,7 +2342,7 @@ def risk_line(jar: dict[str, Any], st: dict[str, Any], temp: dict[str, Any], now
 # --------------------------------------------------------------------------- #
 def soak_state(started_iso: Any, soak_h: Any, warm_h: Any, now: datetime) -> dict[str, Any]:
     """Where the enrichment portion sits: ``none``, ``soaking`` (percent and
-    hours left), ``done`` (rinse and bottle — the warm boost window is
+    hours left), ``done`` (ready to bottle — the warm boost window is
     ticking) or ``fading`` (the warm window is spent; bottle it anyway, it is
     still live food, just no longer enriched food)."""
     started = _parse_iso(started_iso)

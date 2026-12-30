@@ -16100,12 +16100,14 @@ async def _async_nps_hatch_ready_push(
                  {"action": "OPENREEF_LATER", "title": "Later"}]))
         elif fed_h is not None and fed_h >= enrich_hours and not enrich_state.get("readyNotifiedAt"):
             enrich_state["readyNotifiedAt"] = now.isoformat()
+            guide = _nps_enrich_guide(config, enrichment, "artemia")
             notices.append((
                 "openreef_enrich_done",
-                "OpenReef: Brine enrichment done — rinse & load",
-                "The soak is finished. Rinse on a fine screen (emulsion residue "
-                "breeds bacteria), load the container, then tap 'Enriched & "
-                "loaded'. The post-soak window is a handling estimate; nutrient retention varies.",
+                "OpenReef: Brine enrichment done" + (" — rinse & load" if guide["rinse"] else ""),
+                "The soak is finished. "
+                + ("Rinse on a fine screen (emulsion residue breeds bacteria), load the container, then tap"
+                   if guide["rinse"] else f"{guide['brand']}'s page says to feed without rinsing. Tap")
+                + " 'Enriched & loaded'. The post-soak window is a handling estimate; nutrient retention varies.",
                 [{"action": "OPENREEF_ENRICH_LOADED", "title": "Enriched & loaded"},
                  {"action": "OPENREEF_LATER", "title": "Later"}]))
         elif (bool(enrichment.get("splitDose"))
@@ -18231,6 +18233,12 @@ def _nps_enrich_pause_reason(config: dict[str, Any], enrichment: dict[str, Any],
     return nps_engine.food_stock_pause_reason(product, _awc_num(enrichment.get("doseMl"), 1, 0.5, 50), now)
 
 
+def _nps_enrich_guide(config: dict[str, Any], enrichment: dict[str, Any], animal: str) -> dict[str, Any]:
+    """The linked enrichment bottle's own soak advice for ``animal``."""
+    products = (config.get("consumables") or {}).get("products") or {}
+    return nps_engine.enrichment_guide(products.get(str(enrichment.get("productId") or "")), animal)
+
+
 def _nps_enrich_debit(config: dict[str, Any], enrichment: dict[str, Any]) -> None:
     """Debit the linked enrichment bottle by one dose (the shelf keeps count)."""
     product_id = str(enrichment.get("productId") or "")
@@ -19118,17 +19126,18 @@ def _nps_enrich_loaded_apply(config: dict[str, Any], now: datetime) -> tuple[str
         "doseDelayH": 0, "batchLoadedAt": "", "firstDoseAt": "", "secondDoseAt": "",
         "readyNotifiedAt": "", "firstDoseNotifiedAt": "", "secondDoseNotifiedAt": "",
     }
+    after = nps_engine.enrichment_after_soak(_nps_enrich_guide(config, hatchery["enrichment"], "artemia"))
     if marked is not None:
         vessel_name = (hatchery["vessels"].get(str(marked.get("vesselId") or ""), {})
                        .get("name") or "the hatchery")
         _append_activity(
             config,
             f"Soak done — the {vessel_name} batch is gut-loaded ({enriched_h:g} h); "
-            "the boost clock runs from the scheduled soak end; rinse before feeding",
+            f"the boost clock runs from the scheduled soak end; {after}",
             "control")
     else:
         _append_activity(config, "Soak done — gut-loaded brine in the vessel; the boost "
-                                 "clock runs from the scheduled soak end; rinse before feeding",
+                                 f"clock runs from the scheduled soak end; {after}",
                          "control")
     return None
 
@@ -19137,9 +19146,8 @@ def _nps_enrich_dose_apply(config: dict[str, Any], now: datetime) -> tuple[str, 
     """Log the FIRST enrichment dose (delayed protocols): the batch crossed
     instar II, the Selcon goes in now — debit the bottle and anchor the soak
     clock proper here. Accepted BEFORE the planned hour as well (0.7.168):
-    the instar II hold is advice, not a lock — ReefPhyto's live-algae
-    enrichment goes in with freshly hatched nauplii and needs 6–12 h, and
-    the keeper decides. The soak counts from the dose either way."""
+    the instar II hold is advice, not a lock — products differ, and the
+    keeper decides. The soak counts from the dose either way."""
     hatchery = _nps_hatchery_v2(config)
     state = hatchery["enrichment"]["state"]
     if not state.get("startedAt"):
@@ -21940,6 +21948,7 @@ def _cultures_summary_payload(hass: HomeAssistant, config: dict[str, Any]) -> di
         "productId": enrichment["productId"],
         "pauseReason": _cultures_enrich_pause_reason(config, cultures, now),
         "productName": enrich_product.get("name") if isinstance(enrich_product, dict) else None,
+        "guide": nps_engine.enrichment_guide(enrich_product, "rotifer"),
         "drops": enrichment["drops"], "soakH": enrichment["soakH"],
         "boostWarmH": enrichment["boostWarmH"], "boostColdH": enrichment["boostColdH"],
         "soak": cultures_engine.soak_state(enrichment["state"].get("startedAt"), enrichment["soakH"],
@@ -22615,7 +22624,7 @@ def _cultures_log_apply(hass: HomeAssistant, config: dict[str, Any], jar_id: str
         if st["status"] == "establishing":
             return "establishing", f"{jar['name']} is still establishing — first harvest in ~{st['harvest']['hoursUntil']} h"
         if enrich and has_bottle and enrichment["state"]["startedAt"]:
-            return "enrich_busy", "A portion is already soaking — rinse and bottle it first"
+            return "enrich_busy", "A portion is already soaking — bottle it first"
         if enrich and has_bottle:
             pause_reason = _cultures_enrich_pause_reason(config, cultures, now)
             if pause_reason:
@@ -24239,7 +24248,7 @@ def _clear_notification_actions(hass: HomeAssistant) -> None:
 async def websocket_cultures_enrich_done(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
-    """Soak over: rinse the net, the portion goes into the fridge bottle with
+    """Soak over: the portion goes into the fridge bottle with
     the boost stamp (bottled=True, the default) — or plain, when the keeper
     gave up on the soak (bottled=False): still live food, just not enriched."""
     entry = _first_entry(hass)
@@ -24691,6 +24700,8 @@ async def websocket_nps_summary(
                 "productName": (products.get(hatchery_cfg["enrichment"]["productId"]) or {}).get("name")
                     if isinstance(products.get(hatchery_cfg["enrichment"]["productId"]), dict) else None,
                 "splitDose": bool(hatchery_cfg["enrichment"]["splitDose"]),
+                # The linked bottle's own soak range, dose and rinse rule.
+                "guide": _nps_enrich_guide(config, hatchery_cfg["enrichment"], "artemia"),
                 "sourceVesselId": hatchery_cfg["enrichment"]["state"]["sourceVesselId"],
                 # 0.7.169: may a ripe harvest join this soak? The helper the
                 # load gate reads, so the tile's verdict is the tap's verdict.
