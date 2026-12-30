@@ -53,7 +53,7 @@ CORAL_SPECIES = (
 )
 CORAL_COLOURS = ("purple", "pink", "green", "teal", "orange", "red", "gold", "blue")
 CORAL_SCAPES = ("island", "twinpeaks", "slope", "arch", "pillars", "peninsula", "valley")
-INTEGRATION_VERSION = "0.7.255"
+INTEGRATION_VERSION = "0.7.256"
 
 # Legacy key: the removed Guardian avatar stored its API keys here, outside the
 # CONF_SETTINGS blob. Kept only so setup can strip the stale secrets on load.
@@ -349,7 +349,10 @@ MODE_EQUIPMENT_TIMER_MAX_SECONDS = 86400  # 24h ceiling on any per-equipment dur
 MODE_EQUIPMENT_CYCLE_MIN_SECONDS = 10     # hardware-protection floor per cycle phase
 MODE_VERIFY_DEFAULT_DELAY_SECONDS = 8     # read-back delay after a mode apply/return
 EQUIPMENT_MAX_OFF_MAX_SECONDS = 86400     # ceiling on the per-equipment max-off cap
-EQUIPMENT_HELD_RETRY_SECONDS = 60         # a late switch-on the ATO rules refuse asks again this often
+EQUIPMENT_HELD_RETRY_SECONDS = 60         # a late switch-on the ATO or leak rules refuse asks again this often
+# Said by the backend and matched by the panel, so change both together.
+LEAK_HOLD_RETURN_PUMP = "Return pump held after a leak, until you clear the water change fault"
+LEAK_HOLD_SKIMMER = "Skimmer held after a leak, while the return pump is off"
 
 # Automatic Water Change (AWC). Volume-primary (calibrated pump-math) with physical
 # float/cutoff sensors as arbiters. Two pumps (drain + fill), premixed saltwater
@@ -1807,6 +1810,7 @@ DEFAULT_CORE_CONFIG = {
             "pausedReason": "",
             "atoSuspendedUntil": "",
             "atoTurnedOff": [],                     # ATO equipment this change switched off, owed a turn-on
+            "leakStop": False,                      # a leak latched this fault: the return pump stays off until it is cleared
         },
         "history": [],                              # [{completedAt, drainedL, filledL, method, partial, notes}]
         "todayLitres": 0,

@@ -29,7 +29,7 @@ _ha_stubs.install()
 sys.path.insert(0, os.path.join(_ROOT, "custom_components"))
 import openreef as integration  # noqa: E402
 
-from _fake_ha import FakeConnection, FakeEntry, FakeHass, install_scheduler, run  # noqa: E402
+from _fake_ha import FakeConnection, FakeEntry, FakeHass, install_interval_scheduler, install_scheduler, run  # noqa: E402
 
 CONF_SETTINGS = integration.CONF_SETTINGS
 
@@ -2828,6 +2828,480 @@ def test_a_late_timer_called_off_while_it_waits_its_turn_does_nothing():
         run(race())
         assert _ato(hass) == "off", which
         assert not _late_pending(sched, which), which
+        install_scheduler(integration)
+
+
+# --- after a leak the return pump stays off until the fault is cleared ----------
+# A leak stops every pump, the return pump included. The end of a timed mode, a
+# "Max off" limit, a restart delay or a per-device timer then switched it back on
+# with the leak sensor still wet.
+
+_MODE_END = "_async_schedule_mode_timer"
+_DEVICE = "_async_arm_equipment_timer"
+
+
+def _leak_entry(rp=None, skimmer=None, minutes=0, interlock=False, **over):
+    """A tank whose Maintenance mode switches the return pump off."""
+    equipment = {"rp": {"type": "return_pump", "armed": True, "label": "Return",
+                        "switch_entity_id": "switch.rp", **(rp or {})}}
+    if skimmer is not None:
+        equipment["sk"] = {"type": "skimmer", "armed": True, "label": "Skimmer",
+                           "switch_entity_id": "switch.sk", **skimmer}
+    entry = _entry("batch_sequential", equipment=equipment, awc_over=over)
+    settings = entry.options[CONF_SETTINGS]
+    settings.setdefault("modePreviews", {})["maintenance"] = {key: "off" for key in equipment}
+    settings["modeTimers"] = {"maintenance": {"durationMinutes": minutes, "autoReturn": bool(minutes)}}
+    settings.setdefault("interlocks", {})["skimmerAutoOffWhenReturnPumpOff"] = interlock
+    return entry
+
+
+def _leak_hass(entry):
+    return _hass(entry, states={"switch.rp": "on", "switch.sk": "on"})
+
+
+def _rp(hass):
+    return _ato(hass, "switch.rp")
+
+
+def _sk(hass):
+    return _ato(hass, "switch.sk")
+
+
+def _leak(hass, entry):
+    """The leak sensor gets wet, and the change's next look at it stops everything."""
+    hass.states.set("binary_sensor.leak", "on")
+    _fire_leg(hass, entry)
+    assert _state(entry)["status"] == "fault" and _state(entry)["leakStop"] is True
+
+
+def _clear(hass):
+    """The floor is dry and the keeper clears the fault."""
+    hass.states.set("binary_sensor.leak", "off")
+    conn = FakeConnection()
+    run(integration.websocket_awc_acknowledge(hass, conn, {"id": 1}))
+    assert not conn.errors, conn.error_codes
+
+
+def _press(hass, equipment_id):
+    conn = FakeConnection()
+    run(integration.websocket_toggle_equipment(hass, conn, {"id": 1, "equipment_id": equipment_id}))
+    assert not conn.errors, conn.error_codes
+
+
+def test_the_end_of_a_timed_mode_leaves_the_return_pump_off_after_a_leak():
+    sched = install_scheduler(integration)
+    entry = _leak_entry(minutes=15)
+    hass = _leak_hass(entry)
+    assert _start(hass, entry, 2.0)[0]
+    _apply_mode(hass, entry, "maintenance")
+    _leak(hass, entry)
+    _fire_late(sched, _MODE_END)
+    assert entry.options[CONF_SETTINGS]["mode"]["active"] == "running", "the mode itself still ends"
+    assert _rp(hass) == "off"
+    said = _said(entry, "Return stays off: a leak stopped the water change")
+    assert len(said) == 1 and "Clear that fault" in said[0], said
+    # It looks again every minute, without going on about it.
+    for _ in range(3):
+        _fire_late(sched, _DELAY)
+    assert _rp(hass) == "off"
+    assert not _has_call(hass.services.calls, "turn_on", "switch.rp")
+    assert not _said(entry, "is waiting to restart")
+    # Dry is not enough: somebody has to clear it.
+    hass.states.set("binary_sensor.leak", "off")
+    _fire_late(sched, _DELAY)
+    assert _rp(hass) == "off"
+    _clear(hass)
+    assert _said(entry, "The leak fault is cleared: Return comes back on shortly")
+    assert not _said(entry, "still off after the leak")
+    _fire_late(sched, _DELAY)
+    assert _rp(hass) == "on", "Running wanted it on"
+    assert not _late_pending(sched, _DELAY)
+    install_scheduler(integration)
+
+
+def test_the_max_off_limit_leaves_the_return_pump_off_after_a_leak():
+    sched = install_scheduler(integration)
+    entry = _leak_entry(rp={"maxOffSeconds": 600})
+    hass = _leak_hass(entry)
+    assert _start(hass, entry, 2.0)[0]
+    _apply_mode(hass, entry, "maintenance")
+    _leak(hass, entry)
+    for _ in range(3):
+        _fire_late(sched, _CAP)
+    assert _rp(hass) == "off"
+    assert "rp" in entry.options[CONF_SETTINGS]["mode"]["maxOffTimers"], "still owed"
+    assert len(_said(entry, "Return is past its max-off limit but stays off. Return pump held")) == 1
+    _clear(hass)
+    _fire_late(sched, _CAP)
+    assert _rp(hass) == "on", "Maintenance is still on, but the limit has passed"
+    install_scheduler(integration)
+
+
+def test_a_restart_delay_leaves_the_return_pump_off_after_a_leak():
+    sched = install_scheduler(integration)
+    entry = _leak_entry(rp={"powerOnDelaySeconds": 120})
+    hass = _leak_hass(entry)
+    assert _start(hass, entry, 2.0)[0]
+    _apply_mode(hass, entry, "maintenance")
+    _apply_mode(hass, entry, "running")
+    _leak(hass, entry)
+    for _ in range(3):
+        _fire_late(sched, _DELAY)
+    assert _rp(hass) == "off"
+    assert len(_said(entry, "Return is waiting to restart: Return pump held")) == 1
+    _clear(hass)
+    _fire_late(sched, _DELAY)
+    assert _rp(hass) == "on"
+    install_scheduler(integration)
+
+
+def test_a_per_device_timer_leaves_the_return_pump_off_after_a_leak():
+    for timer in ({"timerMode": "once", "holdSeconds": 60},
+                  {"timerMode": "cycle", "onSeconds": 60, "offSeconds": 60}):
+        sched = install_scheduler(integration)
+        entry = _leak_entry()
+        entry.options[CONF_SETTINGS]["modeEquipmentTimers"] = {
+            "maintenance": {"rp": {"enabled": True, **timer}}}
+        hass = _leak_hass(entry)
+        assert _start(hass, entry, 2.0)[0]
+        _apply_mode(hass, entry, "maintenance")
+        _leak(hass, entry)
+        _fire_late(sched, _DEVICE)
+        assert _rp(hass) == "off", timer
+        assert not _has_call(hass.services.calls, "turn_on", "switch.rp"), timer
+        assert _said(entry, "Return pump held after a leak"), timer
+        # Going back to Running is held as well, and made good once it is cleared.
+        _apply_mode(hass, entry, "running")
+        assert _rp(hass) == "off", timer
+        _clear(hass)
+        _fire_late(sched, _DELAY)
+        assert _rp(hass) == "on", timer
+        install_scheduler(integration)
+
+
+def test_a_leak_under_a_paused_change_holds_the_return_pump_before_it_is_noticed():
+    # Maintenance stops the return pump, which pauses the change. A paused change
+    # only looks at the leak sensor once a minute, and the mode ends in between.
+    sched = install_scheduler(integration)
+    entry = _leak_entry(minutes=15)
+    hass = _leak_hass(entry)
+    assert _start(hass, entry, 2.0)[0]
+    _apply_mode(hass, entry, "maintenance")
+    _fire_leg(hass, entry)
+    assert _state(entry)["status"] == "paused", _state(entry)
+    hass.states.set("binary_sensor.leak", "on")
+    _fire_late(sched, _MODE_END)
+    assert _rp(hass) == "off"
+    assert not _has_call(hass.services.calls, "turn_on", "switch.rp")
+    assert _state(entry)["status"] == "fault" and _state(entry)["leakStop"] is True, "noticed on the spot"
+    _fire_late(sched, _DELAY)
+    assert _rp(hass) == "off"
+    _clear(hass)
+    _fire_late(sched, _DELAY)
+    assert _rp(hass) == "on"
+    install_scheduler(integration)
+
+
+def test_a_late_timer_notices_a_leak_under_a_paused_change():
+    for extra, which in (({"maxOffSeconds": 600}, _CAP), ({"powerOnDelaySeconds": 120}, _DELAY),
+                         ({}, _DEVICE)):
+        sched = install_scheduler(integration)
+        entry = _leak_entry(rp=extra)
+        if which == _DEVICE:
+            entry.options[CONF_SETTINGS]["modeEquipmentTimers"] = {"maintenance": {
+                "rp": {"enabled": True, "timerMode": "once", "holdSeconds": 60}}}
+        hass = _leak_hass(entry)
+        assert _start(hass, entry, 2.0)[0]
+        _apply_mode(hass, entry, "maintenance")
+        _fire_leg(hass, entry)
+        assert _state(entry)["status"] == "paused", which
+        if which == _DELAY:
+            _apply_mode(hass, entry, "running")
+        hass.states.set("binary_sensor.leak", "on")
+        _fire_late(sched, which)
+        assert _state(entry)["status"] == "fault" and _state(entry)["leakStop"] is True, which
+        # Whatever is armed now is held too, and is armed once.
+        for _ in range(2):
+            if _late_pending(sched, which):
+                _fire_late(sched, which)
+        assert _rp(hass) == "off", which
+        assert not _has_call(hass.services.calls, "turn_on", "switch.rp"), which
+        install_scheduler(integration)
+
+
+def test_saves_do_not_put_off_the_next_look_at_a_paused_change():
+    ticks = install_interval_scheduler(integration)
+    install_scheduler(integration)
+    entry = _leak_entry()
+    hass = _leak_hass(entry)
+    assert _start(hass, entry, 2.0)[0]
+    hass.states.set("binary_sensor.fresh_empty", "on")
+    hass.states.set("switch.rp", "off")
+    _fire_leg(hass, entry)
+    assert _state(entry)["status"] == "paused"
+
+    def water_ticks():
+        return [r for r in ticks.pending() if "_async_schedule_awc_scheduler" in r["callback"].__qualname__]
+
+    first = water_ticks()
+    assert len(first) == 1
+    for _ in range(5):
+        run(integration._async_save_config(hass, entry, integration._config_from_entry(entry)))
+    assert water_ticks() == first, "the same minute runs on through every save"
+    # Its return pump is back, and still running, when the leak starts.
+    hass.states.set("switch.rp", "on")
+    hass.states.set("binary_sensor.leak", "on")
+    run(first[0]["callback"](datetime.now(timezone.utc)))
+    assert _rp(hass) == "off" and _state(entry)["leakStop"] is True
+    # Nothing paused and no schedule: the tick stops.
+    _clear(hass)
+    assert not water_ticks()
+    install_interval_scheduler(integration)
+    install_scheduler(integration)
+
+
+def test_pressing_running_after_a_leak_says_the_return_pump_is_held():
+    install_scheduler(integration)
+    entry = _leak_entry()
+    hass = _leak_hass(entry)
+    assert _start(hass, entry, 2.0)[0]
+    _apply_mode(hass, entry, "maintenance")
+    _leak(hass, entry)
+    result = _apply_mode(hass, entry, "running")
+    held = [item for item in result["skipped_locked"] if item["equipment_id"] == "rp"]
+    assert len(held) == 1 and held[0]["reason"] == integration.LEAK_HOLD_RETURN_PUMP, result
+    assert not [item for item in result["applied"] if item["equipment_id"] == "rp"], result
+    assert _state(entry)["atoTurnedOff"] == [], "it is not the ATO: the end of a change owes it nothing"
+    install_scheduler(integration)
+
+
+def test_the_keeper_can_still_switch_the_return_pump_on_after_a_leak():
+    sched = install_scheduler(integration)
+    entry = _leak_entry(minutes=15)
+    hass = _leak_hass(entry)
+    assert _start(hass, entry, 2.0)[0]
+    _apply_mode(hass, entry, "maintenance")
+    _leak(hass, entry)
+    _press(hass, "rp")
+    assert _rp(hass) == "on", "their own press always works"
+    result = _apply_mode(hass, entry, "running")
+    assert _rp(hass) == "on"
+    assert not [i for i in result["skipped_locked"] if i["equipment_id"] == "rp"], "nothing left to hold"
+    _clear(hass)
+    assert not _said(entry, "still off after the leak")
+    install_scheduler(integration)
+
+
+def test_clearing_a_leak_says_the_return_pump_is_still_off():
+    # No mode and no timer: nothing would ever switch it back on, or say so.
+    sched = install_scheduler(integration)
+    entry = _leak_entry()
+    hass = _leak_hass(entry)
+    assert _start(hass, entry, 2.0)[0]
+    _leak(hass, entry)
+    assert _rp(hass) == "off"
+    _clear(hass)
+    said = _said(entry, "Return is still off after the leak")
+    assert len(said) == 1 and "switch it on yourself" in said[0], said
+    assert len(_notes(hass, "openreef_awc_leak_left_off")) == 1
+    run(sched.fire_all())
+    assert _rp(hass) == "off", "clearing a fault never starts a pump nobody asked for"
+    install_scheduler(integration)
+
+
+def test_clearing_a_leak_says_nothing_about_a_pump_the_mode_keeps_off():
+    install_scheduler(integration)
+    entry = _leak_entry()
+    hass = _leak_hass(entry)
+    assert _start(hass, entry, 2.0)[0]
+    _apply_mode(hass, entry, "maintenance")
+    _leak(hass, entry)
+    _clear(hass)
+    assert not _said(entry, "still off after the leak")
+    _apply_mode(hass, entry, "running")
+    assert _rp(hass) == "on", "cleared, so Running switches it on at once"
+    install_scheduler(integration)
+
+
+def test_a_leak_stops_the_skimmer_that_stops_with_the_return_pump():
+    sched = install_scheduler(integration)
+    for interlock in (True, False):
+        sched = install_scheduler(integration)
+        entry = _leak_entry(skimmer={}, interlock=interlock)
+        hass = _leak_hass(entry)
+        assert _start(hass, entry, 2.0)[0]
+        _leak(hass, entry)
+        assert _sk(hass) == ("off" if interlock else "on"), "only when the owner asked for that"
+        _apply_mode(hass, entry, "maintenance")
+        hass.states.set("switch.sk", "off")
+        entry.options[CONF_SETTINGS]["mode"]["returnPlan"] = {"rp": "on", "sk": "on"}
+        result = _apply_mode(hass, entry, "running")
+        assert _rp(hass) == "off"
+        assert _sk(hass) == ("off" if interlock else "on"), "no skimmer over a stopped return"
+        if interlock:
+            assert _said(entry, "Return, Skimmer stay off"), result
+            _press(hass, "sk")
+            assert _sk(hass) == "on", "their own press always works"
+            _press(hass, "sk")
+            _clear(hass)
+            assert _said(entry, "Return, Skimmer come back on shortly")
+            for record in _late_pending(sched, _DELAY):
+                record["cancelled"] = True
+                run(record["callback"](record["run_at"]))
+            assert _rp(hass) == "on" and _sk(hass) == "on"
+        install_scheduler(integration)
+
+
+def test_a_skimmer_that_will_not_stop_does_not_undo_the_leak_stop():
+    install_scheduler(integration)
+    entry = _leak_entry(skimmer={}, interlock=True)
+    hass = _leak_hass(entry)
+    assert _start(hass, entry, 2.0)[0]
+    hass.services.fail_on.add(("switch", "turn_off", "switch.sk"))
+    _leak(hass, entry)
+    assert _rp(hass) == "off"
+    assert "Leak detected" in _state(entry)["fault"]
+    install_scheduler(integration)
+
+
+def test_a_return_pump_that_will_not_stop_is_said_in_the_fault():
+    install_scheduler(integration)
+    entry = _leak_entry()
+    hass = _leak_hass(entry)
+    assert _start(hass, entry, 2.0)[0]
+    hass.services.fail_on.add(("switch", "turn_off", "switch.rp"))
+    _leak(hass, entry)
+    assert "the return pump did not confirm it is off" in _state(entry)["fault"]
+    install_scheduler(integration)
+
+
+def test_a_leak_hold_survives_a_restart():
+    sched = install_scheduler(integration)
+    entry = _leak_entry(minutes=15)
+    hass = _leak_hass(entry)
+    assert _start(hass, entry, 2.0)[0]
+    _apply_mode(hass, entry, "maintenance")
+    _leak(hass, entry)
+    sched = install_scheduler(integration)
+    again = FakeEntry(options={CONF_SETTINGS: integration._normalise_core_config(
+        entry.options[CONF_SETTINGS])})
+    hass = _hass(again, states={"switch.rp": "off", "binary_sensor.leak": "on"})
+    run(integration._async_schedule_mode_timer(hass, again))
+    _fire_late(sched, _MODE_END)
+    assert _rp(hass) == "off"
+    assert _said(again, "Return stays off")
+    install_scheduler(integration)
+
+
+def test_only_a_leak_holds_the_return_pump():
+    # A full display stops the change too, but never touches the return pump.
+    install_scheduler(integration)
+    entry = _leak_entry()
+    hass = _leak_hass(entry)
+    assert _start(hass, entry, 2.0)[0]
+    _apply_mode(hass, entry, "maintenance")
+    hass.states.set("binary_sensor.high", "on")
+    _fire_leg(hass, entry)
+    assert _state(entry)["status"] == "fault" and _state(entry)["leakStop"] is False
+    _apply_mode(hass, entry, "running")
+    assert _rp(hass) == "on"
+    install_scheduler(integration)
+
+
+def test_a_cleared_leak_does_not_hold_the_next_fault():
+    install_scheduler(integration)
+    entry = _leak_entry()
+    hass = _leak_hass(entry)
+    assert _start(hass, entry, 2.0)[0]
+    _leak(hass, entry)
+    _clear(hass)
+    assert _state(entry)["leakStop"] is False
+    _press(hass, "rp")
+    assert _start(hass, entry, 2.0)[0]
+    _apply_mode(hass, entry, "maintenance")
+    hass.states.set("binary_sensor.high", "on")
+    _fire_leg(hass, entry)
+    assert _state(entry)["status"] == "fault" and _state(entry)["leakStop"] is False
+    _apply_mode(hass, entry, "running")
+    assert _rp(hass) == "on"
+    install_scheduler(integration)
+
+
+def test_a_pretend_leak_never_holds_the_real_return_pump():
+    install_scheduler(integration)
+    entry = _leak_entry(simulation={"enabled": True, "hazards": {}})
+    hass = _leak_hass(entry)
+    assert _start(hass, entry, 2.0)[0]
+    _apply_mode(hass, entry, "maintenance")
+    conn = FakeConnection()
+    run(integration.websocket_awc_sim_set(hass, conn, {"id": 1, "hazard": "leak", "value": True}))
+    run(integration._async_awc_timer_fired(hass, entry, None))
+    assert _state(entry)["status"] == "fault" and _state(entry)["leakStop"] is False
+    _apply_mode(hass, entry, "running")
+    assert _rp(hass) == "on", "the demo never touches the real tank"
+    install_scheduler(integration)
+
+
+def test_a_leak_that_lands_while_running_is_being_applied_wins():
+    # Running has judged the return pump and is switching other plugs. The leak stop
+    # holds the water lock, switches it off, and only then lets Running go on.
+    sched = install_scheduler(integration)
+    entry = _leak_entry()
+    hass = _leak_hass(entry)
+    assert _start(hass, entry, 2.0)[0]
+    _apply_mode(hass, entry, "maintenance")
+    hass.states.set("binary_sensor.leak", "on")
+
+    async def race():
+        async with integration._awc_lock(hass):
+            running = asyncio.ensure_future(
+                integration._async_apply_mode(hass, entry, "running", None))
+            for _ in range(5):
+                await asyncio.sleep(0)
+            assert not running.done(), "the return pump waits for the water lock"
+            config = integration._config_from_entry(entry)
+            await integration._async_awc_abort(
+                hass, entry, config, "Leak detected", True, True, None)
+        return await running
+
+    result = run(race())
+    assert _rp(hass) == "off"
+    assert [i for i in result["skipped_locked"] if i["equipment_id"] == "rp"], result
+    assert _state(entry)["status"] == "fault" and _state(entry)["leakStop"] is True
+    assert entry.options[CONF_SETTINGS]["mode"]["active"] == "running"
+    _clear(hass)
+    _fire_late(sched, _DELAY)
+    assert _rp(hass) == "on"
+    install_scheduler(integration)
+
+
+def test_a_late_timer_that_waits_behind_a_leak_stop_stays_off():
+    for extra, which, back_to_running in (
+            ({"maxOffSeconds": 600}, _CAP, False), ({"powerOnDelaySeconds": 120}, _DELAY, True)):
+        sched = install_scheduler(integration)
+        entry = _leak_entry(rp=extra)
+        hass = _leak_hass(entry)
+        assert _start(hass, entry, 2.0)[0]
+        _apply_mode(hass, entry, "maintenance")
+        if back_to_running:
+            _apply_mode(hass, entry, "running")
+        hass.states.set("binary_sensor.leak", "on")
+        record = _late_pending(sched, which)[0]
+
+        async def race():
+            async with integration._awc_lock(hass):
+                late = asyncio.ensure_future(record["callback"](record["run_at"]))
+                for _ in range(5):
+                    await asyncio.sleep(0)
+                assert not late.done(), "it waits for the water lock"
+                config = integration._config_from_entry(entry)
+                await integration._async_awc_abort(
+                    hass, entry, config, "Leak detected", True, True, None)
+            await late
+
+        run(race())
+        assert _rp(hass) == "off", which
+        assert not _has_call(hass.services.calls, "turn_on", "switch.rp"), which
         install_scheduler(integration)
 
 

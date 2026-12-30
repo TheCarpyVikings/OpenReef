@@ -36,7 +36,7 @@ volumes despite different tube lengths/heads.
 
 | Layer | Behaviour |
 |---|---|
-| Leak | **Master kill** — all AWC pumps + the return pump cut, latched. |
+| Leak | **Master kill** — all AWC pumps + the return pump cut, latched. Until you clear the fault, no mode, timer or "Max off" limit in OpenReef switches the return pump back on. Your own press still does. |
 | Display high-level cutoff | Aborts the change (overfill), latched. |
 | Reservoir floats | Empty fresh ⇒ **pause** fill; full waste ⇒ **pause** drain (auto-resume when cleared). |
 | Reservoir model | Blocks start if OpenReef's own fresh/waste counters say the change will not fit. |
