@@ -111,7 +111,9 @@ no figures.
   turned into a number of shrimp, a volume or a dose. It counts as a feed in
   the feeding history, where it reads "Medium harvest" and the day's total
   reads "Logged by size". It adds nothing to the live-feed liquid estimate.
-  There is no fridge bottle and no pump.
+  There is no fridge bottle and no pump. You can log a harvest before the
+  first reminder is due. The reminder still waits its 14 days, and the tile
+  then reads "harvest reminders start in" in place of "first harvest in".
 - **Temperature.** With a sensor set, the page advises when the water is
   outside 25–28 °C. It is advice only.
 - **Warning signs** bring the water change forward. **Crashed**, **Start

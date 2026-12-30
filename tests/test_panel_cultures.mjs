@@ -2514,6 +2514,19 @@ test("an idle colony vessel offers Start the colony; a crashed one offers Start 
   } finally { restore(); }
 });
 
+test("a young colony counts down to its first harvest only until one is logged", async () => {
+  const restore = freezeTime(NOW);
+  try {
+    const young = { ...colonyJar().state, status: "establishing", ageDays: 2, harvest: clock(false, 12 * 24) };
+    const untouched = colonyJar({ state: young, due: [], colony: { ...colonyJar().colony, lastHarvestAt: "", lastHarvestSize: "" } });
+    let html = (await culturesPanel(colonyConfig(), summaryFixture([untouched])))._culturesTab();
+    assert(html.includes("growing on · first harvest in ~12 d"), "a colony nobody has harvested counts down to its first");
+    html = (await culturesPanel(colonyConfig(), summaryFixture([colonyJar({ state: young, due: [] })])))._culturesTab();
+    assert(!html.includes("first harvest in"), "a harvest already logged is not called the first one to come");
+    assert(html.includes("growing on · harvest reminders start in ~12 d"), "the reminder's wait is still said");
+  } finally { restore(); }
+});
+
 test("the colony taps: a harvest sends its size word, Fed sends the colour, nothing goes out without a colour", async () => {
   const panel = await culturesPanel(colonyConfig(), summaryFixture([colonyJar()]));
   const calls = [];

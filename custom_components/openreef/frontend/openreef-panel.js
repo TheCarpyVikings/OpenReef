@@ -17252,7 +17252,7 @@ const rigSteps = [
     const day = (iso) => (iso ? new Date(iso).toLocaleDateString([], { day: "numeric", month: "short" }) : "");
     const chips = due.map((d) => `<span class="pill warning" style="font-size:11px;">${esc(this._culturesChoreWord(j, d))} due${d === "waterChange" && s.waterChange?.reason === "sign" ? " · a warning sign" : ""}</span>`).join(" ");
     const statusLine = status === "crashed" ? `<span style="color:var(--error-color,#e5484d)">crashed</span>`
-      : status === "establishing" ? `growing on · first harvest in ~${esc(Math.round((s.harvest?.hoursUntil || 0) / 24))} d`
+      : status === "establishing" ? `growing on · ${c.lastHarvestAt ? "harvest reminders start" : "first harvest"} in ~${esc(Math.round((s.harvest?.hoursUntil || 0) / 24))} d`
         : status === "producing" ? "<strong>standing</strong>" : "not started";
     const facts = running || status === "crashed" ? this._feedingFacts([
       ["Started", day(c.startedAt) || "—"],
