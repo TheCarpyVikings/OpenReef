@@ -1,0 +1,82 @@
+# =============================================================================
+# OpenReef dosing node (ESP32-S3 Zero): OPTIONAL water-change floats.
+# Two float switches: one low in the new saltwater container ("empty"), one high
+# in the waste container ("full").
+#
+# OFF BY DEFAULT. Without it the water-change pumps run exactly as before, on
+# OpenReef's litre count alone. To turn it on, copy this file beside
+# dosingnode-s3zero-reference.yaml and uncomment its line under `packages:`
+# there. Wiring, the meter check and the bench test: dosingnode-s3zero-design.md §7.
+#
+# FIT BOTH FLOATS BEFORE TURNING IT ON. An input with nothing on it reads
+# "empty" / "full", and that pump will not start.
+#
+# WIRING (power off): each float is a plain contact with two wires, either way round.
+#   new saltwater, low   GPIO9  and the node's ground
+#   waste, high          GPIO10 and the node's ground
+#   Never put 5 V, 12 V or a pump's supply through a float.
+#
+# FAIL-SAFE: mount each float so its contact is CLOSED while all is well. Then a
+# cut wire, a pulled plug and a tripped float all look the same: the pump stops.
+#
+# WHO STOPS THE PUMP
+#   Starting: refused here at once while that container's float is tripped.
+#   Running:  OpenReef reads the floats every 2 s and pauses the change, so it
+#             can carry on by itself later. This node waits 10 s for that, then
+#             stops the pump itself. That covers Home Assistant or Wi-Fi being
+#             down, or floats that were never picked in OpenReef.
+#   Why wait: a pump that stops without OpenReef asking is an unknown volume,
+#             so OpenReef latches a fault instead of pausing.
+#
+# These are contacts, not proof of an empty or full container. A float can stick,
+# so OpenReef's litre count still blocks a change that will not fit.
+# Validated and compiled with ESPHome 2026.10.0.
+# =============================================================================
+
+globals:
+  # millis() when each float was last clear, or its pump was last off.
+  - id: awc_fill_clear_at
+    type: uint32_t
+    restore_value: false
+    initial_value: '0'
+  - id: awc_drain_clear_at
+    type: uint32_t
+    restore_value: false
+    initial_value: '0'
+
+binary_sensor:
+  - platform: gpio
+    name: "AWC Fresh Reservoir Empty"
+    id: awc_fresh_reservoir_empty
+    device_class: problem
+    pin: { number: GPIO9, mode: { input: true, pullup: true } }     # open = empty
+    filters: [ delayed_on: 500ms, delayed_off: 5s ]
+  - platform: gpio
+    name: "AWC Waste Reservoir Full"
+    id: awc_waste_reservoir_full
+    device_class: problem
+    pin: { number: GPIO10, mode: { input: true, pullup: true } }    # open = full
+    filters: [ delayed_on: 500ms, delayed_off: 5s ]
+
+interval:
+  - interval: 250ms
+    then:
+      - lambda: |-
+          // Not clear until the first debounced reading says so.
+          const uint32_t now = millis();
+          const bool fill_clear = id(awc_fresh_reservoir_empty).has_state() && !id(awc_fresh_reservoir_empty).state;
+          const bool drain_clear = id(awc_waste_reservoir_full).has_state() && !id(awc_waste_reservoir_full).state;
+          id(awc_fill_blocked) = !fill_clear;
+          id(awc_drain_blocked) = !drain_clear;
+          if (fill_clear || !id(fresh_pump).state) {
+            id(awc_fill_clear_at) = now;
+          } else if ((uint32_t)(now - id(awc_fill_clear_at)) >= 10000UL) {
+            ESP_LOGW("awc_floats", "New saltwater is empty and the fill pump was still running: stopped here.");
+            id(fresh_pump).turn_off();
+          }
+          if (drain_clear || !id(drain_pump).state) {
+            id(awc_drain_clear_at) = now;
+          } else if ((uint32_t)(now - id(awc_drain_clear_at)) >= 10000UL) {
+            ESP_LOGW("awc_floats", "Waste is full and the drain pump was still running: stopped here.");
+            id(drain_pump).turn_off();
+          }

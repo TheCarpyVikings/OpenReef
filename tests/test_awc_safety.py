@@ -299,6 +299,39 @@ def test_start_blocked_by_single_change_cap():
     assert any(r["code"] == "max_single_change" for r in reasons)
 
 
+def test_float_tripping_mid_leg_pauses_while_the_pump_still_runs():
+    # The dosing node's floats package waits 10 s before cutting a running pump, so
+    # that this 2 s check gets there first: a pause, not a fault.
+    for status, sensor in (("filling", "binary_sensor.fresh_empty"), ("draining", "binary_sensor.waste_full")):
+        entry = _entry("batch_sequential")
+        hass = _hass(entry)
+        _start(hass, entry, 2.0, method="batch_sequential")
+        if status == "filling":
+            _fire_leg(hass, entry)
+        assert _state(entry)["status"] == status
+        hass.states.set(sensor, "on")
+        run(integration._async_awc_timer_fired(hass, entry, None))
+        assert _state(entry)["status"] == "paused", _state(entry)
+        assert hass.states.get("switch.awc_drain").state == "off"
+        assert hass.states.get("switch.awc_fill").state == "off"
+        hass.states.set(sensor, "off")
+        assert run(integration._async_awc_try_resume(hass, entry, None)) is True
+        assert _state(entry)["status"] == status
+
+
+def test_pump_cut_by_its_own_node_mid_leg_latches_a_fault():
+    # Why the node waits: a pump that stops without OpenReef asking has moved an
+    # unknown volume, whatever its float says.
+    entry = _entry("batch_sequential")
+    hass = _hass(entry)
+    _start(hass, entry, 2.0, method="batch_sequential")
+    _fire_leg(hass, entry)
+    hass.states.set("binary_sensor.fresh_empty", "on")
+    hass.states.set("switch.awc_fill", "off")
+    run(integration._async_awc_timer_fired(hass, entry, None))
+    assert _state(entry)["status"] == "fault"
+
+
 def test_start_blocked_when_paused():
     entry = _entry("batch_sequential")
     hass = _hass(entry)

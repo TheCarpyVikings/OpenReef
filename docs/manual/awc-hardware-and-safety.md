@@ -15,7 +15,8 @@ litres now"). Continuous/trickle remains projection-only.
   (premixed saltwater → sump). See [`awc-esphome-reference.yaml`](awc-esphome-reference.yaml).
 - **Premixed, heated, aged saltwater** in the fresh reservoir — v1 is a pure swap; it
   does not mix or temperature-match for you.
-- **Float/optical sensors** (binary): fresh-empty + waste-full.
+- **Float/optical sensors** (binary): fresh-empty + waste-full. On the dosing node they
+  are an [optional package](dosingnode-s3zero-design.md#7-optional-water-change-floats).
 - **A display/sump high-level cutoff** (independent overfill backstop).
 - **A leak sensor** (e.g. Aqara Zigbee or wired) under the system — the last-resort
   flood catch.

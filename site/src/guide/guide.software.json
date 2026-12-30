@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updated": "2026-12-14",
+  "updated": "2026-12-30",
   "chapters": [
     {
       "id": "firmware",
@@ -25,8 +25,15 @@
           "id": "firmware-battery-package",
           "title": "Turn on the battery package",
           "show_for": ["battery-backup"],
-          "text": "The HIVE MIND can read the battery's own power monitor and report the battery level and a power cut. It is off by default.\n\n- Copy [dosingnode-ups3s-package.yaml](https://github.com/TheCarpyVikings/OpenReef/blob/main/docs/manual/dosingnode-ups3s-package.yaml) into the same folder as the HIVE MIND's YAML.\n- In the HIVE MIND's YAML, uncomment the two lines under the *OPTIONAL — battery-backup* comment.\n\nThe pumps stop in a power cut whatever you do here. The battery keeps the controller on so it can tell you. You checked J1 when you built the battery backup, so the board's I²C pins are on 3.3 V. Section 6 of the [dosing node design doc](https://github.com/TheCarpyVikings/OpenReef/blob/main/docs/manual/dosingnode-s3zero-design.md#6-optional-battery-backup-level) has the wiring.",
+          "text": "The HIVE MIND can read the battery's own power monitor and report the battery level and a power cut. It is off by default.\n\n- Copy [dosingnode-ups3s-package.yaml](https://github.com/TheCarpyVikings/OpenReef/blob/main/docs/manual/dosingnode-ups3s-package.yaml) into the same folder as the HIVE MIND's YAML.\n- In the HIVE MIND's YAML, uncomment **packages:** and the **ups3s** line below it.\n\nThe pumps stop in a power cut whatever you do here. The battery keeps the controller on so it can tell you. You checked J1 when you built the battery backup, so the board's I²C pins are on 3.3 V. Section 6 of the [dosing node design doc](https://github.com/TheCarpyVikings/OpenReef/blob/main/docs/manual/dosingnode-s3zero-design.md#6-optional-battery-backup-level) has the wiring.",
           "check": "On first boot, the log's I²C scan finds 0x41."
+        },
+        {
+          "id": "firmware-water-change-floats",
+          "title": "Add water change floats, if you want them",
+          "show_for": ["standard-pump"],
+          "text": "Skip this unless you use standard pumps for water changes and have two float switches. They stop the pumps when the new saltwater runs low or the waste container is full.\n\n- Fit and wire both floats first: new saltwater to **GPIO9** and ground, waste to **GPIO10** and ground. Section 7 of the [dosing node design doc](https://github.com/TheCarpyVikings/OpenReef/blob/main/docs/manual/dosingnode-s3zero-design.md#7-optional-water-change-floats) shows how to mount them and check them with a meter.\n- Copy [dosingnode-awc-floats-package.yaml](https://github.com/TheCarpyVikings/OpenReef/blob/main/docs/manual/dosingnode-awc-floats-package.yaml) into the same folder as the HIVE MIND's YAML.\n- In the HIVE MIND's YAML, uncomment **packages:** and the **awc_floats** line below it.",
+          "warning": "Don't turn it on with a float missing. An input with nothing on it reads as tripped, and that pump won't start."
         },
         {
           "id": "firmware-sensor-config",
@@ -177,6 +184,13 @@
           "text": "The reference firmware's three brushed pump outputs are the water change drain, the water change fill and live food.\n\n- For water changes, pick **AWC Drain Pump** and **AWC Fill Pump** by hand in **Water Change** setup.\n- For live food, add **+ Live food doser** in **Settings → Dosing channels**, press **Auto-bind entities** and **Save**. Auto-bind should report 22 of 22."
         },
         {
+          "id": "ha-water-change-floats",
+          "title": "Pick the water change floats",
+          "show_for": ["standard-pump"],
+          "text": "Only if you fitted them. In **Water Change** setup, pick **AWC Fresh Reservoir Empty** as the fresh-empty sensor and **AWC Waste Reservoir Full** as the waste-full sensor.",
+          "check": "Both read off with the floats in their normal position."
+        },
+        {
           "id": "ha-trust-check",
           "title": "Run Trust Check",
           "text": "Go to **OpenReef → Settings → System Check**. Press **Refresh checks**, then open **Trust Check** and press **Refresh**.\n\nIt lists what OpenReef can prove and what still needs you. *Unknown* isn't a failure: it means OpenReef won't pretend something is proven. A few notes on a first setup are normal.",
@@ -259,6 +273,13 @@
           "show_for": ["standard-pump"],
           "text": "If you use standard pumps for water changes, read [the water change safety notes](https://github.com/TheCarpyVikings/OpenReef/blob/main/docs/manual/awc-hardware-and-safety.md) before your first real change. In short:\n\n- Start with **sequential** changes (drain, then fill). It is the safe default.\n- Keep the fresh saltwater container small enough that dumping all of it wouldn't crash your salinity.\n- OpenReef refuses a single leg longer than 170 s. Make smaller, more frequent changes if your pumps need longer.",
           "warning": "A stuck MOSFET runs its pump until the 12 V is pulled; no software can stop it. Keep dose outlets in the air above the waterline, and never plumb in more water than your tank can take."
+        },
+        {
+          "id": "run-water-change-floats",
+          "title": "Test the water change floats",
+          "show_for": ["standard-pump"],
+          "text": "Only if you fitted them. Keep both lines in the jug.\n\n- Hold the new saltwater float down and switch **AWC Fill Pump** on. It should not run. Do the same with the waste float held up and **AWC Drain Pump**.\n- Start each pump, then trip its float. The pump should stop after about 10 seconds.\n- Start a small water change and trip a float part-way. OpenReef should pause, then carry on within about a minute of the float clearing.",
+          "check": "Pull one float's plug out: its reading turns on, and its pump won't start."
         },
         {
           "id": "run-battery-sign",

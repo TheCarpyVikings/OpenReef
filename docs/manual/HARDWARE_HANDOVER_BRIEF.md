@@ -88,7 +88,9 @@ Board facts: header pins GP1–GP13 + GP43/44 only; GP14–18 are bottom pads (u
   `openreef_dosing_encryption_key` secrets (32 random bytes, base64 encoded).
   OTA encryption inherits the API key. The 2026-10-31 workspace compile used
   ESPHome 2026.10.0 and dummy credentials; never flash that dummy build.
-- **No master relay, no leak float, no tank floats on this node.** The reservoir-low
+- **No master relay, no leak float, no tank floats on this node.** The one optional
+  exception, off by default, is the pair of water-change container floats
+  (`dosingnode-s3zero-design.md` §7). The reservoir-low
   entities exist but are template stubs reading permanently clear — OpenReef's software
   ledger estimates stock and warns; it is not a physical empty cutoff. A shorted
   MOSFET or TMC2209 runs until 12 V is pulled. Limit source/waste volumes and prove

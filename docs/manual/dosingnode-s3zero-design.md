@@ -17,9 +17,10 @@ The brushed food head uses **Live food**. Those are separate channels.
 
 Topology context (`MULTINODE_PIVOT_BRIEF.md`, locked 2026-08-03): each equipment
 group gets its own ESP32. **Node 1 is pumps only — no physical sensors of any
-kind.** Tank telemetry and tank-side safety (pH probe, leak, display-high, tank
-floats) belong to future nodes and reach this one's guards through Home
-Assistant. The previous single-node design (`reefnode-s3-design.md`) remains a
+kind**, with one optional exception decided on 2026-12-30: the two floats in the
+water-change containers (§7), so this node can stop its own pumps. Tank telemetry
+and tank-side safety (pH probe, leak, display-high, tank floats) belong to future
+nodes and reach this one's guards through Home Assistant. The previous single-node design (`reefnode-s3-design.md`) remains a
 valid alternative topology; it is no longer the default build.
 
 ## 1. Node 1 pin budget — ESP32-S3 Zero
@@ -39,7 +40,9 @@ GPIO33–37 are not broken out at all.
 | TMC2209 UART RX | **44** | in | the Zero's "RX" silk |
 | I²C SDA — *optional* | **7** | in/out | UPS 3S battery monitor only; unused unless the package in §6 is on |
 | I²C SCL — *optional* | **8** | out | same bus, same package |
-| spares | 3 (avoid), 7–13 (7 and 8 only with the §6 package off) | — | GP21 (or GP48 on some clones): onboard WS2812 |
+| New saltwater "empty" float — *optional* | **9** | in, pull-up | open = empty; unused unless the package in §7 is on |
+| Waste "full" float — *optional* | **10** | in, pull-up | open = full; same package |
+| spares | 3 (avoid), 7–13 (7 and 8 only with the §6 package off, 9 and 10 only with the §7 package off) | — | GP21 (or GP48 on some clones): onboard WS2812 |
 
 Power: one fused 12 V motor rail; 12 V→5 V buck feeds the Zero; the Zero's 3V3
 pin feeds TMC2209 VIO. TMC2209 at UART address 0x00, R_SENSE 0.11 Ω.
@@ -86,7 +89,8 @@ Both reference YAMLs are held to these tables by CI
 `Live Food Reservoir Low` exist as template sensors reading permanently clear —
 no floats are fitted on this node. Names are untouched, so the auto-bind counts
 hold and the firmware guard chains keep their `reservoir_low` step. OpenReef estimates the
-remaining stock and warns; this is not a physical empty interlock.
+remaining stock and warns; this is not a physical empty interlock. The
+water-change containers are separate and can have real floats: §7.
 
 **Node identity / multi-node prefix convention:** each node sets
 `friendly_name: OpenReef <Function>` ("OpenReef Dosing" here → entity prefix
@@ -113,7 +117,10 @@ does.
 3. The reservoir ledger is an estimate, not an automatic physical empty cutoff
    (floats stubbed, §3). HA checks food expiry and renews the firmware enable
    lease only after verifying settings. Expired phyto also stops the standing drip.
-4. Flood-hazard sensing (leak, display-high) is not on this node. The
+4. With the optional floats package (§7), the fill pump will not start while the
+   new saltwater container is empty, nor the drain pump while the waste container
+   is full, and a pump already running is stopped here if OpenReef hasn't.
+5. Flood-hazard sensing (leak, display-high) is not on this node. The
    [sensors node](sensornode-s3zero-design.md) carries the tank readings; leak
    and display-high sensing is still to come and will act through HA's AWC
    guards once bound.
@@ -370,7 +377,7 @@ pull-ups are only a backstop.
 
 1. Copy `dosingnode-ups3s-package.yaml` into the same folder as
    `dosingnode-s3zero-reference.yaml` (next to the `esphome_components` folder).
-2. In the reference config, uncomment the two lines under the "OPTIONAL — battery-backup" comment:
+2. In the reference config, uncomment `packages:` and the `ups3s` line, so it reads:
 
    ```yaml
    packages:
@@ -381,7 +388,8 @@ pull-ups are only a backstop.
    find **0x41**. If it finds nothing, recheck the lead, pin 1 and that the UPS's
    switch is on (its 3.3 V rail, and so the INA219, is off when the switch is off).
 
-To turn it off again, comment the two lines out.
+To turn it off again, comment the `ups3s` line out, and `packages:` too if nothing
+else is under it.
 
 ### Bench check: the current's sign
 
@@ -397,3 +405,106 @@ Battery": recheck the wiring and pin 1 first.
 on, for a 4 MB ESP32-S3. Package off: RAM 32.4 %, flash 49.6 %. Package on: RAM
 32.9 %, flash 50.8 %. No physical board was flashed; the bench check above is
 what proves the readings on yours.
+
+## 7. Optional: water-change floats
+
+Two float switches stop the water-change pumps running dry or overfilling: one low
+in the **new saltwater** container ("empty") and one high in the **waste** container
+("full"). They come from an optional package,
+[`dosingnode-awc-floats-package.yaml`](dosingnode-awc-floats-package.yaml), which is
+**off by default**. Fit both floats before turning it on: an input with nothing on it
+reads as tripped, and that pump will not start.
+
+| Entity | What it does |
+|---|---|
+| AWC Fresh Reservoir Empty | On when the new saltwater float trips: on after 0.5 s, off after 5 s |
+| AWC Waste Reservoir Full | On when the waste float trips: same timing |
+
+**Who stops the pump.** A pump whose container has tripped is refused at once. If the
+pump is already running, OpenReef reads the floats every 2 s and pauses the change,
+then carries on by itself when the float clears. The node waits 10 s for that and then
+stops the pump itself, which covers Home Assistant or the Wi-Fi being down. It waits
+because OpenReef treats a pump that stops on its own as an unknown volume and latches a
+fault instead of pausing.
+
+### What you need
+
+Two float switches that are plain contacts with two wires (reed type), in plastic
+suitable for saltwater. Side-mounted ones with a hinged arm work well, because turning
+the body round swaps which way they switch. The input draws well under 1 mA, so any
+contact rating is enough. **Never run 12 V or a pump's supply through a float.**
+
+### Mount them
+
+- **New saltwater, low down.** Set it so it trips while at least 2 cm of water still
+  covers the pump's intake. The pump can run for up to about 10 s after the trip.
+- **Waste, high up.** Leave room above it for what the drain pump moves in 10 s, plus
+  what is left in the tubing.
+- Hang them on a bracket from the rim if you can. A hole drilled below the waterline is
+  one more place to leak.
+- Keep the arm clear of the wall and of the tubing, so it can swing its full travel.
+
+### Wiring, with power off
+
+| Float | Zero |
+|---|---|
+| New saltwater, either wire | **GPIO9** |
+| New saltwater, other wire | the node's ground |
+| Waste, either wire | **GPIO10** |
+| Waste, other wire | the node's ground |
+
+The Zero's internal pull-ups are on. If a long lead beside the pump wires makes a reading
+flicker, add a 10 kΩ resistor from that pin to **3V3**. Never to 5 V.
+
+### Check each float with a meter first
+
+Both contacts must be **closed while all is well**, so a cut wire or a pulled plug stops
+the pump too. Before connecting anything, hold each float the way it will be mounted and
+use the meter's continuity range:
+
+| Float | Arm position | Must read |
+|---|---|---|
+| New saltwater | lifted, as if floating | closed (beeps) |
+| New saltwater | at its lowest | open |
+| Waste | at its lowest | closed (beeps) |
+| Waste | lifted, as if floating | open |
+
+If one is the wrong way round, turn its body half a turn (180°) and check again.
+
+### Turn the package on
+
+1. Copy `dosingnode-awc-floats-package.yaml` into the same folder as
+   `dosingnode-s3zero-reference.yaml`.
+2. In the reference config, uncomment `packages:` and the `awc_floats` line. Leave the
+   `ups3s` line as it is.
+
+   ```yaml
+   packages:
+     awc_floats: !include dosingnode-awc-floats-package.yaml
+   ```
+
+3. Compile and flash as in §5.
+4. In OpenReef, **Water Change → Setup & calibration**, pick **AWC Fresh Reservoir Empty**
+   as the fresh-empty sensor and **AWC Waste Reservoir Full** as the waste-full sensor.
+   Without this step the node still stops the pumps, but OpenReef faults instead of pausing.
+
+### Bench test, with both lines in a jug
+
+1. Both entities read **off** with the floats in their normal position. Lift or drop each
+   arm by hand: its entity turns **on** within a second, and **off** about 5 s after you
+   put it back.
+2. Hold the new saltwater float down and switch **AWC Fill Pump** on in Home Assistant. It
+   must not run. Do the same with the waste float held up and **AWC Drain Pump**.
+3. Start **AWC Fill Pump** by hand, then hold its float down. The pump must stop after
+   about 10 s. Repeat for the drain.
+4. Start a small water change and trip a float part-way. OpenReef must say it is
+   **paused**, not faulted, and carry on within about a minute of the float clearing.
+5. Pull one float's plug out. Its entity must turn **on**.
+
+A float is a moving part and can stick, so OpenReef's litre count still matters: it blocks
+a change that will not fit. Lift each arm by hand once a month and look for salt creep.
+
+**Checked build:** validated and compiled with ESPHome 2026.10.0 for a 4 MB ESP32-S3.
+Package off: RAM 32.4 %, flash 49.6 %. Package on: RAM 32.6 %, flash 49.7 %. With the
+battery package as well: RAM 33.0 %, flash 50.9 %. No physical board was flashed and no
+real float was connected; the bench test above is what proves yours.

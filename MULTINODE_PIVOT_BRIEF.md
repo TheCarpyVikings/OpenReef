@@ -19,6 +19,7 @@ This brief is the missing hand-off. `reefnode-s3-design.md` / `reefnode-s3-refer
 
 1. **Topology: multi-node.** Node 1 is a self-contained **4-channel dosing station** — a product a user could build or buy as "dosing pumps," not a full AWC system. Tank telemetry and tank-side safety sensors (pH, temp, SCD30, leak, display-high, tank floats) will live on **other nodes, later**, syncing through HA.
 2. **Node 1 is PUMPS ONLY.** No physical sensors of any kind on this node. This was stated repeatedly and is final.
+   *Updated 2026-12-30, owner's decision:* one optional exception, off by default: the two floats in the water-change containers, so the node can stop its own drain and fill pumps (`docs/manual/dosingnode-s3zero-design.md` §7).
 3. **Node 1 hardware (much of it already soldered):**
    - 3× Kamoer KPHM100 brushed 12 V — reference roles: **drain (GP1), fill (GP2), live-food (GP4)** — driven by **D4184 dual-MOSFET trigger modules** (not discrete AO3400A/IRLB8721; the modules carry their own gate circuitry — update the electrical spec prose accordingly)
    - 1× Kamoer KPHM100-STB10 stepper (kalk) on a genuine **BTT TMC2209 V1.3**, UART addr 0x00, R_SENSE 0.11 Ω — unchanged from the existing kalk design
