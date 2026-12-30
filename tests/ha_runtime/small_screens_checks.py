@@ -120,6 +120,16 @@ async def check(folder: Path) -> None:
         assert {call.data["domain"] for call in calls} <= {"persistent_notification"}, calls
         assert [event.event_type for event in events] == ["openreef_records_updated"]
 
+        # Keys made and removed at the same moment are all written down.
+        keys = small_screens.ready(hass)
+        for n in range(200):
+            old, _key = await keys.async_create("Old")
+            pair = [keys.async_remove(old["id"]), keys.async_create("New")]
+            await asyncio.gather(*(pair if n % 2 else pair[::-1]))
+            kept = json.loads(store.read_text())["data"]["keys"]
+            assert [row["name"] for row in kept] == ["Desk clock", "New"], (n, kept)
+            await keys.async_remove(kept[1]["id"])
+
         assert await hass.config_entries.async_unload("reefentry")
         async with web.get(URL + "look", headers=mine) as answer:
             assert answer.status == 503 and (await answer.json())["error"] == "not_ready"

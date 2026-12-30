@@ -22,6 +22,8 @@ from test_take_back import CONF_SETTINGS, TASK, Tank  # noqa: E402
 screens = integration.small_screens
 DISK: dict[str, str] = {}
 BROKEN_DISK: list[bool] = []
+SLOW_DISK: list[bool] = []
+WRITES: list[float] = []
 
 
 class Store:
@@ -35,8 +37,12 @@ class Store:
         return json.loads(DISK[self.key]) if self.key in DISK else None
 
     async def async_save(self, data):
+        text = json.dumps(data)
+        if SLOW_DISK:  # each write is quicker than the last, so an earlier one can land on top
+            WRITES.append(0)
+            await asyncio.sleep(0.02 / len(WRITES))
         if not BROKEN_DISK:  # the real one only logs it
-            DISK[self.key] = json.dumps(data)
+            DISK[self.key] = text
 
     async def async_remove(self):
         DISK.pop(self.key, None)
@@ -45,6 +51,9 @@ class Store:
 sys.modules["homeassistant.helpers.storage"] = types.SimpleNamespace(Store=Store)
 screens.WRONG_KEY_SECONDS = 0
 
+BATCH_ONLY = {"activity": [], "mixingStation": {
+    "enabled": True, "integrations": {"awcGuard": "warn"}, "batch": {"state": "storing"},
+    "vessels": {"mix": {"volumeLitres": 60, "contents": "salt"}}}}
 NOW = datetime.now(timezone.utc)
 SENSORS = {
     "temp": {"enabled": True, "entity_id": "sensor.secret_probe", "min": 24, "max": 27, "unit": "°C", "label": "Tank temperature"},
@@ -241,6 +250,22 @@ def test_the_owner_is_told_when_a_removal_could_not_be_written_down():
     finally:
         BROKEN_DISK.clear()
     assert reef.ask("look")[0] == 401
+
+
+def test_changes_made_at_the_same_moment_are_all_written_down():
+    """Home Assistant's store only queues writes made through the same Store."""
+    async def both(first, second):
+        return await asyncio.gather(first, second)
+
+    for remove_first in (True, False):
+        reef = Reef()
+        both_ways = [reef.keys.async_remove(reef.screen["id"]), reef.keys.async_create("Second")]
+        SLOW_DISK.append(True)
+        try:
+            run(both(*(both_ways if remove_first else both_ways[::-1])))
+        finally:
+            SLOW_DISK.clear(), WRITES.clear()
+        assert [row["name"] for row in json.loads(DISK[screens.STORE_KEY])["keys"]] == ["Second"]
 
 
 def test_at_most_eight_with_names_that_tell_them_apart():
@@ -596,6 +621,43 @@ def test_a_job_taken_back_and_a_row_the_owner_deleted_stay_gone():
     assert reef.results["alkalinity"] == []
 
 
+def test_asking_again_does_not_bring_back_what_the_owner_deleted():
+    reef = Reef()
+    reef.job(), reef.test()
+    seen = deepcopy(reef.settings)
+    seen["maintenance"]["completions"][TASK] = []
+    seen["manualReadings"]["alkalinity"] = []
+    reef.set(seen)
+    reef.refused("deleted", "job", {"request": "request-1", "job": TASK})
+    reef.refused("deleted", "test", {"request": "request-t", "test": "alkalinity", "value": 8.2, "unit": "dKH"})
+
+
+def test_a_save_that_failed_can_be_asked_for_again():
+    reef, real = Reef(), integration._async_save_records
+
+    async def broken(*_args):
+        raise OSError("disk")
+
+    integration._async_save_records = broken
+    try:
+        assert reef.ask("test", {"request": "request-t", "test": "alkalinity", "value": 8.2, "unit": "dKH"})[0] == 500
+    finally:
+        integration._async_save_records = real
+    assert reef.test()["repeat"] is False and len(reef.results["alkalinity"]) == 1
+
+
+def test_restoring_a_backup_drops_what_a_screen_logged_since():
+    reef = Reef()
+    reef.save(deepcopy(reef.settings))
+    conn = FakeConnection()
+    run(integration.websocket_config_export(reef.hass, conn, {"id": 1}))
+    reef.job(), reef.test()
+    back = FakeConnection()
+    run(integration.websocket_config_import(reef.hass, back, {"id": 2, "payload": deepcopy(conn.results[0].payload)}))
+    assert not back.errors, back.errors
+    assert reef.jobs == [] and not reef.results.get("alkalinity")
+
+
 def test_with_no_screen_a_save_adds_nothing_to_the_config():
     reef = Reef()
     reef.record(volume=5)
@@ -685,6 +747,32 @@ def test_water_that_would_end_the_batch_or_that_guards_water_changes_is_refused(
     entry = reef.job(water=10, waterUnit="L")["entry"]
     reef.change(lambda c: c["mixingStation"]["integrations"].update(awcGuard="block"))
     reef.refused("guards_water_changes", "take-back", {"entry": entry})
+
+
+def test_the_door_and_the_ledger_agree_on_what_empties_the_vessel():
+    """20.05 L less 20 L is a hair over 0.05 in floats and exactly 0.05 once the ledger rounds it."""
+    for stirring in ({"nextCirculateAt": ago(hours=-3)}, {"circulateUntil": ago(minutes=-20)}):
+        reef = Reef(batch=_stored_batch(**stirring))
+        reef.change(lambda c: c["mixingStation"]["vessels"]["mix"].update(estimatedLitres=20.05))
+        for water in ({"water": 20, "waterUnit": "L"}, {"water": 10, "waterUnit": "%"}):
+            reef.refused("empties_batch", "job", {"request": "request-1", "job": TASK, **water})
+    for held in range(1, 6000, 7):
+        for litres in range(1, held // 10 + 2, 13):
+            config = deepcopy(BATCH_ONLY)
+            config["mixingStation"]["vessels"]["mix"]["estimatedLitres"] = held / 100
+            refused = integration.mixing_engine.litres_left(config["mixingStation"], litres / 10) <= integration.mixing_engine.EMPTY_L
+            integration._mixing_debit_batch(reef.hass, config, litres / 10, "a test")
+            assert refused == (config["mixingStation"]["batch"]["state"] == "idle"), (held, litres)
+
+
+def test_a_key_cannot_take_water_that_an_automatic_change_draws_from():
+    """The next automatic change would find too little, and close the batch."""
+    reef = Reef()
+    entry = reef.job(water=10, waterUnit="L")["entry"]
+    reef.change(lambda c: c["mixingStation"]["integrations"].update(freshFromVessel=False))
+    reef.refused("guards_water_changes", "job", {"request": "request-2", "job": TASK, "water": 5, "waterUnit": "L"})
+    reef.refused("guards_water_changes", "take-back", {"entry": entry})
+    assert reef.job("request-2")["litresFromBatch"] == 0
 
 
 def test_an_older_saved_config_loads_unchanged():

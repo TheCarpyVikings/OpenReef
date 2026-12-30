@@ -13806,6 +13806,10 @@ def _sanitize_imported_config(incoming: dict[str, Any], current: dict[str, Any])
     for key in _EXPORT_STRIP_KEYS:
         if key in current:
             incoming[key] = deepcopy(current[key])
+    if isinstance(incoming.get("maintenance"), dict):
+        # A restore replaces the records. Read as an old panel's save, the backup
+        # would be given back what a small screen logged since it was made.
+        incoming["maintenance"]["completionsSyncedAt"] = datetime.now(timezone.utc).isoformat()
 
 
 @websocket_api.websocket_command({vol.Required("type"): "openreef/config_export"})
@@ -25558,12 +25562,10 @@ def _mixing_debit_batch(hass: HomeAssistant, config: dict[str, Any], litres: flo
             return {"outcome": "untested"}
         return {"outcome": "no_water"}
     available = mixing_engine.mix_vessel_litres(cfg)
-    # 2 dp: the hatchery's draws are sub-litre (a 0.5 L cone, a 750 ml
-    # container) and must not round to the nearest 100 ml on the ledger.
-    remaining = round(max(0.0, available - litres), 2)
+    remaining = mixing_engine.litres_left(cfg, litres)
     mix_v = cfg.setdefault("vessels", {}).setdefault("mix", {})
     mix_v["estimatedLitres"] = remaining
-    if remaining <= 0.05:
+    if remaining <= mixing_engine.EMPTY_L:
         shortfall = round(litres - available, 2)
         _mixing_empty_vessel(cfg)
         _mixing_close_batch(hass, config)
@@ -30239,16 +30241,29 @@ def _screen_logged(config: dict[str, Any], entry_id: str) -> tuple[str, str, dic
     return None
 
 
-def _screen_asked_before(config: dict[str, Any], entry_id: str, kind: str, name: str) -> dict[str, Any] | None:
+def _screen_asked_before(
+    keys: small_screens.Keys, key: small_screens.Key, config: dict[str, Any], entry_id: str, kind: str, name: str
+) -> dict[str, Any] | None:
     """The entry an earlier copy of this request saved, or None for a new one."""
     if any(row["id"] == entry_id for row in config["maintenance"]["takenBack"]):
         raise small_screens.Refused(409, "taken_back", "That job was logged and then taken back.")
     logged = _screen_logged(config, entry_id)
     if logged is None:
+        if keys.has_saved(key["id"], entry_id):
+            raise small_screens.Refused(409, "deleted", "That was saved, and then deleted in OpenReef.")
         return None
     if logged[:2] != (kind, name):
         raise small_screens.Refused(409, "request_id_used", "That request id was used for something else.")
     return logged[2]
+
+
+def _screen_check_guard(config: dict[str, Any]) -> None:
+    """Refuse to move the vessel's litres where automatic water changes depend on them: they
+    decide whether a change may run, or a change that draws straight from it uses the batch up."""
+    guard = (_mixing_cfg(config).get("integrations") or {}).get("awcGuard")
+    if guard == "block" or not _mixing_fresh_from_vessel(config):
+        raise small_screens.Refused(409, "guards_water_changes", "Do this one in OpenReef: your automatic water "
+                                                                 "changes depend on this saltwater.")
 
 
 def _screen_water(config: dict[str, Any], body: dict[str, Any], task: dict[str, Any]) -> tuple[float | None, str]:
@@ -30271,10 +30286,8 @@ def _screen_water(config: dict[str, Any], body: dict[str, Any], task: dict[str, 
     if (litres <= 0.05 or not mixing.get("enabled") or guard == "off" or not _mixing_maintenance_from_vessel(config)
             or (mixing.get("batch") or {}).get("state") not in ("ready", "storing")):
         return amount, unit  # nothing comes off a batch
-    if guard == "block":
-        raise small_screens.Refused(409, "guards_water_changes", "Log this one in OpenReef: the mixed saltwater "
-                                                                 "decides if automatic water changes may run.")
-    if mixing_engine.mix_vessel_litres(mixing) - litres <= 0.05:
+    _screen_check_guard(config)
+    if mixing_engine.litres_left(mixing, litres) <= mixing_engine.EMPTY_L:
         raise small_screens.Refused(409, "empties_batch", "Log this one in OpenReef: it uses up the mixed saltwater, "
                                                           "which stops the mixing pump.")
     return amount, unit
@@ -30288,7 +30301,7 @@ async def _async_screen_job(hass: HomeAssistant, key: small_screens.Key, body: d
     entry = _first_entry(hass)
     config = _config_from_entry(entry)
     task_id = body.get("job") if isinstance(body.get("job"), str) else ""
-    logged = _screen_asked_before(config, entry_id, "job", task_id)
+    logged = _screen_asked_before(keys, key, config, entry_id, "job", task_id)
     repeat = logged is not None
     if logged is None:
         task = _screen_tasks(config).get(task_id)
@@ -30298,7 +30311,7 @@ async def _async_screen_job(hass: HomeAssistant, key: small_screens.Key, body: d
             raise small_screens.Refused(422, "not_from_here", "This job has its own button in OpenReef, so do it there.")
         at = small_screens.when(body.get("at"), dt_util.as_utc)
         water, unit = _screen_water(config, body, task)
-        keys.count_save(key["id"])
+        keys.check_room(key["id"])
         error, logged = _maintenance_complete_apply(
             hass, config, entry.entry_id, task_id, timestamp=at.isoformat(), volume=water, volume_unit=unit,
             source="screen", where=f" (from {key['name']})",
@@ -30306,6 +30319,7 @@ async def _async_screen_job(hass: HomeAssistant, key: small_screens.Key, body: d
         if error is not None:
             raise small_screens.Refused(422, "unknown_job", "OpenReef isn't tracking that job.")
         await _async_save_records(hass, entry, config)
+        keys.saved(key["id"], entry_id)
     task = config["maintenance"]["tasks"].get(task_id) or {}
     return {"entry": entry_id, "job": task_id, "name": str(task.get("label") or task_id),
             "at": _screen_time(logged["timestamp"]), "litresFromBatch": (logged.get("draw") or {}).get("litres", 0),
@@ -30330,12 +30344,12 @@ async def _async_screen_take_back(hass: HomeAssistant, key: small_screens.Key, b
     at = _parse_datetime(logged[2].get("loggedAt"))
     if at is None or datetime.now(timezone.utc) - at > small_screens.TAKE_BACK_FOR:
         raise small_screens.Refused(409, "too_late", "It's too late to take that back here, so do it in OpenReef.")
-    if logged[2].get("draw") and str((_mixing_cfg(config).get("integrations") or {}).get("awcGuard") or "") == "block":
-        raise small_screens.Refused(409, "guards_water_changes", "Take this one back in OpenReef: the mixed saltwater "
-                                                                 "decides if automatic water changes may run.")
-    keys.count_save(key["id"])
+    if logged[2].get("draw"):
+        _screen_check_guard(config)
+    keys.check_room(key["id"])
     result = _maintenance_take_back(config, entry_id, f" (from {key['name']})")
     await _async_save_records(hass, entry, config)
+    keys.saved(key["id"], f"{entry_id} back")
     return {"entry": entry_id, "takenBack": True, "litresReturned": result["litres_returned"], "repeat": False,
             "message": result["message"]}
 
@@ -30348,7 +30362,7 @@ async def _async_screen_test(hass: HomeAssistant, key: small_screens.Key, body: 
     entry = _first_entry(hass)
     config = _config_from_entry(entry)
     test_id = body.get("test") if isinstance(body.get("test"), str) else ""
-    logged = _screen_asked_before(config, entry_id, "test", test_id)
+    logged = _screen_asked_before(keys, key, config, entry_id, "test", test_id)
     repeat = logged is not None
     name = str((config["sensors"].get(test_id) or {}).get("label") or test_id)
     if logged is None:
@@ -30368,7 +30382,7 @@ async def _async_screen_test(hass: HomeAssistant, key: small_screens.Key, body: 
         if not 0 <= value <= most:
             raise small_screens.Refused(422, "bad_value", f"The result has to be from 0 to {most:g}.")
         at = small_screens.when(body.get("at"), dt_util.as_utc)
-        keys.count_save(key["id"])
+        keys.check_room(key["id"])
         _manual_reading_apply(config, test_id, value, given_time=at.isoformat(), given_unit=unit, source=kit,
                               screen={"id": entry_id, "loggedAt": datetime.now(timezone.utc).isoformat()})
         _append_activity(config, f"Test result saved: {name} {value:g}{f' {unit}' if unit else ''} (from {key['name']})", "info")
@@ -30377,6 +30391,7 @@ async def _async_screen_test(hass: HomeAssistant, key: small_screens.Key, body: 
             raise small_screens.Refused(409, "history_full", "OpenReef already has too many newer results for this test.")
         logged = saved[2]
         await _async_save_records(hass, entry, config)
+        keys.saved(key["id"], entry_id)
     return {"entry": entry_id, "test": test_id, "name": name, **_screen_result(config, test_id, logged, rounded=False),
             "kit": logged["source"], "repeat": repeat}
 

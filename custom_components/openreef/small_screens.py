@@ -8,7 +8,6 @@ a device.
 from __future__ import annotations
 
 import asyncio
-from collections import deque
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -91,13 +90,15 @@ class Keys:
     def __init__(self, hass: HomeAssistant) -> None:
         self.hass = hass
         self._keys: dict[str, Key] = {}
-        self._saves: dict[str, deque[float]] = {}
+        self._store = _store(hass)
+        self._writing = asyncio.Lock()
+        self._saves: dict[str, dict[str, float]] = {}  # by key: what it saved in the last hour, and when
         self._unsub: Callable[[], None] | None = None
         self._used = False
         self.told_at = float("-inf")
 
     async def async_load(self) -> None:
-        stored = await _store(self.hass).async_load()
+        stored = await self._store.async_load()
         for row in (stored or {}).get("keys") or []:
             if isinstance(row, dict) and all(isinstance(row.get(k), str) and row[k] for k in ("id", "name", "hash", "madeAt")):
                 self._keys[row["id"]] = {k: str(row.get(k) or "") for k in ("id", "name", "hash", "madeAt", "usedAt")}
@@ -122,8 +123,12 @@ class Keys:
             self._unsub = None
 
     async def async_save(self) -> None:
+        async with self._writing:
+            await self._async_write()
+
+    async def _async_write(self) -> None:
         self._used = False
-        await _store(self.hass).async_save({"keys": [dict(row) for row in self._keys.values()]})
+        await self._store.async_save({"keys": [dict(row) for row in self._keys.values()]})
 
     def listed(self) -> list[dict[str, str]]:
         return [{k: row[k] for k in ("id", "name", "madeAt", "usedAt")} for row in self._keys.values()]
@@ -157,21 +162,26 @@ class Keys:
         if self._keys.pop(key_id, None) is None:
             raise Refused(404, "unknown_screen", "That screen was already removed.")
         self._saves.pop(key_id, None)
-        await self.async_save()
-        # Home Assistant only logs a write that failed, and the key would be back after a restart.
-        kept = await _store(self.hass).async_load()
+        async with self._writing:
+            await self._async_write()
+            # Home Assistant only logs a write that failed, and the key would be back after a restart.
+            kept = await self._store.async_load()
         if any(row.get("id") == key_id for row in (kept or {}).get("keys") or []):
             raise Refused(500, "not_written", "The key has stopped working, but Home Assistant couldn't write that "
                                               "down. Check its disk, restart it and remove the screen again.")
 
-    def count_save(self, key_id: str) -> None:
+    def check_room(self, key_id: str) -> None:
         """A lost or looping screen must not push the owner's own records out of the lists."""
-        saves, now = self._saves.setdefault(key_id, deque()), monotonic()
-        while saves and now - saves[0] > 3600:
-            saves.popleft()
+        now = monotonic()
+        saves = self._saves[key_id] = {what: at for what, at in self._saves.get(key_id, {}).items() if now - at <= 3600}
         if len(saves) >= SAVES_PER_HOUR:
             raise Refused(429, "too_many_saves", "This screen has saved too much in the last hour.")
-        saves.append(now)
+
+    def saved(self, key_id: str, what: str) -> None:
+        self._saves.setdefault(key_id, {})[what] = monotonic()
+
+    def has_saved(self, key_id: str, what: str) -> bool:
+        return what in self._saves.get(key_id, {})
 
 
 async def async_start(hass: HomeAssistant) -> None:

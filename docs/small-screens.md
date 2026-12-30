@@ -39,8 +39,9 @@ could do.
 | Take back a job that the same screen logged in the last 10 minutes | Log in to Home Assistant, or see your cameras, notes or devices |
 
 A false test result can still mislead you, and the dosing advice on the page
-is worked out from your results. After you lose a screen, look for its name in
-the activity list and delete what you didn't log.
+is worked out from your results. A false water change also lowers the litres that
+OpenReef counts in your mixing vessel. After you lose a screen, look for its name
+in the activity list, delete what you didn't log, and check the vessel's level.
 
 **Over plain `http`, anyone on the same network can read the key as it goes
 past.** They could then do what the first column says, and nothing in the
@@ -56,9 +57,10 @@ because logging them goes further:
   button in OpenReef, which also moves a clock, a bottle or a pump's record.
 - **A water change that uses up the mixed saltwater.** Closing the batch ends its
   stirring schedule, so the mixing pump would stop.
-- **A water amount taken from mixed saltwater that guards your automatic water
-  changes** (the mixing station is set to block them). Fewer litres could stop a
-  water change. You can still log the job without an amount.
+- **A water amount taken from mixed saltwater that your automatic water changes
+  depend on.** This applies when the mixing station is set to block changes, or when
+  changes draw straight from the vessel. Fewer litres could stop a change, or let
+  one use up the batch. You can still log the job without an amount.
 
 Each time a screen logs a job, OpenReef sends the Home Assistant event
 `openreef_maintenance_done` with `source: screen`, as it does for the panel. An
@@ -203,8 +205,9 @@ A refusal has a status, a code and one sentence to show:
 | 408, 413 | `too_slow`, `too_big` | The body took over 10 seconds, or is over 4096 bytes |
 | 409 | `request_id_used` | That `request` id was used for something else |
 | 409 | `taken_back` | That job was logged and then taken back |
+| 409 | `deleted` | That was saved, and then deleted in OpenReef |
 | 409 | `too_late` | The job was logged more than 10 minutes ago |
-| 409 | `empties_batch`, `guards_water_changes` | The water could stop a pump. See above |
+| 409 | `empties_batch`, `guards_water_changes` | The water could stop a pump or a water change. See above |
 | 409 | `history_full` | OpenReef already has 250 newer results for this test |
 | 422 | `unknown_job`, `unknown_test` | OpenReef doesn't track that job, or has no such test |
 | 422 | `not_from_here` | The job has its own button in OpenReef |
