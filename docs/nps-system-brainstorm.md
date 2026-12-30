@@ -310,6 +310,8 @@ nps.hatchery: {
   RESUSPENSION volume, whatever the answer.
 - **Stale-first gate**: if the container still holds brine past its shelf life,
   the load flow leads with "Discard the old brine first" (zero it, then load).
+  *From 0.7.250 the step asks "Where did it go?" and logs fed, grown on and
+  thrown away; see §14.7.*
   Mixing fresh into old (non-stale) keeps the OLDEST mixedAt — the freshness clock
   never resets on a top-up (fail-closed; mirrors the expiry doctrine).
 - **Refrigerated toggle** on the container (research §9.6): default shelf life
@@ -556,7 +558,8 @@ incubating ──harvest──▶ [enriching] ──rinse+load──▶ loaded (
   mode), the next-start lead time becomes hatchHours + enrichHours + buffer —
   `next_hatch_suggestion` and `vessels_needed` both take the longer lead.
 - Push: "enrichment done — rinse and load" fires from the minutely tick like
-  hatch-ready, once per batch.
+  hatch-ready, once per batch. *From 0.7.250 the rinse wording follows the
+  linked bottle; see §14.7.*
 - Consumables tie-in: the enrichment bottle is a first-class shelf product
   (category exists already); each enrichment debits doseMlPerL × enrichment
   volume. SELCO presets land in the product library with handling facts.
@@ -1838,3 +1841,37 @@ Tests: `test_panel_nps.mjs` 71 (1 new — the note, the loose brand, the
 hatchery wording, the home phyto bottle and a linked bottle staying quiet,
 a shop bottle), `test_nps.py` 194 (1 new — the notes, the particle-window
 lookup still resolving).
+
+### 14.7 Where the old brine went, and the enrichment's own page (2026-12-30, 0.7.250)
+
+Owner's guide: [brine-colony.md](brine-colony.md).
+
+- **"Where did it go?" replaces Discard** on the container and the fridge
+  bottle. `nps.brine_resolve_plan` is pure and decides the split;
+  `openreef/nps_brine_resolve {source, fed_ml, colony_ml, discard_ml}` applies
+  it. A batch past its window must be placed in full and leaves its vessel
+  empty with its stamps cleared, exactly as Discard did. A batch inside its
+  window keeps the rest on the clock it had. No path writes a load stamp, so
+  the pump guard reads the same batch ages as before.
+- **Fed to the tank** writes a `handFeeds` row. A past-window feed carries
+  `pastBest: true`, and `feed_log` shows it with the note *past its best*.
+- **Grown on** goes to the brine shrimp colony
+  (live-cultures-brainstorm.md §9). The hatch history row now records
+  `vesselL` and `loadedMl` at harvest; `brine_batch_nauplii_per_ml` derives a
+  batch's estimated density from them for the colony's guide. Nothing is
+  stamped on the batch itself.
+- **Enrichment advice follows the linked bottle.** A library product may carry
+  `enrichGuide` (soak range per animal, dose, rinse rule), read by
+  `nps.enrichment_guide(product, animal)` and matched by the library's name
+  and brand. Reefphyto's Rotifer & Artemia Enrichment carries 4–6 h for
+  *Artemia*, 2–4 h for rotifers, 1–5 drops per 3 litres and no rinse, as its
+  page read on 2026-12-29. A product with no guide keeps the rinse advice.
+  The summaries serve the guide, and the panel words the soak tile, the Soak
+  done tap, the push and the activity line from it. Saved soak times are not
+  changed. `ENRICH_DEFAULT_HOURS` (12, from Selcon's 1–12 h) and
+  `ENRICH_JOIN_MIN_H` (6) keep their values.
+- **Brine Shrimp Feed** joins `PRODUCT_LIBRARY` as a `culture_feed` with no
+  dose, shelf clock or particle size, because its page gives none.
+
+Tests: `test_brine_resolve.py` (18), `test_enrichment_guide.py` (11),
+`test_panel_nps.mjs` (17 new).

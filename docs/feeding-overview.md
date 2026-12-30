@@ -111,6 +111,10 @@ establish that it is live.
 ## History and interpretation
 
 - Brine from the container and fridge bottle contributes to one brine total.
+  From 0.7.250 this includes brine fed by hand from a batch past its time,
+  logged under **Where did it go?** and marked *past its best*. A brine shrimp
+  colony harvest counts as a feed and carries its size word, never an amount.
+  See [Old brine and the brine shrimp colony](brine-colony.md).
   Linked home phyto sources group by species; independent commercial products
   remain separate. Source details are retained.
 - Totals include all available retained records in the selected period, even
