@@ -167,18 +167,32 @@ class Engine(unittest.TestCase):
                    {"event": "topup", "at": (NOW - timedelta(days=2)).isoformat(), "ml": 40, "nauplii": 24000}]
         self.assertEqual(cultures.colony_stock_guide(5.0, 600, crashed, NOW)["ml"], 15)
 
-    def test_no_hatch_figures_means_no_suggestion(self):
+    def test_brine_put_in_with_no_estimate_is_counted_at_this_batch_density(self):
+        typed = [{"event": "topup", "at": (NOW - timedelta(days=1)).isoformat(), "ml": 6}]
+        guide = cultures.colony_stock_guide(5.0, 600, typed, NOW)
+        self.assertEqual((guide["available"], guide["ml"], guide["uncountedMl"]), (True, 10, 6))
+        typed[0]["ml"] = 50
+        self.assertEqual(cultures.colony_stock_guide(5.0, 600, typed, NOW)["ml"], 0)
         self.assertFalse(cultures.colony_stock_guide(5.0, 0, [], NOW)["available"])
-        typed = [{"event": "topup", "at": (NOW - timedelta(days=1)).isoformat(), "ml": 50}]
-        self.assertFalse(cultures.colony_stock_guide(5.0, 600, typed, NOW)["available"])
 
-    def test_a_batch_density_comes_from_the_hatch_that_loaded_it(self):
+    def test_a_tiny_vessel_is_still_offered_an_amount(self):
+        self.assertEqual(cultures.colony_stock_guide(0.2, 1500, [], NOW)["ml"], 0.2)
+
+    def test_a_batch_is_matched_to_the_hatch_that_loaded_it(self):
         loaded = (NOW - timedelta(hours=5)).isoformat()
-        history = [{"vesselId": "v1", "harvestedAt": loaded, "vesselL": 1.0, "loadedMl": 750}]
-        self.assertEqual(nps.brine_batch_nauplii_per_ml(history, loaded), 600)
-        self.assertEqual(nps.brine_batch_nauplii_per_ml(history, NOW.isoformat()), 0.0)
-        self.assertEqual(nps.brine_batch_nauplii_per_ml([{"harvestedAt": loaded}], loaded), 0.0)
-        self.assertEqual(nps.brine_batch_nauplii_per_ml(history, ""), 0.0)
+        history = [{"vesselId": "v2", "harvestedAt": NOW.isoformat()}, {"vesselId": "v1", "harvestedAt": loaded}]
+        self.assertEqual(nps.brine_batch_hatch(history, loaded)["vesselId"], "v1")
+        self.assertEqual(nps.brine_batch_hatch(history, ago(NOW, hours=9)), {})
+        self.assertEqual(nps.brine_batch_hatch(history, ""), {})
+
+    def test_the_density_is_the_eggs_over_the_ml(self):
+        self.assertEqual(nps.brine_nauplii_per_ml(2.0, 750), 600)
+        self.assertEqual(round(nps.brine_nauplii_per_ml(nps.CYST_G_PER_TSP / 3, 300)), 625)
+        self.assertEqual((nps.brine_nauplii_per_ml(0, 300), nps.brine_nauplii_per_ml(2, 0)), (0.0, 0.0))
+
+    def test_the_cyst_guide_speaks_teaspoons_too(self):
+        self.assertEqual(nps.cyst_dose_guide(1.0)["teaspoons"], 0.8)
+        self.assertIsNone(nps.cyst_dose_guide(0)["teaspoons"])
 
 
 class GrownOn(unittest.TestCase):
@@ -266,12 +280,58 @@ class GrownOn(unittest.TestCase):
         self.assertEqual(conn.errors[-1].code, "soaking")
         self.assertEqual(entry.options[SETTINGS]["nps"]["cultures"], before)
 
-    def test_without_hatch_figures_the_owner_types_and_nothing_is_suggested(self):
+    def test_a_batch_with_no_hatch_figures_still_gets_an_amount(self):
+        # Hatched before the figures were recorded: one full 750 ml container.
         entry, _now = entry_with(jars={"c1": colony_jar(started_days=3)}, container_age=5, figures=False)
-        self.assertFalse(resolve_view(entry)["container"]["guide"]["available"])
-        self.assertFalse(resolve(entry, source="container", colony_ml=25).errors)
-        self.assertNotIn("nauplii", jar_of(entry)["history"][0])
-        self.assertFalse(resolve_view(entry)["container"]["guide"]["available"])
+        guide = resolve_view(entry)["container"]["guide"]
+        self.assertEqual((guide["available"], guide["ml"], guide["eggs"]["batchMl"]), (True, 16, 750))
+        self.assertEqual((guide["eggs"]["grams"], guide["eggs"]["kept"]), (2.0, False))
+        self.assertFalse(resolve(entry, source="container", colony_ml=10).errors)
+        self.assertEqual(jar_of(entry)["history"][0]["nauplii"], 6000)
+        self.assertEqual(resolve_view(entry)["container"]["guide"]["ml"], 6)
+
+    def test_a_batch_no_hatch_made_still_gets_an_amount(self):
+        entry, _now = entry_with(container_age=5)
+        hatchery(entry)["history"] = []
+        self.assertEqual(resolve_view(entry)["container"]["guide"]["ml"], 16)
+
+    def test_the_eggs_the_keeper_gives_set_the_amount_and_are_remembered(self):
+        # A third of a teaspoon into a 300 ml container, for a 5 L colony.
+        entry, _now = entry_with(container_age=30, figures=False)
+        hatchery(entry)["reservoir"]["volumeMl"] = 300
+        self.assertFalse(resolve(entry, source="container", colony_ml=16, discard_ml=284, eggs_g=0.833).errors)
+        self.assertEqual(jar_of(entry)["history"][0]["nauplii"], 9996)
+        self.assertEqual(hatchery(entry)["vessels"]["v1"]["cysts"]["batchG"], 0.833)
+        # The next hatch opens on the same eggs, and the pouch stamp leaves them.
+        self.assertFalse(call(integration.websocket_nps_cysts_opened, entry, vessel_id="v1").errors)
+        call(integration.websocket_nps_hatch_start, entry)
+        self.assertFalse(call(integration.websocket_nps_hatch_cancel, entry, harvested=True).errors)
+        eggs = resolve_view(entry)["container"]["guide"]["eggs"]
+        self.assertEqual((eggs["grams"], eggs["kept"], eggs["batchMl"]), (0.833, True, 300))
+
+    def test_eggs_left_at_the_guide_are_not_remembered_as_the_keepers(self):
+        entry, _now = entry_with(container_age=5)
+        for extra in ({}, {"eggs_g": 0}, {"eggs_g": -2}):
+            self.assertFalse(resolve(entry, source="container", colony_ml=1, **extra).errors)
+        self.assertNotIn("batchG", hatchery(entry)["vessels"]["v1"]["cysts"])
+
+    def test_a_page_opened_earlier_cannot_undo_the_remembered_eggs(self):
+        entry, _now = entry_with(container_age=5)
+        stale = deepcopy(entry.options[SETTINGS])
+        self.assertFalse(resolve(entry, source="container", colony_ml=1, eggs_g=0.625).errors)
+        self.assertFalse(call(integration.websocket_save_config, entry, config=stale).errors)
+        self.assertEqual(hatchery(entry)["vessels"]["v1"]["cysts"]["batchG"], 0.625)
+
+    def test_an_idle_colony_says_which_brine_it_could_start_from(self):
+        entry, _now = entry_with(container_age=5, bottle_age=60)
+        start_from = lambda: next(j for j in summary(entry)["jars"] if j["id"] == "c1")["colony"]["startFrom"]
+        self.assertEqual(start_from(), [{"source": "container", "ml": 300}, {"source": "bottle", "ml": 300}])
+        hatchery(entry)["enrichment"] = {"state": {"startedAt": ago(hours=2)}}
+        self.assertEqual(start_from(), [{"source": "bottle", "ml": 300}])
+        jar_of(entry).update(colony_jar(started_days=3))
+        self.assertEqual(start_from(), [])
+        entry, _now = entry_with()
+        self.assertEqual(start_from(), [])
 
     def test_cultures_switched_off_means_no_colony(self):
         entry, _now = entry_with(container_age=30)

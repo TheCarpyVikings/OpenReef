@@ -58,11 +58,16 @@ only. If you never add one, nothing about the colony appears anywhere.
 
 ### Start it and top it up
 
-Start the colony in either of two ways:
+Start the colony in any of these ways:
 
-- Tap **Start the colony** on the Cultures page.
+- With brine in the container or the fridge bottle, tap **Start from the
+  container** or **Start from the fridge bottle** on the Cultures page. The
+  next step asks how much to put in and suggests an amount.
 - On the Brine hatchery page tap **Where did it go?**, then enter an amount
-  under **Grown on**. The first batch starts the colony.
+  under **Grown on**. It is the same step. The first batch starts the colony.
+- Tap **Start without an amount** when you put shrimp in some other way. With
+  no brine waiting the button reads **Start the colony**. Nothing is counted
+  as gone in, so a later top-up is offered as if the vessel were empty.
 
 A later batch is a **top-up**. It can come from the container or the fridge
 bottle, old or fresh. A top-up is its own line in the journal. It never moves
@@ -74,10 +79,22 @@ single age: **Started**, **Last top-up** and **Last harvest**.
 
 ### How much to put in
 
-A whole hatch is far too many for a small vessel. When the batch has hatch
-figures, **Grown on** shows **Use the guide** with an amount in ml. It is a
-guide. Type any other amount you like. The rest of the batch is fed or thrown
-away in the same step.
+A whole hatch is far too many for a small vessel. **Grown on** shows **Use the
+guide** with an amount in ml for every batch. It is a guide. Type any other
+amount you like. The rest of the batch is fed or thrown away in the same step.
+
+Say how much egg you hatched under **Eggs hatched**, in level teaspoons or in
+grams, and the amount follows. It opens on the hatchery's guide of 2 g per
+litre. What you pick is remembered for that hatchery's next batch.
+
+For a 5 L colony and a batch of 300 ml:
+
+| Eggs hatched | Suggested amount |
+|---|---|
+| ¼ teaspoon (0.6 g) | 21 ml |
+| ⅓ teaspoon (0.8 g) | 16 ml |
+| ½ teaspoon (1.3 g) | 10 ml |
+| 1 teaspoon (2.5 g) | 5 ml |
 
 The guide is worked out like this:
 
@@ -85,16 +102,21 @@ The guide is worked out like this:
   *Artemia* to adult from 1, 2 and 3 nauplii per ml and report the middle
   density as best overall. FAO Fisheries Technical Paper 361, section 4.4,
   gives 5 per ml as the ceiling for a batch culture.
-- **What the batch holds:** the hatchery's cyst guide for the vessel it hatched
-  in (2 g of cysts per litre, about 225,000 nauplii per gram), divided by the
-  ml that carried the hatch into the container. This is an estimate from the
-  guide, not a count of your batch.
+- **What the batch holds:** the eggs you hatched, at about 225,000 nauplii per
+  gram, divided by the ml that carried the hatch into the container. This is an
+  estimate, not a count of your batch. Eggs and hatch rates vary.
+- **What a teaspoon weighs:** a level teaspoon is taken as 2.5 g. Sellers and
+  hobby writers give 2 to 2.8 g, so weigh your own if you can.
 - **What has already gone in:** the nauplii put in during the last 14 days.
   Older ones are counted as grown.
 
-If the batch has no hatch figures, or an earlier top-up had none, OpenReef
-suggests nothing and you type the amount. Batches hatched before 0.7.250 have
-no figures.
+Two gaps are filled with a stated guess, so there is always an amount
+(from 0.7.254):
+
+- A batch hatched before 0.7.250, or not logged as a hatch, has no recorded
+  volume. It counts as one full container.
+- Brine put in with no estimate beside it counts as if it came from the batch
+  in front of you. The step says so.
 
 ### Day to day
 
@@ -178,6 +200,11 @@ also start again in another vessel.
 - FAO Fisheries Technical Paper 361, *Manual on the Production and Use of Live
   Food for Aquaculture*, section 4.4:
   <https://www.fao.org/4/W3732E/w3732e0p.htm>
+- The weight of a teaspoon of eggs:
+  [Tropical Fish Hobbyist](https://www.tfhmagazine.com/articles/freshwater/a-scientific-economic-and-commonsense-approach-to-brine-shrimp-hatching)
+  weighed 1½ teaspoons at 4.2 g. A
+  [Seapora pack page](https://www.tailsandscales.ca/products/seapora-brine-shrimp-eggs-6-g)
+  gives 1 teaspoon as 2 g.
 - Reefphyto, Brine Shrimp Feed:
   <https://reefphyto.co.uk/products/brine-shrimp-feed>
 - Reefphyto, Rotifer & Artemia Enrichment:

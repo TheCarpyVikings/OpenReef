@@ -861,8 +861,11 @@ settings, reminders and journal. What differs from the other animals:
   bottle, no soak, no pump, no phyto dose, no restart, no split.
 - **The stocking guide.** `colony_stock_guide(volume_l, nauplii_per_ml, history, now)` suggests
   the room left under `COLONY_STOCK_NAUPLII_PER_ML` (2.0), counting the nauplii put in during the
-  last `COLONY_GROW_OUT_DAYS` (14). With no hatch figures it suggests nothing. Sources sit beside
-  the constants in `cultures.py`.
+  last `COLONY_GROW_OUT_DAYS` (14). Sources sit beside the constants in `cultures.py`. From 0.7.254
+  every batch gets an amount: the density comes from the eggs the keeper gives (teaspoons or grams,
+  kept as `cysts.batchG` on the hatchery vessel, else the 2 g/L guide), a batch with no `loadedMl`
+  counts as one full container, and a journal row with no `nauplii` counts at the present batch's
+  density. The panel redoes the sum as the eggs change (`_brineResolveGuide`, LOCKSTEP).
 - **Temperature.** Advice at 25–28 °C from the vessel's own sensor only (`light.tempEntity`). The
   preset has no heat tiers, because no source read gives a limit.
 - **Reminder defaults.** Feed daily, harvest every 7 days with the first at 14 days, 25 % water

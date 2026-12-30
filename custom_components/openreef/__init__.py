@@ -1639,7 +1639,10 @@ def _normalise_hatchery(raw: Any, default_enabled: bool = False) -> dict[str, An
             "volumeL": _awc_num(raw_vessel.get("volumeL"), 1.0, 0.1, 10),
             "eggType": vessel_egg,
             "hatchHours": vessel_hours,
-            "cysts": {"openedAt": _awc_str(vessel_cysts.get("openedAt"), 40) or global_pouch},
+            # ``batchG``: the eggs the keeper last said they hatched here, for
+            # the colony's guide. Server-owned with the pouch stamp.
+            "cysts": {"openedAt": _awc_str(vessel_cysts.get("openedAt"), 40) or global_pouch,
+                      **_nps_cyst_batch(vessel_cysts.get("batchG"))},
             "state": {
                 "hatchStartedAt": _awc_str(vessel_state.get("hatchStartedAt"), 40),
                 # Per-batch stamps: settings changes only touch the NEXT batch.
@@ -17530,6 +17533,12 @@ def _undo_window_ok(at: datetime | None, now: datetime) -> bool:
     return at is not None and 0 <= (now - at).total_seconds() <= nps_engine.HAND_DOSE_UNDO_MIN * 60
 
 
+def _nps_cyst_batch(grams: Any) -> dict[str, float]:
+    """The remembered eggs per hatch, or nothing when none was ever given."""
+    kept = round(_awc_num(grams, 0, 0, nps_engine.CYST_BATCH_MAX_G), 3)
+    return {"batchG": kept} if kept > 0 else {}
+
+
 def _nps_hatch_figures(vessel_l: Any, loaded_ml: Any) -> dict[str, float]:
     """The hatch figures a batch left with, for the colony's guide: the vessel
     it hatched in and the ml that carried it into the container. They are a
@@ -19712,6 +19721,24 @@ def _nps_brine_batches(config: dict[str, Any], hatchery: dict[str, Any],
     }
 
 
+def _nps_batch_eggs(config: dict[str, Any], hatchery: dict[str, Any],
+                    batch: dict[str, Any]) -> dict[str, Any]:
+    """The eggs behind a batch and the ml they hatched into, so every batch
+    has a guide. ``grams`` is what the keeper last said for that hatchery
+    (``kept``), else its 2 g per litre guide. A batch from before the figures
+    were recorded, or that no hatch in the journal loaded, counts as one full
+    container from the first hatchery."""
+    row = nps_engine.brine_batch_hatch(hatchery["history"], batch["ledger"].get("mixedAt"))
+    vessels = hatchery["vessels"]
+    vid = row.get("vesselId") if row.get("vesselId") in vessels else sorted(vessels)[0]
+    kept = vessels[vid]["cysts"].get("batchG", 0)
+    guide = nps_engine.cyst_dose_guide(row.get("vesselL") or vessels[vid]["volumeL"])["grams"]
+    full_ml = _awc_num(_nps_canonical_reservoir(config).get("volumeMl"), 0, 0, 50000)
+    return {"vesselId": vid, "grams": kept or guide, "kept": bool(kept),
+            "batchMl": row.get("loadedMl") or round(max(batch["remainingMl"], full_ml), 1),
+            "naupliiPerG": nps_engine.HATCH_NAUPLII_PER_G, "gPerTsp": nps_engine.CYST_G_PER_TSP}
+
+
 def _nps_brine_resolve_view(config: dict[str, Any], hatchery: dict[str, Any],
                             now: datetime) -> dict[str, Any]:
     """What the "Where did it go?" step needs to draw itself: each batch, the
@@ -19726,14 +19753,17 @@ def _nps_brine_resolve_view(config: dict[str, Any], hatchery: dict[str, Any],
         running = cultures_engine.culture_state(jar, now)["status"] in ("establishing", "producing")
         journal = jar["history"] if running else []
         colony = {"jarId": jid, "name": jar["name"], "running": running, "volumeL": jar["volumeL"]}
+
+    def guide(batch: dict[str, Any]) -> dict[str, Any]:
+        eggs = _nps_batch_eggs(config, hatchery, batch)
+        density = nps_engine.brine_nauplii_per_ml(eggs["grams"], eggs["batchMl"])
+        return {**cultures_engine.colony_stock_guide(colony["volumeL"], density, journal, now), "eggs": eggs}
+
     return {
         **{source: {"remainingMl": round(batch["remainingMl"], 1), "pastWindow": batch["pastWindow"],
                     "soaking": batch["soaking"],
                     "enriched": bool(batch["stamps"].get("lastLoadEnriched")),
-                    **({"guide": cultures_engine.colony_stock_guide(
-                        colony["volumeL"], nps_engine.brine_batch_nauplii_per_ml(
-                            hatchery["history"], batch["ledger"].get("mixedAt")), journal, now)}
-                       if colony is not None and batch["remainingMl"] > 0 else {})}
+                    **({"guide": guide(batch)} if colony is not None and batch["remainingMl"] > 0 else {})}
            for source, batch in batches.items()},
         "colony": colony,
     }
@@ -19741,12 +19771,14 @@ def _nps_brine_resolve_view(config: dict[str, Any], hatchery: dict[str, Any],
 
 def _nps_brine_resolve_apply(hass: HomeAssistant, config: dict[str, Any], source: str,
                              now: datetime, *, fed_ml: Any = 0, colony_ml: Any = 0,
-                             discard_ml: Any = 0) -> tuple[str, str] | None:
+                             discard_ml: Any = 0, eggs_g: Any = None) -> tuple[str, str] | None:
     """Log where a batch went: fed to the tank by hand, grown on, thrown away.
 
     Grown on goes into the brine colony: the first batch starts it, a later
     one is a top-up, which is its own journal row and moves none of the
-    colony's clocks.
+    colony's clocks. ``eggs_g`` is the eggs the keeper says this batch was
+    hatched from: it sets the estimate on the row and is remembered for that
+    hatchery's next batch.
 
     A batch past its window must be accounted for in full and leaves its
     vessel empty with its clock cleared, exactly as Discard does. A batch
@@ -19773,8 +19805,11 @@ def _nps_brine_resolve_apply(hass: HomeAssistant, config: dict[str, Any], source
         fill = _cultures_fill_guide(config, colony[1])
         if not colony_running and fill.get("available") is False:
             return "salinity_unavailable", fill["reason"]
-        nauplii = round(plan["colonyMl"] * nps_engine.brine_batch_nauplii_per_ml(
-            hatchery["history"], batch["ledger"].get("mixedAt")))
+        eggs = _nps_batch_eggs(config, hatchery, batch)
+        told = _nps_cyst_batch(eggs_g)
+        hatchery["vessels"][eggs["vesselId"]]["cysts"].update(told)
+        nauplii = round(plan["colonyMl"] * nps_engine.brine_nauplii_per_ml(
+            told.get("batchG") or eggs["grams"], eggs["batchMl"]))
     ledger, stamps = batch["ledger"], batch["stamps"]
     ledger["remainingMl"] = plan["leftMl"]
     if plan["fedMl"] > 0:
@@ -19821,6 +19856,7 @@ def _nps_brine_resolve_apply(hass: HomeAssistant, config: dict[str, Any], source
     vol.Optional("fed_ml"): vol.Any(int, float),
     vol.Optional("colony_ml"): vol.Any(int, float),
     vol.Optional("discard_ml"): vol.Any(int, float),
+    vol.Optional("eggs_g"): vol.Any(int, float),
 })
 @websocket_api.require_admin
 @websocket_api.async_response
@@ -19837,7 +19873,8 @@ async def websocket_nps_brine_resolve(
     config = _config_from_entry(entry)
     error = _nps_brine_resolve_apply(
         hass, config, str(msg.get("source") or ""), datetime.now(timezone.utc),
-        fed_ml=msg.get("fed_ml"), colony_ml=msg.get("colony_ml"), discard_ml=msg.get("discard_ml"))
+        fed_ml=msg.get("fed_ml"), colony_ml=msg.get("colony_ml"), discard_ml=msg.get("discard_ml"),
+        eggs_g=msg.get("eggs_g"))
     if error is not None:
         connection.send_error(msg["id"], *error)
         return
@@ -22047,6 +22084,9 @@ def _cultures_summary_payload(hass: HomeAssistant, config: dict[str, Any]) -> di
                                    if jar["state"]["lastHarvestAt"] else "",
                 "sizes": list(cultures_engine.HARVEST_SIZES),
                 "tintWords": dict(cultures_engine.BRINE_TINT_WORDS),
+                # What an idle colony could be started from right now.
+                "startFrom": [] if st["status"] in ("establishing", "producing")
+                             else _cultures_colony_sources(config, now),
             }} if colony else {}),
             "sieveUm": preset["sieveUm"], "adultSieveUm": preset["adultSieveUm"],
             "tintTarget": preset["tintTarget"], "feedProduct": preset["feedProduct"],
@@ -22649,6 +22689,15 @@ def _cultures_colony_jar(cultures: dict[str, Any]) -> tuple[str, dict[str, Any]]
         if cultures_engine.species_kind(cultures["jars"][jid]["species"]) == "brine":
             return jid, cultures["jars"][jid]
     return None
+
+
+def _cultures_colony_sources(config: dict[str, Any], now: datetime) -> list[dict[str, Any]]:
+    """The brine a colony could be grown on from: the container unless a soak
+    is running in it, and the fridge bottle."""
+    batches = _nps_brine_batches(config, _nps_hatchery_v2(config), now)
+    return [{"source": source, "ml": round(batch["remainingMl"], 1)}
+            for source, batch in batches.items()
+            if round(batch["remainingMl"], 1) > 0 and not batch["soaking"]]
 
 
 def _cultures_colony_log_apply(hass: HomeAssistant, config: dict[str, Any],
@@ -24476,7 +24525,7 @@ async def websocket_nps_cysts_opened(
     stamp = {"openedAt": datetime.now(timezone.utc).isoformat()}
     targets = [only] if only else sorted(hatchery["vessels"])
     for vid in targets:
-        hatchery["vessels"][vid]["cysts"] = dict(stamp)
+        hatchery["vessels"][vid]["cysts"].update(stamp)
     if not only:
         hatchery["cysts"] = dict(stamp)
     where = ", ".join(str(hatchery["vessels"][vid].get("name") or vid) for vid in targets)

@@ -419,9 +419,9 @@ def harvest_ready(state: dict[str, Any], *, phyto: bool = False) -> bool:
 
 def colony_stocked_nauplii(history: Any, now: datetime) -> dict[str, Any]:
     """Nauplii put into the colony that are still growing out: every start
-    and top-up of the current run inside COLONY_GROW_OUT_DAYS. ``known`` is
-    False when one of those rows carried no hatch figures."""
-    total, known = 0.0, True
+    and top-up of the current run inside COLONY_GROW_OUT_DAYS. ``uncountedMl``
+    is what went in with no estimate beside it (before 0.7.254)."""
+    total, uncounted = 0.0, 0.0
     for at, row in reversed(_chronological(history)):
         if at > now:
             continue
@@ -432,22 +432,26 @@ def colony_stocked_nauplii(history: Any, now: datetime) -> dict[str, Any]:
             if _f(row.get("nauplii")) > 0:
                 total += _f(row.get("nauplii"))
             else:
-                known = False
-    return {"nauplii": round(total), "known": known}
+                uncounted += _f(row.get("ml"))
+    return {"nauplii": round(total), "uncountedMl": round(uncounted, 1)}
 
 
 def colony_stock_guide(volume_l: Any, nauplii_per_ml: Any, history: Any, now: datetime) -> dict[str, Any]:
     """How much of a batch to grow on, in ml: the room left under
     COLONY_STOCK_NAUPLII_PER_ML for this vessel, at the batch's own estimated
-    density. A guide the keeper may overrule. With no hatch figures for the
-    batch, or for something already put in, it suggests nothing."""
+    density. A guide the keeper may overrule. Brine already put in with no
+    estimate beside it is counted at this batch's density. ``roomNauplii`` and
+    ``uncountedMl`` let the panel redo the sum as the keeper changes the eggs."""
     volume, density = _f(volume_l), _f(nauplii_per_ml)
     stocked = colony_stocked_nauplii(history, now)
-    if volume <= 0 or density <= 0 or not stocked["known"]:
-        return {"available": False, "ml": None, "naupliiPerMl": round(density) if density > 0 else None}
+    if volume <= 0 or density <= 0:
+        return {"available": False, "ml": None, "naupliiPerMl": None}
     room = max(0.0, COLONY_STOCK_NAUPLII_PER_ML * volume * 1000.0 - stocked["nauplii"])
-    return {"available": True, "ml": math.floor(room / density), "naupliiPerMl": round(density),
-            "targetPerMl": COLONY_STOCK_NAUPLII_PER_ML, "stockedNauplii": stocked["nauplii"]}
+    ml = max(0.0, room / density - stocked["uncountedMl"])
+    return {"available": True, "ml": math.floor(ml) if ml >= 1 else math.floor(ml * 10) / 10,
+            "naupliiPerMl": round(density), "targetPerMl": COLONY_STOCK_NAUPLII_PER_ML,
+            "stockedNauplii": stocked["nauplii"], "roomNauplii": round(room),
+            "uncountedMl": stocked["uncountedMl"]}
 
 
 def culture_state(jar: dict[str, Any], now: datetime) -> dict[str, Any]:

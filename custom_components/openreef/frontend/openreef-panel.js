@@ -2284,9 +2284,16 @@ class OpenReefPanel extends HTMLElement {
         this._smallScreens.name = target.value;
         return;
       }
+      if (target.dataset.brineEggs && this._brineResolve) {
+        // One event each. A grams box taken off the page by a redraw still
+        // sends a late "change", which must not undo the spoon just picked.
+        if (event.type === (target.dataset.brineEggs === "pick" ? "change" : "input")) this._brineResolveEggsPick(target.dataset.brineEggs, target.value);
+        return;
+      }
       if (target.dataset.brineResolve && this._brineResolve) {
         this._brineResolve[target.dataset.brineResolve] = target.value;
         if (target.dataset.brineResolve === "discard") this._brineResolve.discardTyped = true;
+        if (target.dataset.brineResolve === "colony") this._brineResolve.guided = false;
         this._brineResolveRefresh();
         return;
       }
@@ -14127,16 +14134,79 @@ class OpenReefPanel extends HTMLElement {
     return { fed, colony, discard, total, left, ok, line, there };
   }
 
-  _brineResolveOpen(source) {
-    this._brineResolve = { source: source === "bottle" ? "bottle" : "container", fed: "", colony: "", discard: "", discardTyped: false, error: "", busy: false };
+  async _brineResolveOpen(source) {
+    // The Cultures page opens this too, and may not have read the hatchery yet.
+    if (this._activeTab === "cultures") {
+      await this._npsLoadSummary(true);
+      if (!this._nps.summary?.hatchery?.resolve) {
+        this._cultures.error = "Could not read the brine container. Try again.";
+        this._render();
+        return;
+      }
+      this._cultures.error = "";
+    }
+    this._brineResolve = { source: source === "bottle" ? "bottle" : "container", fed: "", colony: "", discard: "", discardTyped: false,
+      eggs: "", eggsInGrams: false, guided: false, error: "", busy: false };
     this._render();
+  }
+
+  // Level teaspoons a keeper can scoop or judge by eye.
+  _cystSpoons() {
+    return [[1 / 8, "⅛"], [1 / 4, "¼"], [1 / 3, "⅓"], [1 / 2, "½"], [2 / 3, "⅔"], [3 / 4, "¾"], [1, "1"], [1.5, "1½"], [2, "2"], [3, "3"], [4, "4"]];
+  }
+
+  _cystSpoonWord(teaspoons) {
+    const n = Number(teaspoons) || 0;
+    if (n > 4.5) return String(Math.round(n));
+    return this._cystSpoons().reduce((best, spoon) => (Math.abs(spoon[0] - n) < Math.abs(best[0] - n) ? spoon : best))[1];
+  }
+
+  // The eggs this batch was hatched from: what the owner picked in this
+  // dialog, else what the server remembers or its guide for the hatchery.
+  _brineResolveEggs(draft, batch) {
+    const served = batch.guide?.eggs;
+    if (!batch.colony || !served) return null;
+    const typed = Number(draft.eggs);
+    const told = Number.isFinite(typed) && typed > 0;
+    const grams = told ? typed : Number(served.grams) || 0;
+    const spoons = this._cystSpoons().map(([tsp, word]) => ({ word, grams: Math.round(tsp * Number(served.gPerTsp) * 1000) / 1000 }));
+    const spoon = draft.eggsInGrams ? null : spoons.find((s) => Math.abs(s.grams - grams) < 0.006) || null;
+    return { grams, told, spoon, spoons, kept: !!served.kept, batchMl: Number(served.batchMl) || 0, naupliiPerG: Number(served.naupliiPerG) || 0 };
+  }
+
+  // LOCKSTEP with colony_stock_guide: the room left in the colony over this
+  // batch's estimated nauplii per ml, less anything already in uncounted.
+  _brineResolveGuide(draft, batch) {
+    const guide = batch.guide || {};
+    const eggs = this._brineResolveEggs(draft, batch);
+    const there = Math.round((Number(batch.remainingMl) || 0) * 10) / 10;
+    if (!guide.available || !eggs || !(eggs.grams > 0) || !(eggs.batchMl > 0)) {
+      return { available: !!guide.available, ml: Math.min(Number(guide.ml) || 0, there), perMl: guide.naupliiPerMl };
+    }
+    const density = Math.round(eggs.grams * eggs.naupliiPerG) / eggs.batchMl;
+    const room = Math.max(0, Number(guide.roomNauplii) / density - (Number(guide.uncountedMl) || 0));
+    const ml = room >= 1 ? Math.floor(room) : Math.floor(room * 10) / 10;
+    return { available: true, ml: Math.min(ml, there), perMl: Math.round(density) };
+  }
+
+  _brineResolveEggsPick(kind, value) {
+    const draft = this._brineResolve;
+    const batch = this._brineResolveBatch(draft.source);
+    if (kind === "pick") {
+      if (value === "g") Object.assign(draft, { eggs: String(this._brineResolveEggs(draft, batch)?.grams || ""), eggsInGrams: true });
+      else Object.assign(draft, { eggs: value, eggsInGrams: false });
+    } else Object.assign(draft, { eggs: value, eggsInGrams: true });
+    // An amount taken from the guide follows the guide; a typed one stays.
+    if (draft.guided) draft.colony = String(this._brineResolveGuide(draft, batch).ml);
+    if (kind === "pick") this._render();
+    else this._brineResolveRefresh();
   }
 
   _brineResolveAll(to) {
     const draft = this._brineResolve;
     if (!draft) return;
     const there = this._brineResolveSums(draft, this._brineResolveBatch(draft.source)).there;
-    Object.assign(draft, { fed: "", colony: "", discard: "", discardTyped: true, error: "" }, { [to === "fed" ? "fed" : "discard"]: String(there) });
+    Object.assign(draft, { fed: "", colony: "", discard: "", discardTyped: true, guided: false, error: "" }, { [to === "fed" ? "fed" : "discard"]: String(there) });
     this._render();
   }
 
@@ -14144,8 +14214,10 @@ class OpenReefPanel extends HTMLElement {
     const draft = this._brineResolve;
     if (!draft) return;
     const batch = this._brineResolveBatch(draft.source);
-    if (!batch.colony || !batch.guide?.available) return;
-    draft.colony = String(Math.min(Number(batch.guide.ml) || 0, Number(batch.remainingMl) || 0));
+    const guide = this._brineResolveGuide(draft, batch);
+    if (!batch.colony || !guide.available) return;
+    draft.colony = String(guide.ml);
+    draft.guided = true;
     draft.error = "";
     this._render();
   }
@@ -14154,7 +14226,12 @@ class OpenReefPanel extends HTMLElement {
     const draft = this._brineResolve;
     const root = this.shadowRoot;
     if (!draft || !root) return;
-    const sums = this._brineResolveSums(draft, this._brineResolveBatch(draft.source));
+    const batch = this._brineResolveBatch(draft.source);
+    const sums = this._brineResolveSums(draft, batch);
+    const guide = root.querySelector("[data-brine-resolve-guide]");
+    if (guide) guide.innerHTML = this._brineResolveGuideLine(draft, batch);
+    const colony = root.querySelector('[data-brine-resolve="colony"]');
+    if (colony && draft.guided && root.activeElement !== colony) colony.value = draft.colony;
     const line = root.querySelector("[data-brine-resolve-line]");
     if (line) { line.textContent = sums.line; line.dataset.ok = sums.ok ? "1" : "0"; }
     const discard = root.querySelector('[data-brine-resolve="discard"]');
@@ -14166,8 +14243,11 @@ class OpenReefPanel extends HTMLElement {
   async _brineResolveSubmit() {
     const draft = this._brineResolve;
     if (!draft || draft.busy) return;
-    const sums = this._brineResolveSums(draft, this._brineResolveBatch(draft.source));
+    const batch = this._brineResolveBatch(draft.source);
+    const sums = this._brineResolveSums(draft, batch);
     if (!sums.ok) { draft.error = sums.line; this._render(); return; }
+    // Only eggs the owner gave here are sent: a guide left alone is not theirs to remember.
+    const eggs = sums.colony > 0 ? this._brineResolveEggs(draft, batch) : null;
     // The answer lands on the hatchery card, where the tap was, not in the
     // tab's top banner a phone has scrolled past.
     this._nps.noticeScope = "hatchery";
@@ -14180,12 +14260,13 @@ class OpenReefPanel extends HTMLElement {
     draft.busy = true;
     try {
       await this._callWS({ type: "openreef/nps_brine_resolve", source: draft.source,
-        fed_ml: sums.fed, colony_ml: sums.colony, discard_ml: sums.discard });
+        fed_ml: sums.fed, colony_ml: sums.colony, discard_ml: sums.discard, ...(eggs?.told ? { eggs_g: eggs.grams } : {}) });
       this._brineResolve = null;
       this._nps.error = "";
       this._nps.message = sums.trace ? "The trace of old brine is cleared."
         : [sums.fed ? `${sums.fed} ml fed to the tank` : "", sums.colony ? `${sums.colony} ml grown on` : "",
           sums.discard ? `${sums.discard} ml thrown away` : ""].filter(Boolean).join(", ") + " — logged.";
+      if (this._activeTab === "cultures") Object.assign(this._cultures, { message: this._nps.message, error: "" });
       if (this._feedingUi) { this._feedingUi.at = 0; this._feedingLoad(true); }
       if (this._cultures) { this._cultures.at = 0; if (this._culturesEnabled()) this._culturesLoadSummary(true); }
       this._npsLoadSummary(true);
@@ -14194,6 +14275,37 @@ class OpenReefPanel extends HTMLElement {
       draft.error = (err && err.message) || "That didn't work — try again.";
       this._render();
     }
+  }
+
+  _brineResolveGuideLine(draft, batch) {
+    const esc = (v) => this._escape(v == null ? "" : String(v));
+    const guide = this._brineResolveGuide(draft, batch);
+    const eggs = this._brineResolveEggs(draft, batch);
+    if (!guide.available) return `<small class="muted">No guide for this batch. Type an amount.</small>`;
+    const uncounted = Number(batch.guide?.uncountedMl) || 0;
+    const already = uncounted > 0 ? ` The ${esc(uncounted)} ml already in is counted as if it came from this batch.` : "";
+    if (!(guide.ml > 0)) return `<small class="muted">By the guide the colony has all the nauplii it can raise for now. You can still add some.${already}</small>`;
+    const from = eggs ? `: ${eggs.spoon ? `${esc(eggs.spoon.word)} teaspoon` : `${esc(Math.round(eggs.grams * 100) / 100)} g`} of eggs in ${esc(eggs.batchMl)} ml` : " by the cyst guide";
+    return `<button class="secondary compact-button" data-action="nps-resolve-guide">Use the guide: ${esc(guide.ml)} ml</button><small class="muted">About ${esc(guide.perMl)} nauplii per ml${from}.${already} A guide only: change it if you like.</small>`;
+  }
+
+  // How much egg went in, in the owner's own measure. Every batch asks: a
+  // hatchery is rarely loaded by the 2 g per litre guide.
+  _brineResolveEggsRow(draft, batch) {
+    const eggs = this._brineResolveEggs(draft, batch);
+    if (!eggs) return "";
+    const esc = (v) => this._escape(v == null ? "" : String(v));
+    const grams = Math.round(eggs.grams * 100) / 100;
+    const hint = eggs.told ? "Remembered for next time." : eggs.kept ? "The same as last time. Change it if this hatch was different."
+      : "The hatchery's 2 g per litre guide. Change it to what you used.";
+    return `
+      <div class="brine-resolve-row brine-resolve-eggs"><span>Eggs hatched</span>
+        <select data-brine-eggs="pick" aria-label="Eggs hatched, in level teaspoons or grams">
+          ${eggs.spoons.map((s) => `<option value="${esc(s.grams)}" ${s === eggs.spoon ? "selected" : ""}>${esc(s.word)} teaspoon (${esc(Math.round(s.grams * 10) / 10)} g)</option>`).join("")}
+          <option value="g" ${eggs.spoon ? "" : "selected"}>In grams</option>
+        </select>
+        ${eggs.spoon ? "" : `<label class="unit"><input type="number" inputmode="decimal" min="0" max="100" step="0.1" value="${esc(draft.eggsInGrams ? draft.eggs : grams)}" data-brine-eggs="grams" aria-label="Eggs hatched, in grams"><small class="muted">g</small></label>`}
+        <small class="muted">${esc(hint)}</small></div>`;
   }
 
   _brineResolveDialog() {
@@ -14222,14 +14334,8 @@ class OpenReefPanel extends HTMLElement {
     }
     const row = (key, label, hint, value) => `
       <label class="brine-resolve-row">${esc(label)}<span class="unit"><input type="number" inputmode="decimal" min="0" max="${esc(sums.there)}" step="1" placeholder="0" value="${esc(value)}" data-brine-resolve="${key}"><small class="muted">ml</small></span>${hint ? `<small class="muted">${esc(hint)}</small>` : ""}</label>`;
-    const guide = batch.guide || {};
-    const guideMl = Math.min(Number(guide.ml) || 0, sums.there);
-    // The guide is the room left in the colony at this batch's estimated
-    // density. No hatch figures, no guide: the owner types.
     const guideLine = !batch.colony ? ""
-      : guide.available && guideMl > 0 ? `<p class="brine-resolve-guide" data-brine-resolve-guide><button class="secondary compact-button" data-action="nps-resolve-guide">Use the guide: ${esc(guideMl)} ml</button><small class="muted">About ${esc(guide.naupliiPerMl)} nauplii per ml by the cyst guide. A guide only: change it if you like.</small></p>`
-        : guide.available ? `<p class="brine-resolve-guide" data-brine-resolve-guide><small class="muted">By the guide the colony has all the nauplii it can raise for now. You can still add some.</small></p>`
-          : `<p class="brine-resolve-guide" data-brine-resolve-guide><small class="muted">No hatch figures to go on, so no guide. Type an amount.</small></p>`;
+      : `${this._brineResolveEggsRow(draft, batch)}<p class="brine-resolve-guide" data-brine-resolve-guide>${this._brineResolveGuideLine(draft, batch)}</p>`;
     const colonyRow = batch.colony
       ? row("colony", "Grown on", `into ${batch.colony.name}${batch.colony.running ? "" : ". This starts the colony."}${batch.enriched ? " Net and rinse it first: enrichment stays out of the colony." : ""}`, draft.colony) + guideLine
       : batch.hasColony ? `<p class="brine-resolve-row muted">Grown on <small>Not while a soak is running. Enrichment never goes in the colony.</small></p>`
@@ -14602,7 +14708,7 @@ class OpenReefPanel extends HTMLElement {
            <button class="secondary compact-button" data-action="nps-align-clock" data-id="${this._escape(v.id)}" title="Move this running batch onto ${this._escape(v.name)}'s ${this._escape(String(vClock))} h clock — its countdown, its ready push and its harvest reminder all follow.">Move to ${this._escape(String(vClock))} h</button>`
         : "";
       const guide = v.guide && v.guide.available
-        ? `<small class="muted" title="2 g/L is a conservative starting density; actual hatch yield depends on cysts, oxygen and water conditions">~${this._escape(String(v.guide.grams))} g cysts</small>` : "";
+        ? `<small class="muted" title="2 g/L is a conservative starting density; actual hatch yield depends on cysts, oxygen and water conditions">~${this._escape(String(v.guide.grams))} g cysts${Number(v.guide.teaspoons) > 0 ? ` · about ${this._escape(this._cystSpoonWord(v.guide.teaspoons))} tsp` : ""}</small>` : "";
       // A soak in the container (0.7.169): the harvest JOINS it while enough
       // soak remains, and the tile says so before the tap; under the floor
       // the harvest waits and the tile says why.
@@ -17310,9 +17416,15 @@ const rigSteps = [
     const fg = j.fillGuide || {};
     const fillLine = running ? "" : fg.available === false ? `<small class="muted">${esc(fg.reason)}</small>`
       : Number(fg.totalMl) > 0 ? `<small class="muted">Fill ${esc(fg.totalMl)} ml: ${esc(fg.mixMl)} ml of ${esc(fg.mixPpt ?? 35)} ppt mix${Number(fg.rodiMl) > 0 ? ` + ${esc(fg.rodiMl)} ml RODI` : ""}.</small>` : "";
-    const topUp = `<small class="muted" data-colony-topup>${running ? "Top up from a batch any time" : "Or start it from a batch"}: on the Brine hatchery page tap “Where did it go?”, then Grown on.</small>`;
+    // Brine is waiting: the start goes through the step that asks how much
+    // and suggests an amount. Starting with none stays one tap away.
+    const startFrom = running ? [] : c.startFrom || [];
+    const again = status === "crashed" ? "Start again" : "Start";
+    const topUp = `<small class="muted" data-colony-topup>${startFrom.length ? "The next step asks how much to put in and suggests an amount."
+      : `${running ? "Top up from a batch any time" : "Or start it from a batch"}: on the Brine hatchery page tap “Where did it go?”, then Grown on.`}</small>`;
     const buttons = [
-      !running ? `<button class="primary compact-button" data-action="cultures-seed" data-id="${esc(j.id)}">${status === "crashed" ? "Start again" : "Start the colony"}</button>` : "",
+      ...startFrom.map((from, i) => `<button class="${i ? "secondary" : "primary"} compact-button" data-action="nps-brine-resolve" data-id="${esc(from.source)}">${again} from the ${from.source === "bottle" ? "fridge bottle" : "container"} (${esc(from.ml)} ml)</button>`),
+      !running ? `<button class="${startFrom.length ? "secondary" : "primary"} compact-button" data-action="cultures-seed" data-id="${esc(j.id)}">${startFrom.length ? `${again} without an amount` : status === "crashed" ? "Start again" : "Start the colony"}</button>` : "",
       running ? `<button class="primary compact-button" data-action="cultures-looked" data-id="${esc(j.id)}" title="Logs the colour you saw. Nothing else moves.">Log colour</button>` : "",
       running ? `<button class="secondary compact-button" data-action="cultures-fed" data-id="${esc(j.id)}" title="Logs the colour and a feed">Fed</button>` : "",
       running && due.includes("feed") ? `<button class="secondary compact-button" data-action="cultures-skip-feed" data-id="${esc(j.id)}" title="Looked, not feeding: the reminder holds until the next look">Skip feed</button>` : "",
@@ -17335,7 +17447,7 @@ const rigSteps = [
         <div class="feeding-next"><p class="eyebrow">Next action</p><strong>${esc(this._cultureNextTitle(j))}</strong>${advice}${skippedLine}</div>
         <div class="feeding-alerts">${risk}${tempLine}</div>
         ${running ? `<div class="culture-form">${colour}</div>` : `<div class="culture-notes">${fillLine}</div>`}
-        ${this._feedingActions(buttons, ["cultures-seed", "cultures-looked", "cultures-fed", "cultures-skip-feed"])}
+        ${this._feedingActions(buttons, ["nps-brine-resolve", "cultures-seed", "cultures-looked", "cultures-fed", "cultures-skip-feed"])}
         ${running ? `<div class="culture-form">${harvest}</div>` : ""}
         <div class="culture-notes">${topUp}</div>
         ${this._feedingActions(buttons, ["tab", "cultures-water-change"])}
@@ -38826,6 +38938,10 @@ ${parts.buttons}
         .brine-resolve-row .unit { display: inline-flex; align-items: center; gap: 6px; }
         .brine-resolve-row input { width: 96px; min-height: 44px; font-size: 16px; text-align: right; }
         .brine-resolve-row > small { grid-column: 1 / -1; font-weight: 400; }
+        .brine-resolve-eggs select { width: auto; max-width: 100%; min-height: 44px; font-size: 16px; margin: 0; }
+        .brine-resolve-eggs > .unit { grid-column: 2; justify-self: end; margin: 0; }
+        .brine-resolve-eggs > span { color: #a7b7ca; }
+        .brine-resolve-row .unit small { min-width: 18px; }
         .brine-resolve-guide { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; }
         .brine-resolve-dialog [data-brine-resolve-line][data-ok="0"] { color: var(--warning-color, #f5a524); }
         .brine-resolve-dialog .button-row .compact-button { min-height: 44px; }

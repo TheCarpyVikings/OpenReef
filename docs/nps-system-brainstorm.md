@@ -1857,9 +1857,9 @@ Owner's guide: [brine-colony.md](brine-colony.md).
   `pastBest: true`, and `feed_log` shows it with the note *past its best*.
 - **Grown on** goes to the brine shrimp colony
   (live-cultures-brainstorm.md §9). The hatch history row now records
-  `vesselL` and `loadedMl` at harvest; `brine_batch_nauplii_per_ml` derives a
-  batch's estimated density from them for the colony's guide. Nothing is
-  stamped on the batch itself.
+  `vesselL` and `loadedMl` at harvest, and `_nps_batch_eggs` turns the row that
+  loaded a batch into the eggs and ml behind it for the colony's guide. Nothing
+  is stamped on the batch itself.
 - **Enrichment advice follows the linked bottle.** A library product may carry
   `enrichGuide` (soak range per animal, dose, rinse rule), read by
   `nps.enrichment_guide(product, animal)` and matched by the library's name
