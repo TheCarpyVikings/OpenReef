@@ -339,6 +339,66 @@ def test_dosingnode_design_doc_documents_the_battery_package():
         assert needle in doc, f"dosingnode-s3zero-design.md §6 should mention {needle!r}"
 
 
+# --- Dosing node: the OPTIONAL water-change floats package ------------------------
+# Off by default, on pins nothing else uses. The float names match the other AWC
+# references, and each input reads "tripped" when its wire is cut.
+
+_FLOATS_PACKAGE = os.path.join(_ROOT, "docs", "manual", "dosingnode-awc-floats-package.yaml")
+_FLOAT_ENTITIES = {"AWC Fresh Reservoir Empty": 9, "AWC Waste Reservoir Full": 10}
+
+
+def test_dosingnode_floats_package_is_off_by_default():
+    src = open(_DOSINGNODE_YAML, encoding="utf-8").read()
+    cfg = _load_yaml_text(src)
+    assert "packages" not in cfg, "the floats package must stay commented out in the shipped reference"
+    names = {i.get("name") for i in cfg.get("binary_sensor", [])}
+    assert not (names & set(_FLOAT_ENTITIES)), "a float nobody fitted must not look like a working one"
+    live = "\n".join(l for l in src.splitlines() if not l.lstrip().startswith("#"))
+    assert not ({9, 10} & _gpios(live)), "GPIO9/GPIO10 are spare unless the floats package is on"
+    blocked = {g["id"]: g for g in cfg["globals"] if g["id"] in ("awc_fill_blocked", "awc_drain_blocked")}
+    assert len(blocked) == 2
+    for g in blocked.values():
+        assert g["initial_value"] == "false" and g["restore_value"] is False, "no package, no block"
+
+
+def test_dosingnode_floats_package_turns_on_alone_or_with_the_battery():
+    src = open(_DOSINGNODE_YAML, encoding="utf-8").read()
+    alone = re.sub(r"^# (packages:)$", r"\1", src, flags=re.M)
+    alone = re.sub(r"^#   (awc_floats: !include .*)$", r"  \1", alone, flags=re.M)
+    assert _load_yaml_text(alone)["packages"] == {"awc_floats": "dosingnode-awc-floats-package.yaml"}
+    both = _load_yaml_text(_uncomment_package_line(alone))["packages"]
+    assert both == {"ups3s": "dosingnode-ups3s-package.yaml",
+                    "awc_floats": "dosingnode-awc-floats-package.yaml"}
+    for name in both.values():
+        assert os.path.exists(os.path.join(os.path.dirname(_DOSINGNODE_YAML), name))
+
+
+def test_dosingnode_floats_package_inputs_fail_safe_on_free_pins():
+    text = open(_FLOATS_PACKAGE, encoding="utf-8").read()
+    cfg = _load_yaml_text(text)
+    assert set(cfg) == {"globals", "binary_sensor", "interval"}, "it must not replace a pump, script or switch"
+    assert {b["name"]: int(b["pin"]["number"][4:]) for b in cfg["binary_sensor"]} == _FLOAT_ENTITIES
+    for b in cfg["binary_sensor"]:
+        # Pull-up and not inverted: an open contact (tripped, unplugged or cut) reads ON.
+        assert b["platform"] == "gpio" and b["pin"]["mode"] == {"input": True, "pullup": True}
+        assert "inverted" not in b["pin"] and b["device_class"] == "problem"
+        assert b["filters"] == [{"delayed_on": "500ms"}, {"delayed_off": "5s"}]
+    pins = set(_FLOAT_ENTITIES.values())
+    ups = open(_UPS_PACKAGE, encoding="utf-8").read()
+    assert not (pins & _gpios(ups)) and not (pins & _ZERO_STRAPPING) and all(1 <= p <= 13 for p in pins)
+    reference = open(os.path.join(_ROOT, "docs", "manual", "awc-esphome-reference.yaml"), encoding="utf-8").read()
+    for name in _FLOAT_ENTITIES:
+        assert f'name: "{name}"' in reference, f"'{name}' should match the other AWC reference"
+
+
+def test_dosingnode_design_doc_documents_the_floats_package():
+    doc = open(_DOSINGNODE_DOC, encoding="utf-8").read()
+    for needle in ("## 7. Optional: water-change floats", "dosingnode-awc-floats-package.yaml",
+                   "*optional* | **9** |", "*optional* | **10** |", "closed while all is well",
+                   "Never run 12 V", "180°", "about 10 s", *_FLOAT_ENTITIES):
+        assert needle in doc, f"dosingnode-s3zero-design.md §7 should mention {needle!r}"
+
+
 def _main() -> int:
     tests = sorted(
         (name, obj) for name, obj in globals().items()

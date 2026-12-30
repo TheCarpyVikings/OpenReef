@@ -17,6 +17,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 YAML_PATH = ROOT / "docs/manual/dosingnode-s3zero-reference.yaml"
+FLOATS_PATH = ROOT / "docs/manual/dosingnode-awc-floats-package.yaml"
 WRAPPER = ROOT / "docs/manual/esphome_components/openreef_tmc2209/safe_tmc2209.h"
 
 
@@ -79,6 +80,7 @@ struct Clock {
 };
 struct Context {
   bool awc_locked=false, node_ready=true, guard_pass=false, lf_guard_pass=false;
+  bool awc_fill_blocked=false, awc_drain_blocked=false;
   bool ph_latched_high=false, kalk_in_progress=false, lf_in_progress=false;
   uint32_t kalk_enable_heartbeat=0, lf_enable_heartbeat=0, ph_last_update=0;
   uint32_t stepper_progress_at=0;
@@ -276,6 +278,67 @@ int main() {
             code = PRELUDE + "bool allow(Context &c) {" + guard + "}\n"
             code += "int main() { Context c; assert(allow(c)); c.awc_locked=true; assert(!allow(c)); c.awc_locked=false; c.node_ready=false; assert(!allow(c)); }"
             self.run_cpp(code)
+
+    def test_water_change_floats_refuse_a_start_then_give_openreef_ten_seconds(self):
+        floats = yaml.load(FLOATS_PATH.read_text(), Loader=Loader)
+        watch, = (row["lambda"] for row in floats["interval"][0]["then"])
+        pumps = {row["id"]: row for row in CONFIG["switch"] if row.get("id") in ("fresh_pump", "drain_pump")}
+        code = PRELUDE + r"""
+struct Float { bool known=false, state=false; bool has_state() { return known; } };
+struct Pump { bool state=false; int stops=0; void turn_off() { state=false; ++stops; } };
+struct Rig {
+  bool node_ready=true, awc_locked=false, awc_fill_blocked=false, awc_drain_blocked=false;
+  uint32_t awc_fill_clear_at=0, awc_drain_clear_at=0;
+  Float awc_fresh_reservoir_empty, awc_waste_reservoir_full;
+  Pump fresh_pump, drain_pump;
+};
+"""
+        code += "void watch(Rig &c) {" + host_code(watch) + "}\n"
+        for pump in ("fresh_pump", "drain_pump"):
+            may_start = pumps[pump]["turn_on_action"][0]["if"]["condition"]["lambda"]
+            code += f"bool may_start_{pump}(Rig &c) {{" + host_code(may_start) + "}\n"
+        code += r"""
+void run_for(Rig &c, uint32_t ms) { for (uint32_t t=0; t<ms; t+=250) { tick+=250; watch(c); } }
+int main() {
+  Rig c;
+  // Package off: nothing ever sets the blocks, so the pumps start as before.
+  assert(may_start_fresh_pump(c) && may_start_drain_pump(c));
+  // Not clear until a float has been read.
+  watch(c); assert(!may_start_fresh_pump(c) && !may_start_drain_pump(c));
+  c.awc_fresh_reservoir_empty.known=c.awc_waste_reservoir_full.known=true;
+  watch(c); assert(may_start_fresh_pump(c) && may_start_drain_pump(c));
+  // Each float only holds its own pump.
+  c.awc_fresh_reservoir_empty.state=true;
+  watch(c); assert(!may_start_fresh_pump(c) && may_start_drain_pump(c));
+  c.awc_fresh_reservoir_empty.state=false; c.awc_waste_reservoir_full.state=true;
+  watch(c); assert(may_start_fresh_pump(c) && !may_start_drain_pump(c));
+  c.awc_waste_reservoir_full.state=false; watch(c);
+  // Trip mid-run, across a millis() rollover: OpenReef's time to pause, then the stop here.
+  for (bool fill : {true, false}) {
+    Rig r; r.awc_fresh_reservoir_empty.known=r.awc_waste_reservoir_full.known=true;
+    Pump &pump = fill ? r.fresh_pump : r.drain_pump;
+    Pump &other = fill ? r.drain_pump : r.fresh_pump;
+    Float &sensor = fill ? r.awc_fresh_reservoir_empty : r.awc_waste_reservoir_full;
+    tick=UINT32_MAX-65000; pump.state=other.state=true;
+    run_for(r, 60000); assert(pump.state && other.state);
+    sensor.state=true;
+    run_for(r, 9750); assert(pump.state);
+    run_for(r, 500); assert(!pump.state && pump.stops==1 && other.state && other.stops==0);
+    run_for(r, 30000); assert(pump.stops==1);
+  }
+  // A float that clears in time starts the count again.
+  Rig r; r.awc_fresh_reservoir_empty.known=r.awc_waste_reservoir_full.known=true;
+  tick=5000; r.fresh_pump.state=true; watch(r);
+  for (int i=0; i<3; ++i) {
+    r.awc_fresh_reservoir_empty.state=true; run_for(r, 8000);
+    r.awc_fresh_reservoir_empty.state=false; run_for(r, 1000);
+  }
+  assert(r.fresh_pump.state);
+  // The latch still wins with both floats clear.
+  r.awc_locked=true; assert(!may_start_fresh_pump(r) && !may_start_drain_pump(r));
+}
+"""
+        self.run_cpp(code)
 
     def test_actual_driver_wrapper_stays_off_during_failed_setup_and_uart_stop(self):
         stub = r"""

@@ -31,7 +31,8 @@
 #   spares: GP3 (avoid — strapping), GP7–GP13; GP21 (or GP48 on some clones):
 #           onboard WS2812 — see status_led_pin below.
 #   OPTIONAL (off by default): GPIO7 I2C SDA and GPIO8 I2C SCL, only when the
-#           UPS 3S battery package below is turned on.
+#           UPS 3S battery package below is turned on; GPIO9 and GPIO10, only
+#           when the water-change floats package below is turned on.
 #
 # HARD CONSTRAINT: UART0's pins belong to the TMC2209, so the logger MUST run
 # on native USB (`hardware_uart: USB_CDC` under arduino; USB_SERIAL_JTAG under
@@ -52,6 +53,7 @@
 #      Clear Lock). This is a SOFTWARE latch: there is no master relay here.
 #   3. Reservoir volumes are estimates in OpenReef, not physical empty
 #      interlocks; reservoir-low floats are stubbed clear (no floats fitted).
+#      The water-change containers can have real floats: see the package below.
 #   4. Flood-hazard sensing (leak, display-high) belongs to a future sensor
 #      node; HA-side guards act on it once bound.
 #
@@ -86,10 +88,18 @@ substitutions:
 # OPTIONAL — battery-backup level and "On Battery" from a Waveshare UPS Module 3S
 # (INA219 on I2C, GPIO7/GPIO8). OFF BY DEFAULT: with the lines below commented
 # out this file compiles exactly as before. To turn it on, copy
-# dosingnode-ups3s-package.yaml beside this file and uncomment both lines.
+# dosingnode-ups3s-package.yaml beside this file and uncomment `packages:` and
+# the ups3s line.
 # Wiring, checks and the bench test: dosingnode-s3zero-design.md §6.
+#
+# OPTIONAL — water-change floats: "empty" in the new saltwater container and
+# "full" in the waste container (GPIO9/GPIO10). OFF BY DEFAULT, and only for a
+# build with both floats fitted. Copy dosingnode-awc-floats-package.yaml beside
+# this file and uncomment `packages:` and the awc_floats line.
+# Wiring, checks and the bench test: dosingnode-s3zero-design.md §7.
 # packages:
 #   ups3s: !include dosingnode-ups3s-package.yaml
+#   awc_floats: !include dosingnode-awc-floats-package.yaml
 
 esphome:
   name: ${node_name}
@@ -197,6 +207,15 @@ globals:
     restore_value: true
     initial_value: "false"
   - id: node_ready
+    type: bool
+    restore_value: false
+    initial_value: "false"
+  # Set only by the optional water-change floats package. Always false without it.
+  - id: awc_fill_blocked
+    type: bool
+    restore_value: false
+    initial_value: "false"
+  - id: awc_drain_blocked
     type: bool
     restore_value: false
     initial_value: "false"
@@ -783,7 +802,7 @@ switch:
     turn_on_action:
       - if:
           condition:
-            lambda: 'return id(node_ready) && !id(awc_locked);'
+            lambda: 'return id(node_ready) && !id(awc_locked) && !id(awc_drain_blocked);'
           then:
             - switch.turn_on: drain_motor
           else:
@@ -799,7 +818,7 @@ switch:
     turn_on_action:
       - if:
           condition:
-            lambda: 'return id(node_ready) && !id(awc_locked);'
+            lambda: 'return id(node_ready) && !id(awc_locked) && !id(awc_fill_blocked);'
           then:
             - switch.turn_on: fresh_motor
           else:
@@ -1253,7 +1272,8 @@ sensor:
 
 binary_sensor:
   # PUMPS-ONLY NODE: no leak / display-high / tank floats here — flood-hazard
-  # sensing belongs to a future sensor node and acts through HA's guards.
+  # sensing belongs to a future sensor node and acts through HA's guards. The
+  # two water-change container floats are an optional package (§7).
   #
   # The two reservoir-low floats are STUBBED CLEAR, names untouched, so the
   # frozen auto-bind contract still counts 25/25 + 22/22 and the guard chains
@@ -1445,6 +1465,9 @@ interval:
 # Water Change → Setup & calibration (EXPLICIT bind — pick these manually):
 #   Drain pump          -> switch.openreef_dosing_awc_drain_pump
 #   Fill pump (src 1)   -> switch.openreef_dosing_awc_fill_pump
+#   With the optional water-change floats package on:
+#   Fresh-empty sensor  -> binary_sensor.openreef_dosing_awc_fresh_reservoir_empty
+#   Waste-full sensor   -> binary_sensor.openreef_dosing_awc_waste_reservoir_full
 #   (source 2, leak, display-high and the tank floats live on future nodes —
 #    leave those pickers empty; HA-side guards engage once they exist)
 #
