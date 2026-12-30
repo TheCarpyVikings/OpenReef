@@ -14142,6 +14142,9 @@ class OpenReefPanel extends HTMLElement {
     if (!draft || draft.busy) return;
     const sums = this._brineResolveSums(draft, this._brineResolveBatch(draft.source));
     if (!sums.ok) { draft.error = sums.line; this._render(); return; }
+    // The answer lands on the hatchery card, where the tap was, not in the
+    // tab's top banner a phone has scrolled past.
+    this._nps.noticeScope = "hatchery";
     if (this._nps.demo) {
       this._brineResolve = null;
       this._nps.message = "Demo view — the buttons are for show. Exit the demo to run the real thing.";

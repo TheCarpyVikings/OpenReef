@@ -3160,6 +3160,16 @@ test("Fed it all then Log it sends one command for the bottle and closes", async
   assert(panel._nps.message === "120 ml fed to the tank — logged.", panel._nps.message);
 });
 
+test("the answer to Log it shows on the hatchery card, not in the top banner", async () => {
+  const panel = await resolvePanel("bottle");
+  panel._nps.noticeScope = "";
+  panel._callWS = async () => ({});
+  panel._npsLoadSummary = () => {};
+  panel._brineResolveAll("fed");
+  await panel._brineResolveSubmit();
+  assert(panel._nps.noticeScope === "hatchery", "a phone has scrolled past the top banner");
+});
+
 test("a trace of old brine too small to type is cleared with one tap", async () => {
   const panel = await resolvePanel("container", {
     reservoir: { canonical: "hatchery", volumeMl: 1000, remainingMl: 0.01, mixedAt: "2026-08-12T06:00:00Z",

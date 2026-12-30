@@ -144,6 +144,18 @@ class ResolveContainer(unittest.TestCase):
         self.assertIsNone(integration._nps_container_load(config, config["nps"]["hatchery"], now,
                                                           enriched=False))
 
+    def test_a_refusal_for_old_brine_points_at_the_step_that_clears_it(self):
+        entry, now = entry_with(container_age=30, bottle_age=60)
+        config = entry.options[SETTINGS]
+        integration._nps_hatchery_v2(config)
+        said = [integration._nps_container_load(config, config["nps"]["hatchery"], now, enriched=False)[1]]
+        for action in ("fill", "return"):
+            conn = FakeConnection()
+            run(integration.websocket_nps_fridge_bottle(FakeHass(entries=[entry]), conn, {"id": 1, "action": action}))
+            said.append(conn.errors[-1].message)
+        for message in said:
+            self.assertIn("log where it went", message)
+
     def test_a_trace_left_by_the_pump_can_be_cleared_so_the_next_hatch_loads(self):
         for source in ("container", "bottle"):
             entry, now = entry_with(container_age=30, bottle_age=60, ml=0.01)

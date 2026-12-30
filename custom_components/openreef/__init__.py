@@ -18170,7 +18170,7 @@ def _nps_container_load(
                 old_loaded, hatchery["reservoir"], now, _nps_plain_shelf_hours(config, now)):
             return ("stale_brine",
                     "The container still holds brine past its shelf life — "
-                    "discard it before loading the fresh batch.")
+                    "log where it went before loading the fresh batch.")
         if hatchery["reservoir"].get("lastLoadEnriched") and not enriched:
             return "enriched_brine", "Feed or refrigerate the enriched batch before loading plain brine."
     volume = _awc_num(reservoir.get("volumeMl"), 0, 0, 50000)
@@ -19076,7 +19076,7 @@ async def websocket_nps_hatch_enrich(
     # Per-batch stamps — editing settings mid-soak never moves a running soak.
     if nps_engine.brine_batch_is_stale(
             loaded_iso, hatchery["reservoir"], now, _nps_plain_shelf_hours(config, now)):
-        connection.send_error(msg["id"], "stale_brine", "Discard the expired batch before enriching fresh brine.")
+        connection.send_error(msg["id"], "stale_brine", "Log where the expired batch went before enriching fresh brine.")
         return
     if hatchery["reservoir"].get("lastLoadEnriched"):
         connection.send_error(msg["id"], "already_enriched", "This batch has already completed enrichment.")
@@ -19194,7 +19194,7 @@ def _nps_enrich_dose_apply(config: dict[str, Any], now: datetime) -> tuple[str, 
         return "batch_changed", "The soaking batch is no longer in the container; cancel the soak."
     if nps_engine.brine_batch_is_stale(
             reservoir.get("mixedAt"), hatchery["reservoir"], now, _nps_plain_shelf_hours(config, now)):
-        return "stale_brine", "The waiting batch has expired; cancel the soak and discard it."
+        return "stale_brine", "The waiting batch has expired; cancel the soak and log where it went."
     pause_reason = _nps_enrich_pause_reason(config, hatchery["enrichment"], now)
     if pause_reason:
         return "food_unavailable", pause_reason
@@ -19424,12 +19424,12 @@ async def websocket_nps_fridge_bottle(
                 loaded_iso, res_cfg, now, _nps_plain_shelf_hours(config, now)):
             connection.send_error(msg["id"], "stale_brine",
                                   "That brine is past its shelf life — the fridge won't bring it "
-                                  "back; discard it instead")
+                                  "back; log where it went instead")
             return
         if bottle_loaded and _nps_batch_is_stale(bottle["mixedAt"], bottle, now):
             connection.send_error(msg["id"], "bottle_stale",
                                   "The feeding bottle still holds brine past its shelf life — "
-                                  "empty it before refilling")
+                                  "log where it went before refilling")
             return
         if bottle_ml + remaining > 50000:
             connection.send_error(msg["id"], "bottle_full", "The transfer exceeds the bottle ledger's 50 L limit.")
@@ -19487,7 +19487,7 @@ async def websocket_nps_fridge_bottle(
             return
         if _nps_batch_is_stale(bottle["mixedAt"], bottle, now):
             connection.send_error(msg["id"], "bottle_stale",
-                                  "The bottle's brine is past its shelf life — empty it instead")
+                                  "The bottle's brine is past its shelf life — log where it went instead")
             return
         cont_remaining = _awc_num(container.get("remainingMl"), 0, 0, 1e9)
         cont_loaded = str(container.get("mixedAt") or "")
@@ -19495,7 +19495,7 @@ async def websocket_nps_fridge_bottle(
                 cont_loaded, res_cfg, now, _nps_plain_shelf_hours(config, now)):
             connection.send_error(msg["id"], "stale_brine",
                                   "The container still holds brine past its shelf life — "
-                                  "discard it before pouring the bottle back")
+                                  "log where it went before pouring the bottle back")
             return
         if hatchery["enrichment"]["state"].get("startedAt"):
             connection.send_error(msg["id"], "soaking", "Finish or cancel the soak before returning another batch.")
