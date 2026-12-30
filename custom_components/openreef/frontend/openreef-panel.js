@@ -418,6 +418,14 @@ class OpenReefPanel extends HTMLElement {
     throw new Error("Home Assistant WebSocket helper is unavailable");
   }
 
+  // Home Assistant refuses a command with a plain {code, message}, not an Error,
+  // and a dropped connection wraps that once more. "Unknown error" is all it says
+  // when it has no reason to give, so the page's own words are used instead.
+  _errorText(err, fallback = "Home Assistant gave no reason.") {
+    const text = typeof err === "string" ? err : err?.message || err?.error?.message;
+    return typeof text === "string" && text.trim() && text !== "Unknown error" ? text : fallback;
+  }
+
   async _subscribeConfigEvents() {
     const conn = this._hass?.connection;
     if (!this.isConnected || this._configEventUnsub || this._configEventSubscribing || !conn?.subscribeMessage) return;
@@ -491,7 +499,7 @@ class OpenReefPanel extends HTMLElement {
       this._configDirty = false;
       this._error = "";
     } catch (err) {
-      this._error = err instanceof Error ? err.message : "Could not load OpenReef";
+      this._error = this._errorText(err, "Could not load OpenReef");
     } finally {
       this._busy = false;
       this._render();
@@ -517,7 +525,7 @@ class OpenReefPanel extends HTMLElement {
       this._error = "";
       return true;
     } catch (err) {
-      this._error = err instanceof Error ? err.message : "Could not refresh OpenReef";
+      this._error = this._errorText(err, "Could not refresh OpenReef");
       return false;
     } finally {
       this._busy = false;
@@ -570,7 +578,8 @@ class OpenReefPanel extends HTMLElement {
       if (this._coolingEnabled()) this._loadCoolingStatus(true);
       this._loadHeaterHealth(true);
     } catch (err) {
-      this._error = err instanceof Error ? err.message : "Could not save OpenReef";
+      const reason = this._errorText(err, "");
+      this._error = reason ? `Not saved. ${reason}` : "Could not save OpenReef";
     } finally {
       this._busy = false;
       this._render();
@@ -615,7 +624,7 @@ class OpenReefPanel extends HTMLElement {
       await this._refreshHealthTrends();
       this._message = "Checks refreshed";
     } catch (err) {
-      this._error = err instanceof Error ? err.message : "Could not validate OpenReef";
+      this._error = this._errorText(err, "Could not validate OpenReef");
     } finally {
       this._busy = false;
     }
@@ -644,7 +653,7 @@ class OpenReefPanel extends HTMLElement {
             consumptionItems[id] = this._analyseConsumption(id, sensor, trendData, healthItem);
           }
         } catch (err) {
-          const detail = err instanceof Error ? err.message : "Trend history unavailable.";
+          const detail = this._errorText(err, "Trend history unavailable.");
           items[id] = {
             status: "learning",
             group: "learning",
@@ -697,7 +706,7 @@ class OpenReefPanel extends HTMLElement {
     } catch (err) {
       this._searchResults[key] = {
         loading: false,
-        error: err instanceof Error ? err.message : "Search failed",
+        error: this._errorText(err, "Search failed"),
         candidates: [],
       };
     }
@@ -723,7 +732,7 @@ class OpenReefPanel extends HTMLElement {
       this._message = `${label} turned ${desired}${safetyActions.length ? `; ${safetyActions.length} safety action${safetyActions.length === 1 ? "" : "s"} applied` : ""}`;
       this._controlConfirm = null;
     } catch (err) {
-      const reason = err instanceof Error ? err.message : "Could not toggle equipment";
+      const reason = this._errorText(err, "Could not toggle equipment");
       this._recordActivity(`${label} toggle blocked: ${reason}`, "warning");
       try {
         await this._persistConfigSilently();
@@ -767,7 +776,7 @@ class OpenReefPanel extends HTMLElement {
       this._message = `Mode applied: ${applied} changed${delayed ? `, ${delayed} delayed restart` : ""}, ${locked} locked, ${unavailable} unavailable${wavemakerBlocked ? `, ${wavemakerBlocked} display wavemaker restart blocked` : ""}`;
       this._modeConfirm = null;
     } catch (err) {
-      this._error = err instanceof Error ? err.message : "Could not apply mode";
+      this._error = this._errorText(err, "Could not apply mode");
     } finally {
       this._busy = false;
       this._render();
@@ -790,7 +799,7 @@ class OpenReefPanel extends HTMLElement {
       this._validation = result.validation || this._validation;
       this._message = durationMinutes > 0 ? "Alert muted" : "Alert unmuted";
     } catch (err) {
-      this._error = err instanceof Error ? err.message : "Could not update alert mute";
+      this._error = this._errorText(err, "Could not update alert mute");
     } finally {
       this._busy = false;
       this._render();
@@ -809,7 +818,7 @@ class OpenReefPanel extends HTMLElement {
       this._validation = result.validation || this._validation;
       this._message = "Alert history cleared";
     } catch (err) {
-      this._error = err instanceof Error ? err.message : "Could not clear alert history";
+      this._error = this._errorText(err, "Could not clear alert history");
     } finally {
       this._busy = false;
       this._render();
@@ -834,7 +843,7 @@ class OpenReefPanel extends HTMLElement {
       this._reefReplay = Array.isArray(result.reef_replay) ? result.reef_replay : this._reefReplay;
       this._message = "Alert acknowledged";
     } catch (err) {
-      this._error = err instanceof Error ? err.message : "Could not acknowledge alert";
+      this._error = this._errorText(err, "Could not acknowledge alert");
     } finally {
       this._busy = false;
       this._render();
@@ -859,7 +868,7 @@ class OpenReefPanel extends HTMLElement {
       this._reefReplay = Array.isArray(result.reef_replay) ? result.reef_replay : this._reefReplay;
       this._message = "Notification test sent";
     } catch (err) {
-      this._error = err instanceof Error ? err.message : "Could not send notification test";
+      this._error = this._errorText(err, "Could not send notification test");
     } finally {
       this._busy = false;
       this._render();
@@ -881,7 +890,7 @@ class OpenReefPanel extends HTMLElement {
       this._reefReplay = Array.isArray(result.reef_replay) ? result.reef_replay : this._reefReplay;
       this._message = "Trust Check refreshed";
     } catch (err) {
-      this._error = err instanceof Error ? err.message : "Could not refresh Trust Check";
+      this._error = this._errorText(err, "Could not refresh Trust Check");
     } finally {
       this._busy = false;
       this._render();
@@ -939,7 +948,7 @@ class OpenReefPanel extends HTMLElement {
         range,
         loading: false,
         points: [],
-        error: err instanceof Error ? err.message : "Could not load trend history.",
+        error: this._errorText(err, "Could not load trend history."),
       };
     }
     this._render();
@@ -7130,7 +7139,7 @@ class OpenReefPanel extends HTMLElement {
       st.data = data;
       st.at = Date.now();
     } catch (err) {
-      st.error = (err && err.message) || "Could not compile the report.";
+      st.error = this._errorText(err, "Could not compile the report.");
     } finally {
       st.loading = false;
       this._render();
@@ -7309,7 +7318,7 @@ class OpenReefPanel extends HTMLElement {
       setTimeout(() => URL.revokeObjectURL(link.href), 10000);
       this._reportNote(`Saved ${link.download}.`);
     } catch (err) {
-      this._reportNote((err && err.message) || "Could not save the PNG.");
+      this._reportNote(this._errorText(err, "Could not save the PNG."));
     }
   }
 
@@ -7322,7 +7331,7 @@ class OpenReefPanel extends HTMLElement {
       await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
       this._reportNote("Card copied — paste it anywhere.");
     } catch (err) {
-      this._reportNote((err && err.message) || "Could not copy the card.");
+      this._reportNote(this._errorText(err, "Could not copy the card."));
     }
   }
 
@@ -7343,7 +7352,7 @@ class OpenReefPanel extends HTMLElement {
       }
       this._reportNote("Copied as text (Markdown).");
     } catch (err) {
-      this._reportNote(`Could not copy: ${(err && err.message) || "clipboard refused"}.`);
+      this._reportNote(`Could not copy: ${this._errorText(err, "clipboard refused")}.`);
     }
   }
 
@@ -7425,7 +7434,7 @@ class OpenReefPanel extends HTMLElement {
       this._reportNote(`Sent to ${res?.target || target}${res?.chunks > 1 ? ` in ${res.chunks} messages` : ""}.`);
     } catch (err) {
       st.sharing = false;
-      this._reportNote(`Could not send: ${(err && err.message) || "the notify call failed"}.`);
+      this._reportNote(`Could not send: ${this._errorText(err, "the notify call failed")}.`);
     }
   }
 
@@ -7435,7 +7444,7 @@ class OpenReefPanel extends HTMLElement {
       await this._callWS({ type: "openreef/report_generate", period: st.period, which: st.which === "current" ? "current" : "previous" });
       await this._reportLoad(true);
     } catch (err) {
-      st.error = (err && err.message) || "Could not store the report.";
+      st.error = this._errorText(err, "Could not store the report.");
       this._render();
     }
   }
@@ -7498,7 +7507,7 @@ class OpenReefPanel extends HTMLElement {
       await this._callWS({ type: "openreef/report_rec_snooze", rec_id: recId, days });
       await this._reportLoad(true);
     } catch (err) {
-      this._report.error = (err && err.message) || "Could not snooze that.";
+      this._report.error = this._errorText(err, "Could not snooze that.");
       this._render();
     }
   }
@@ -8692,7 +8701,7 @@ class OpenReefPanel extends HTMLElement {
       this._spawning.presets = Array.isArray(res?.presets) ? res.presets : [];
     } catch (err) {
       this._spawning.presets = [];
-      this._spawning.error = err?.message || "Could not load reef presets";
+      this._spawning.error = this._errorText(err, "Could not load reef presets");
     } finally {
       this._spawning.loading = false;
       this._render();
@@ -8729,7 +8738,7 @@ class OpenReefPanel extends HTMLElement {
       });
       this._spawning.program = res?.program || null;
     } catch (err) {
-      this._spawning.error = err?.message || "Could not generate the spawning program";
+      this._spawning.error = this._errorText(err, "Could not generate the spawning program");
     } finally {
       this._spawning.generating = false;
       this._render();
@@ -8766,7 +8775,7 @@ class OpenReefPanel extends HTMLElement {
     try {
       st.execStatus = await this._callWS({ type: "openreef/spawning_execution_status" });
     } catch (err) {
-      st.execStatus = { error: err?.message || "Could not load execution status" };
+      st.execStatus = { error: this._errorText(err, "Could not load execution status") };
     } finally {
       st.execAt = Date.now();
       st.execLoading = false;
@@ -8779,7 +8788,7 @@ class OpenReefPanel extends HTMLElement {
       await this._callWS({ type: "openreef/spawning_execution_resume" });
       this._message = "Override cleared — the program has the plugs again.";
     } catch (err) {
-      this._error = err?.message || "Could not resume the program";
+      this._error = this._errorText(err, "Could not resume the program");
     }
     this._loadSpawnExecStatus(true);
   }
@@ -10187,7 +10196,7 @@ class OpenReefPanel extends HTMLElement {
     try {
       input.click();
     } catch (err) {
-      this._icp.error = err && err.message ? err.message : "Could not open the file picker";
+      this._icp.error = this._errorText(err, "Could not open the file picker");
       this._icpRemoveFileInput();
       this._render();
     }
@@ -10213,7 +10222,7 @@ class OpenReefPanel extends HTMLElement {
         this._icpSetPending(this._icpParseFromText(text, name, kind));
       }
     } catch (err) {
-      this._icp.error = err && err.message ? err.message : "Could not read that file";
+      this._icp.error = this._errorText(err, "Could not read that file");
     } finally {
       this._icp.busy = false;
       this._render();
@@ -10264,7 +10273,7 @@ class OpenReefPanel extends HTMLElement {
       this._icpDashboard.payload = null;
       this._icp.message = `Imported ${(res && res.report && res.report.lab) || "ICP"} report — ${((res && res.report && res.report.elements) || []).length} elements stored.`;
     } catch (err) {
-      this._icp.error = err && err.message ? err.message : "Could not import the report";
+      this._icp.error = this._errorText(err, "Could not import the report");
     } finally {
       this._icp.busy = false;
       this._render();
@@ -10305,7 +10314,7 @@ class OpenReefPanel extends HTMLElement {
       this._icpDashboard.payload = null;
       this._icp.message = "Sample date updated.";
     } catch (err) {
-      this._icp.error = err && err.message ? err.message : "Could not update the sample date";
+      this._icp.error = this._errorText(err, "Could not update the sample date");
     } finally {
       this._icp.busy = false;
       this._render();
@@ -10326,7 +10335,7 @@ class OpenReefPanel extends HTMLElement {
       this._icpDashboard.payload = null;
       this._icp.message = "Report deleted.";
     } catch (err) {
-      this._icp.error = err && err.message ? err.message : "Could not delete the report";
+      this._icp.error = this._errorText(err, "Could not delete the report");
     } finally {
       this._icp.busy = false;
       this._render();
@@ -10369,7 +10378,7 @@ class OpenReefPanel extends HTMLElement {
       }
     } catch (err) {
       if (requestId !== this._icpDashboard.requestId) return;
-      this._icpDashboard.error = err && err.message ? err.message : "Could not load ICP dashboard";
+      this._icpDashboard.error = this._errorText(err, "Could not load ICP dashboard");
     } finally {
       if (requestId !== this._icpDashboard.requestId) return;
       this._icpDashboard.loading = false;
@@ -10379,7 +10388,7 @@ class OpenReefPanel extends HTMLElement {
 
   _icpDashboardPersist() {
     this._persistConfigSilently(this._config).catch((err) => {
-      this._icpDashboard.error = err && err.message ? err.message : "Could not save ICP dashboard filters";
+      this._icpDashboard.error = this._errorText(err, "Could not save ICP dashboard filters");
       this._render();
     });
   }
@@ -10833,7 +10842,7 @@ class OpenReefPanel extends HTMLElement {
       this._vision = await this._callWS({ type: "openreef/vision_summary" });
       this._visionError = "";
     } catch (err) {
-      this._visionError = (err && err.message) || "Vision summary unavailable";
+      this._visionError = this._errorText(err, "Vision summary unavailable");
     } finally {
       // Always stamp the time — even on failure — so the refresh-threshold gate
       // prevents a render→reload→render hot loop (the AWC summary discipline).
@@ -10960,7 +10969,7 @@ class OpenReefPanel extends HTMLElement {
         </section>
       `;
     } catch (err) {
-      return `<section class="panel"><p class="muted">Vision view failed to render: ${this._escape(err instanceof Error ? err.message : String(err))}</p></section>`;
+      return `<section class="panel"><p class="muted">Vision view failed to render: ${this._escape(this._errorText(err))}</p></section>`;
     }
   }
 
@@ -10994,7 +11003,7 @@ class OpenReefPanel extends HTMLElement {
       if (st.error === st.loadError) st.error = "";
       st.loadError = "";
     } catch (err) {
-      st.error = st.loadError = err?.message || "Could not load feeding records.";
+      st.error = st.loadError = this._errorText(err, "Could not load feeding records.");
     } finally {
       st.loading = false;
       st.at = st.days === days ? Date.now() : 0;
@@ -11208,7 +11217,7 @@ class OpenReefPanel extends HTMLElement {
       st.noticeUndo = noticeUndo;
       if (close) st.draft = null;
       ok = true;
-    } catch (err) { st.error = err?.message || "Could not save that feeding record. Your changes are still here."; }
+    } catch (err) { st.error = this._errorText(err, "Could not save that feeding record. Your changes are still here."); }
     finally { st.busy = false; st.at = 0; this._render(); }
     if (ok) {
       await this._feedingLoad(true);
@@ -11622,7 +11631,7 @@ class OpenReefPanel extends HTMLElement {
       if (st.error && st.error === st.loadError) st.error = "";
       st.loadError = "";
     } catch (err) {
-      st.error = st.loadError = (err && err.message) || "Could not load the food shelf.";
+      st.error = st.loadError = this._errorText(err, "Could not load the food shelf.");
     } finally {
       st.at = Date.now();
       st.loading = false;
@@ -11755,7 +11764,7 @@ class OpenReefPanel extends HTMLElement {
         : `Hatch clock set to ${landed} h — reminders re-timed with it.${movedNote}${keptNote}`;
       this._nps.error = "";
     } catch (err) {
-      this._nps.error = (err && err.message) || "Could not set the hatch clock — try again.";
+      this._nps.error = this._errorText(err, "Could not set the hatch clock — try again.");
     }
     this._render();
     this._npsLoadSummary(true);
@@ -11794,7 +11803,7 @@ class OpenReefPanel extends HTMLElement {
       this._nps.message = `Hatch logged — started ${started.toLocaleString()}. The countdown uses that time.`;
       this._nps.error = "";
     } catch (err) {
-      this._nps.error = (err && err.message) || "Could not log the hatch start — try again.";
+      this._nps.error = this._errorText(err, "Could not log the hatch start — try again.");
     } finally {
       this._npsHatchStartPending[vesselId] = false;
     }
@@ -11860,7 +11869,7 @@ class OpenReefPanel extends HTMLElement {
       this._npsHarvestRepairReview = "";
       if (this._feedingUi) { this._feedingUi.at = 0; this._feedingLoad(true); }
     } catch (err) {
-      this._nps.error = err?.message || "Could not correct the harvest. Refresh and try again.";
+      this._nps.error = this._errorText(err, "Could not correct the harvest. Refresh and try again.");
     } finally {
       this._npsHarvestRepairPending = false;
     }
@@ -11913,7 +11922,7 @@ class OpenReefPanel extends HTMLElement {
       this._nps.message = `Corrected: ${source.name}'s previous batch is restored; the latest harvest and replacement hatch belong to ${target.name}.`;
       this._nps.error = "";
     } catch (err) {
-      this._nps.error = err?.message || "Could not correct the hatchery records. Refresh and try again.";
+      this._nps.error = this._errorText(err, "Could not correct the hatchery records. Refresh and try again.");
     } finally {
       this._npsHatchCorrectionPending = false;
     }
@@ -11932,7 +11941,7 @@ class OpenReefPanel extends HTMLElement {
       this._nps.error = "";
       if (this._feedingUi) { this._feedingUi.at = 0; this._feedingLoad(true); }
     } catch (err) {
-      this._nps.error = (err && err.message) || "That didn't work — try again.";
+      this._nps.error = this._errorText(err, "That didn't work — try again.");
     }
     this._npsLoadSummary(true);
   }
@@ -12656,7 +12665,7 @@ class OpenReefPanel extends HTMLElement {
           : "Hatch loaded — the freshness clock is running; hand-dose from the container and it keeps count.";
       this._nps.error = "";
     } catch (err) {
-      this._nps.error = (err && err.message) || "That didn't work — try again.";
+      this._nps.error = this._errorText(err, "That didn't work — try again.");
     }
     this._npsLoadSummary(true);
   }
@@ -14272,7 +14281,7 @@ class OpenReefPanel extends HTMLElement {
       this._npsLoadSummary(true);
     } catch (err) {
       draft.busy = false;
-      draft.error = (err && err.message) || "That didn't work — try again.";
+      draft.error = this._errorText(err, "That didn't work — try again.");
       this._render();
     }
   }
@@ -15283,7 +15292,7 @@ const rigSteps = [
       if (st.error && st.error === st.loadError) st.error = "";
       st.loadError = "";
     } catch (err) {
-      st.error = st.loadError = (err && err.message) || "Could not load the cultures.";
+      st.error = st.loadError = this._errorText(err, "Could not load the cultures.");
     } finally {
       st.at = Date.now();
       st.loading = false;
@@ -15318,7 +15327,7 @@ const rigSteps = [
       succeeded = true;
       if ((msg.harvested || msg.type === "openreef/cultures_undo") && this._hass && this._mixingEnabled()) this._mixingLoadSummary(true);
     } catch (err) {
-      this._cultures.error = (err && err.message) || "That didn't work — try again.";
+      this._cultures.error = this._errorText(err, "That didn't work — try again.");
       // The last success is not this press's answer.
       this._cultures.message = "";
     }
@@ -15353,7 +15362,7 @@ const rigSteps = [
       if (this._feedingUi) this._feedingUi.at = 0;
       await Promise.all([this._culturesLoadSummary(true), this._npsLoadSummary(true)]);
     } catch (err) {
-      notice(err?.message || "Could not combine the stock entries.", true);
+      notice(this._errorText(err, "Could not combine the stock entries."), true);
     } finally {
       this._busy = false;
       this._render();
@@ -15658,7 +15667,7 @@ const rigSteps = [
       notice(stop ? "RODI draw stopped. Check the amount collected before completing the refill."
         : `${recipe.rodiMl} ml RODI draw started to T-off; it stops automatically. The harvest has not been logged.`);
     } catch (err) {
-      notice(err?.message || "Could not run the RODI action.", true);
+      notice(this._errorText(err, "Could not run the RODI action."), true);
     } finally {
       this._busy = false;
       this._render();
@@ -15859,7 +15868,7 @@ const rigSteps = [
       const bmp = await createImageBitmap(file);
       this._culturesIndexUseSource(bmp, bmp.width, bmp.height);
     } catch (err) {
-      d.error = err?.message || "That photo could not be read — try a JPEG";
+      d.error = this._errorText(err, "That photo could not be read — try a JPEG");
       this._render();
     }
   }
@@ -15902,7 +15911,7 @@ const rigSteps = [
       Object.assign(d, { imageUrl: canvas.toDataURL("image/jpeg", 0.85), width: canvas.width, height: canvas.height,
         culture: null, card: null, sample: null, ref: null, preview: null, error: "", loading: false });
     } catch (err) {
-      Object.assign(d, { loading: false, error: err?.message || "The frame could not be read" });
+      Object.assign(d, { loading: false, error: this._errorText(err, "The frame could not be read") });
     }
     this._render();
   }
@@ -16266,7 +16275,7 @@ const rigSteps = [
       const name = vesselId ? (this._config?.nps?.hatchery?.vessels?.[vesselId]?.name || vesselId) : "every hatchery";
       this._nps.message = `New cysts pouch stamped for ${name} — keep it sealed, dry and cold.`;
     } catch (err) {
-      this._nps.error = (err && err.message) || "That didn't work — try again.";
+      this._nps.error = this._errorText(err, "That didn't work — try again.");
     }
     this._npsLoadSummary(true);
   }
@@ -18630,11 +18639,6 @@ const rigSteps = [
     }
   }
 
-  // Home Assistant refuses a command with a plain {code, message}, not an Error.
-  _doserRefusal(err) {
-    return err?.message || String(err);
-  }
-
   async _doserCall(payload, okMessage) {
     if (this._nps?.demo) {
       // Demo channels don't exist backend-side, and the response would replace
@@ -18666,7 +18670,7 @@ const rigSteps = [
         this._doserMessage = okMessage || "";
       }
     } catch (err) {
-      this._doserMessage = "Failed: " + this._doserRefusal(err);
+      this._doserMessage = "Failed: " + this._errorText(err);
     }
     this._busy = false;
     this._doserSummaryAt = 0;
@@ -18697,7 +18701,7 @@ const rigSteps = [
         this._doserMessage = `${ml} ml dose requested — the firmware's guard chain has the final say.`;
       }
     } catch (err) {
-      this._doserMessage = "Failed: " + this._doserRefusal(err);
+      this._doserMessage = "Failed: " + this._errorText(err);
     }
     this._doserLoadSummary?.();
     if (this._activeTab === "nps") this._npsLoadSummary?.(true);
@@ -18964,7 +18968,7 @@ const rigSteps = [
       const result = await this._callWS({ type: "openreef/dosing_dry_run", channel_id: id });
       this._doserDryRun[id] = result.preview || { doses: [], count: 0, totalMl: 0 };
     } catch (err) {
-      this._doserMessage = "Preview failed: " + (err instanceof Error ? err.message : err);
+      this._doserMessage = "Preview failed: " + this._errorText(err);
     }
     this._render();
   }
@@ -19604,7 +19608,7 @@ const rigSteps = [
         ${toggle("reservoirLow", "Reservoir low", "Days-until-empty projection from the dose ledger, plus the float switch if fitted.")}
         ${toggle("tubeLife", "Pump tube life", "Peristaltic tubes lose accuracy past their rated hours — nags at the configured tube life.")}
         ${toggle("calibrationDue", "Calibration due", "Calibration drift is the #1 cause of creeping chemistry — nags when a channel's calibration passes 60 days.")}
-        ${toggle("syncIssues", "Sync & drift", "A write that doesn't read back, or device settings drifting from OpenReef.")}
+        ${toggle("syncIssues", "Sync & drift", "A write that doesn't read back, a pump that stops answering, or device settings drifting from OpenReef.")}
       </section>`;
   }
 
@@ -19642,7 +19646,7 @@ const rigSteps = [
       this._config = result.config || this._config;
       this._awcMessage = "";
     } catch (err) {
-      this._awcMessage = "Failed: " + (err instanceof Error ? err.message : err);
+      this._awcMessage = "Failed: " + this._errorText(err);
     }
     this._busy = false;
     this._awcSummaryAt = 0;
@@ -19668,7 +19672,7 @@ const rigSteps = [
         this._awcMessage = "Water change started.";
       }
     } catch (err) {
-      this._awcMessage = "Failed: " + (err instanceof Error ? err.message : err);
+      this._awcMessage = "Failed: " + this._errorText(err);
     }
     this._busy = false;
     this._awcSummaryAt = 0;
@@ -19754,7 +19758,7 @@ const rigSteps = [
         ? "Waste reservoir marked emptied."
         : this._awcFreshRefillDone(kind, result);
     } catch (err) {
-      this._awcMessage = "Failed: " + (err instanceof Error ? err.message : err);
+      this._awcMessage = "Failed: " + this._errorText(err);
     }
     this._busy = false;
     this._awcSummaryAt = 0;
@@ -19769,7 +19773,7 @@ const rigSteps = [
       this._config = result.config || this._config;
       this._awcMessage = `${role} pump tubing install date stamped — recalibrate after a tubing change.`;
     } catch (err) {
-      this._awcMessage = "Failed: " + (err instanceof Error ? err.message : err);
+      this._awcMessage = "Failed: " + this._errorText(err);
     }
     this._busy = false;
     this._awcSummaryAt = 0;
@@ -19793,7 +19797,7 @@ const rigSteps = [
       if (!this._configDirty) this._config = result.config || this._config;
       this._awcMessage = `${role} pump calibrated: ${result.mlPerS} ml/s.`;
     } catch (err) {
-      this._awcMessage = "Calibration failed: " + (err instanceof Error ? err.message : err);
+      this._awcMessage = "Calibration failed: " + this._errorText(err);
     }
     this._busy = false;
     this._render();
@@ -19819,7 +19823,7 @@ const rigSteps = [
         this._render();
       }, seconds * 1000 + 750);
     } catch (err) {
-      this._awcMessage = "Calibration run failed: " + (err instanceof Error ? err.message : err);
+      this._awcMessage = "Calibration run failed: " + this._errorText(err);
     }
     this._busy = false;
     this._render();
@@ -19846,7 +19850,7 @@ const rigSteps = [
       this._awcCalRuns[role] = [];
       this._awcMessage = `${role} pump multi-point calibration saved: ${result.mlPerS} ml/s (spin-up offset fitted).`;
     } catch (err) {
-      this._awcMessage = "Calibration failed: " + (err instanceof Error ? err.message : err);
+      this._awcMessage = "Calibration failed: " + this._errorText(err);
     }
     this._busy = false;
     this._render();
@@ -19868,7 +19872,7 @@ const rigSteps = [
       }
       this._awcMessage = "";
     } catch (err) {
-      this._awcMessage = "Failed: " + (err instanceof Error ? err.message : err);
+      this._awcMessage = "Failed: " + this._errorText(err);
     }
     this._busy = false;
     this._awcSummaryAt = 0;
@@ -19885,7 +19889,7 @@ const rigSteps = [
       );
       this._message = "Backup downloaded.";
     } catch (err) {
-      this._message = "Export failed: " + (err instanceof Error ? err.message : err);
+      this._message = "Export failed: " + this._errorText(err);
     }
     this._render();
   }
@@ -19925,7 +19929,7 @@ const rigSteps = [
         this._config = result.config || this._config;
         this._message = "Settings restored from backup.";
       } catch (err) {
-        this._message = "Import failed: " + (err instanceof Error ? err.message : err);
+        this._message = "Import failed: " + this._errorText(err);
       }
       this._render();
     });
@@ -21720,7 +21724,7 @@ const rigSteps = [
       const result = await this._callWS({ type: "openreef/list_feed_sessions" });
       state.sessions = Array.isArray(result.sessions) ? result.sessions : [];
     } catch (err) {
-      state.error = err instanceof Error ? err.message : "Could not load feeds";
+      state.error = this._errorText(err, "Could not load feeds");
       state.sessions = [];
     } finally {
       state.loaded = true;
@@ -21743,7 +21747,7 @@ const rigSteps = [
       player.frames = Array.isArray(result.frames) ? result.frames : [];
       player.index = 0;
     } catch (err) {
-      this._error = err instanceof Error ? err.message : "Could not load this feed";
+      this._error = this._errorText(err, "Could not load this feed");
     } finally {
       player.loading = false;
       if (this._feedPlayer.sessionId === id) this._render();
@@ -21872,7 +21876,7 @@ const rigSteps = [
       await this._callWS({ type: "openreef/delete_feed_session", session_id: id });
       this._message = "Feed deleted";
     } catch (err) {
-      this._error = err instanceof Error ? err.message : "Could not delete feed";
+      this._error = this._errorText(err, "Could not delete feed");
     }
     this._stopFeedPlayer();
     if (this._feedPlayer.sessionId === id) {
@@ -23802,7 +23806,7 @@ const rigSteps = [
       if (st.error && st.error === st.loadError) st.error = "";
       st.loadError = "";
     } catch (err) {
-      st.error = st.loadError = (err && err.message) || "Could not load the diary.";
+      st.error = st.loadError = this._errorText(err, "Could not load the diary.");
     } finally {
       st.at = Date.now();
       st.loading = false;
@@ -23819,7 +23823,7 @@ const rigSteps = [
       this._coralsErr = "";
       return true;
     } catch (err) {
-      this._coralsErr = (err && err.message) || "That did not go through.";
+      this._coralsErr = this._errorText(err, "That did not go through.");
       return false;
     } finally {
       this._render();
@@ -25547,7 +25551,7 @@ const rigSteps = [
       if (forCheckin && res?.url) (this._coralCheckinDraft || (this._coralCheckinDraft = {})).photoUrl = res.url;
       this._coralUploadState = "";
     } catch (err) {
-      this._coralUploadState = err?.message || "Upload failed — try a smaller photo";
+      this._coralUploadState = this._errorText(err, "Upload failed — try a smaller photo");
     }
     this._render();
   }
@@ -27939,7 +27943,7 @@ const rigSteps = [
       state.cameraLabel = result.cameraLabel || "";
       state.index = Math.max(0, this._timelapseViewFrames().length - 1);
     } catch (err) {
-      state.error = err instanceof Error ? err.message : "Could not load timelapse";
+      state.error = this._errorText(err, "Could not load timelapse");
       state.frames = [];
     } finally {
       state.loaded = true;
@@ -28139,7 +28143,7 @@ const rigSteps = [
       await this._callWS({ type: "openreef/capture_timelapse_frame" });
       this._message = "Timelapse frame captured";
     } catch (err) {
-      this._error = err instanceof Error ? err.message : "Could not capture a frame — check a camera is mapped and online";
+      this._error = this._errorText(err, "Could not capture a frame — check a camera is mapped and online");
     }
     await this._loadTimelapseFrames();
   }
@@ -28153,7 +28157,7 @@ const rigSteps = [
       await this._callWS({ type: "openreef/clear_timelapse" });
       this._message = "Timelapse cleared";
     } catch (err) {
-      this._error = err instanceof Error ? err.message : "Could not clear timelapse";
+      this._error = this._errorText(err, "Could not clear timelapse");
     }
     this._stopTimelapse();
     this._timelapse.index = 0;
@@ -28341,7 +28345,7 @@ const rigSteps = [
       this._recordActivity(`Manual ${status} captured`, "control");
       this._message = `Captured ${status} from ${result.record?.cameraLabel || "camera"}`;
     } catch (err) {
-      this._error = err instanceof Error ? err.message : "Could not capture — check a camera is mapped and online";
+      this._error = this._errorText(err, "Could not capture — check a camera is mapped and online");
     } finally {
       this._busy = false;
       this._render();
@@ -28358,7 +28362,7 @@ const rigSteps = [
       if (this._recordingFocus === id) this._recordingFocus = null;
       this._message = "Recording deleted";
     } catch (err) {
-      this._error = err instanceof Error ? err.message : "Could not delete recording";
+      this._error = this._errorText(err, "Could not delete recording");
     } finally {
       this._busy = false;
       this._render();
@@ -29430,7 +29434,7 @@ const rigSteps = [
     this._liveMarkOpen = false;
     this._render();
     this._persistConfigSilently().catch((err) => {
-      this._error = err instanceof Error ? err.message : "Could not save the mark";
+      this._error = this._errorText(err, "Could not save the mark");
       this._render();
     });
   }
@@ -29439,7 +29443,7 @@ const rigSteps = [
     if (this._config?.display) delete this._config.display.liveMarker;
     this._render();
     this._persistConfigSilently().catch((err) => {
-      this._error = err instanceof Error ? err.message : "Could not clear the mark";
+      this._error = this._errorText(err, "Could not clear the mark");
       this._render();
     });
   }
@@ -30671,7 +30675,7 @@ const rigSteps = [
       state.status = await this._callWS({ type: "openreef/heater_health" });
       state.error = "";
     } catch (err) {
-      state.error = err?.message || "Could not load heater monitoring";
+      state.error = this._errorText(err, "Could not load heater monitoring");
     } finally {
       state.loading = false;
       this._render();
@@ -30694,7 +30698,7 @@ const rigSteps = [
       this._message = action === "identify" ? "Power pattern identified. Learning continues automatically." :
         action === "acknowledge" ? "Noted. The reference is preserved and monitoring continues." : "New learning period started. The previous reference is retained.";
     } catch (err) {
-      state.error = err?.message || "Could not update heater monitoring";
+      state.error = this._errorText(err, "Could not update heater monitoring");
     } finally {
       state.responding = false;
       this._render();
@@ -31921,7 +31925,7 @@ const rigSteps = [
           : `High — dilute with about ${c.diluteLitres} L of RODI and retest.`;
       }
     } catch (err) {
-      this._mixingMessage = "Failed: " + (err instanceof Error ? err.message : err);
+      this._mixingMessage = "Failed: " + this._errorText(err);
     }
     this._busy = false;
     this._render();
@@ -33121,7 +33125,7 @@ const rigSteps = [
       st.status = await this._callWS({ type: "openreef/cooling_status" });
       st.error = "";
     } catch (err) {
-      st.error = err?.message || "Could not load cooling headroom";
+      st.error = this._errorText(err, "Could not load cooling headroom");
     } finally {
       st.at = Date.now();
       st.loading = false;
@@ -33204,7 +33208,7 @@ const rigSteps = [
       this._message = action === "resume" ? `Hold cleared — the plan has the ${label} again.`
         : `${label[0].toUpperCase()}${label.slice(1)} switched ${action === "run" ? "on" : "off"}.`;
     } catch (err) {
-      this._error = err?.message || `Could not switch the ${label}`;
+      this._error = this._errorText(err, `Could not switch the ${label}`);
     }
     this._loadCoolingStatus(true);
   }
@@ -33790,7 +33794,7 @@ const rigSteps = [
       state.error = "";
       return result;
     } catch (err) {
-      state.error = err?.message || "OpenReef couldn't do that.";
+      state.error = this._errorText(err, "OpenReef couldn't do that.");
       return null;
     } finally {
       state.busy = false;
@@ -35582,7 +35586,7 @@ const rigSteps = [
         this._error = "";
         if (!this._configDirty) this._config = reply.config;
       } catch (err) {
-        this._error = err?.message || "Could not take that job back.";
+        this._error = this._errorText(err, "Could not take that job back.");
         this._render();
         return;
       }

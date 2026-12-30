@@ -53,7 +53,7 @@ CORAL_SPECIES = (
 )
 CORAL_COLOURS = ("purple", "pink", "green", "teal", "orange", "red", "gold", "blue")
 CORAL_SCAPES = ("island", "twinpeaks", "slope", "arch", "pillars", "peninsula", "valley")
-INTEGRATION_VERSION = "0.7.254"
+INTEGRATION_VERSION = "0.7.255"
 
 # Legacy key: the removed Guardian avatar stored its API keys here, outside the
 # CONF_SETTINGS blob. Kept only so setup can strip the stale secrets on load.
@@ -349,6 +349,7 @@ MODE_EQUIPMENT_TIMER_MAX_SECONDS = 86400  # 24h ceiling on any per-equipment dur
 MODE_EQUIPMENT_CYCLE_MIN_SECONDS = 10     # hardware-protection floor per cycle phase
 MODE_VERIFY_DEFAULT_DELAY_SECONDS = 8     # read-back delay after a mode apply/return
 EQUIPMENT_MAX_OFF_MAX_SECONDS = 86400     # ceiling on the per-equipment max-off cap
+EQUIPMENT_HELD_RETRY_SECONDS = 60         # a late switch-on the ATO rules refuse asks again this often
 
 # Automatic Water Change (AWC). Volume-primary (calibrated pump-math) with physical
 # float/cutoff sensors as arbiters. Two pumps (drain + fill), premixed saltwater
@@ -513,6 +514,7 @@ DOSING_BRUSHED_BINDING_ROLES = (
 # cap bounds a miscalibrated flow; the persisted run stamps bound a crash.
 DOSING_HA_TIMED_BINDING_ROLES = ("powerSwitch",)
 DOSING_HA_MAX_DOSE_RUN_S = 120.0
+DOSING_OFFLINE_NOTICE_S = 300.0           # a controller silent this long is worth one notice
 DOSING_BINDING_ROLES = (
     "doseVolumeNumber", "doseIntervalNumber", "nightIntervalNumber", "maxDailyNumber",
     "doseSpeedNumber", "runCurrentNumber", "phStopNumber", "phResumeNumber",

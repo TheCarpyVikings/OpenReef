@@ -13,6 +13,7 @@ Or with pytest:  pytest tests/
 
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
 from datetime import datetime, timedelta, timezone
@@ -2651,6 +2652,183 @@ def test_ws_acknowledge_flood_refused_when_a_leak_sensor_is_bound():
     assert conn.error_codes == ["not_applicable"], (
         "with a leak sensor bound there is nothing to consent to — refuse, don't store")
     assert _awc(entry)["safety"]["floodMissingAcknowledged"] is False
+
+
+# --- the two late switch-ons ask the same question first -----------------------
+# A plug's "Max off" limit and its restart delay both switch it on later, by a
+# timer. Neither used to look at what the tank was doing by then, so either could
+# switch the ATO on in the middle of a water change, or with the return pump off.
+
+def _fire_late(sched, which):
+    """Run the armed "Max off" timer (or restart delay) and nothing else."""
+    records = [r for r in sched.pending() if which in r["callback"].__qualname__]
+    assert len(records) == 1, [r["callback"].__qualname__ for r in sched.pending()]
+    records[0]["cancelled"] = True
+    run(records[0]["callback"](records[0]["run_at"]))
+
+
+def _late_pending(sched, which):
+    return [r for r in sched.pending() if which in r["callback"].__qualname__]
+
+
+_CAP = "_async_arm_max_off_timer"
+_DELAY = "_async_schedule_delayed_equipment_on"
+
+
+def _ato_with(**extra):
+    return {"ato1": {**_ATO["ato1"], **extra}}
+
+
+def test_the_max_off_limit_does_not_switch_the_ato_on_during_a_change():
+    sched = install_scheduler(integration)
+    entry, hass = _change_in_maintenance(equipment=_ato_with(maxOffSeconds=600))
+    _fire_late(sched, _CAP)
+    assert _ato(hass) == "off", "the change still holds it"
+    assert "ato1" in entry.options[CONF_SETTINGS]["mode"]["maxOffTimers"], "still owed"
+    assert len(_said(entry, "Top-off pump is past its max-off limit")) == 1
+    # It looks again, and says it once however often it looks.
+    _fire_late(sched, _CAP)
+    _fire_late(sched, _CAP)
+    assert _ato(hass) == "off"
+    assert len(_said(entry, "Top-off pump is past its max-off limit")) == 1
+    _drive(hass, entry)
+    _fire_late(sched, _CAP)
+    assert _ato(hass) == "off", "and while the tank settles"
+    _end_holdoff(entry)
+    _fire_late(sched, _CAP)
+    assert _ato(hass) == "on", "Maintenance is still on, but the limit has passed"
+    assert entry.options[CONF_SETTINGS]["mode"]["maxOffTimers"] == {}
+    assert not _late_pending(sched, _CAP)
+    install_scheduler(integration)
+
+
+def test_the_max_off_limit_waits_for_the_return_pump():
+    sched = install_scheduler(integration)
+    entry = _mode_entry(equipment={
+        **_ato_with(maxOffSeconds=600),
+        "rp": {"type": "return_pump", "armed": True, "label": "Return", "switch_entity_id": "switch.rp"}})
+    entry.options[CONF_SETTINGS]["interlocks"] = {"atoBlockWhenReturnPumpOff": True}
+    entry.options[CONF_SETTINGS]["modePreviews"]["maintenance"]["rp"] = "off"
+    hass = _hass(entry, states={"switch.my_ato": "on", "switch.rp": "on"})
+    _apply_mode(hass, entry, "maintenance")
+    _fire_late(sched, _CAP)
+    assert _ato(hass) == "off", "no return flow: the sump would read low and overfill"
+    hass.states.set("switch.rp", "on")
+    _fire_late(sched, _CAP)
+    assert _ato(hass) == "on"
+    install_scheduler(integration)
+
+
+def test_the_max_off_limit_still_switches_other_equipment_on_during_a_change():
+    sched = install_scheduler(integration)
+    entry = _mode_entry(equipment={
+        "skim": {"type": "skimmer", "armed": True, "maxOffSeconds": 600, "switch_entity_id": "switch.skim"}})
+    entry.options[CONF_SETTINGS]["modePreviews"]["maintenance"] = {"skim": "off"}
+    hass = _hass(entry, states={"switch.skim": "on"})
+    _apply_mode(hass, entry, "maintenance")
+    assert _start(hass, entry, 2.0)[0]
+    _fire_late(sched, _CAP)
+    assert _ato(hass, "switch.skim") == "on"
+    install_scheduler(integration)
+
+
+def test_a_restart_delay_does_not_switch_the_ato_on_during_a_change():
+    sched = install_scheduler(integration)
+    entry = _mode_entry(equipment=_ato_with(powerOnDelaySeconds=120))
+    hass = _hass(entry, states={"switch.my_ato": "on"})
+    _apply_mode(hass, entry, "maintenance")
+    _apply_mode(hass, entry, "running")                         # on again in two minutes
+    assert _ato(hass) == "off"
+    assert _start(hass, entry, 2.0)[0]                          # a change gets there first
+    _fire_late(sched, _DELAY)
+    assert _ato(hass) == "off", "the change still holds it"
+    assert _state(entry)["atoTurnedOff"] == ["ato1"], "the end of the change owes it"
+    assert _said(entry, "Top-off pump stays off for the water change")
+    _drive(hass, entry)
+    _end_holdoff(entry)
+    run(sched.fire_all())
+    assert _ato(hass) == "on"
+    assert _said(entry, "ATO back on after the water change: Top-off pump")
+    install_scheduler(integration)
+
+
+def test_a_restart_delay_waits_for_the_return_pump():
+    sched = install_scheduler(integration)
+    entry = _mode_entry(equipment={
+        **_ato_with(powerOnDelaySeconds=120),
+        "rp": {"type": "return_pump", "armed": True, "label": "Return", "switch_entity_id": "switch.rp"}})
+    entry.options[CONF_SETTINGS]["interlocks"] = {"atoBlockWhenReturnPumpOff": True}
+    hass = _hass(entry, states={"switch.my_ato": "on", "switch.rp": "on"})
+    _apply_mode(hass, entry, "maintenance")
+    _apply_mode(hass, entry, "running")
+    hass.states.set("switch.rp", "off")
+    _fire_late(sched, _DELAY)
+    _fire_late(sched, _DELAY)
+    assert _ato(hass) == "off", "no return flow: the sump would read low and overfill"
+    assert len(_said(entry, "Top-off pump is waiting to restart")) == 1
+    hass.states.set("switch.rp", "on")
+    _fire_late(sched, _DELAY)
+    assert _ato(hass) == "on"
+    assert not _late_pending(sched, _DELAY)
+    install_scheduler(integration)
+
+
+def test_an_ato_left_for_the_keeper_is_not_switched_on_by_a_late_timer():
+    # A change that stopped short of its refill hands the ATO to the keeper: an
+    # ATO on its own would top the gap up with fresh water. Neither timer may
+    # undo that once the change is over.
+    for extra, which, back_to_running in (
+            ({"maxOffSeconds": 600}, _CAP, False), ({"powerOnDelaySeconds": 120}, _DELAY, True)):
+        sched = install_scheduler(integration)
+        entry = _mode_entry(equipment=_ato_with(**extra))
+        hass = _hass(entry, states={"switch.my_ato": "on"})
+        _apply_mode(hass, entry, "maintenance")
+        if back_to_running:
+            _apply_mode(hass, entry, "running")
+        assert _start(hass, entry, 2.0)[0]
+        _state(entry)["movedMl"] = {"drain": 2000.0}
+        config = integration._config_from_entry(entry)
+
+        async def stop():
+            async with integration._awc_lock(hass):
+                await integration._async_awc_abort(hass, entry, config, "Stopped", False, False, None)
+
+        run(stop())
+        assert _said(entry, "Top-off pump is still off"), (which, "the keeper is told")
+        assert not _late_pending(sched, which), which
+        run(sched.fire_all())
+        assert _ato(hass) == "off", which
+        install_scheduler(integration)
+
+
+def test_a_late_timer_called_off_while_it_waits_its_turn_does_nothing():
+    # The water lock is busy when the timer fires. Whoever holds it leaves the
+    # ATO to the keeper, so there is nothing left for the timer to do.
+    for extra, which, back_to_running in (
+            ({"maxOffSeconds": 600}, _CAP, False), ({"powerOnDelaySeconds": 120}, _DELAY, True)):
+        sched = install_scheduler(integration)
+        entry = _mode_entry(equipment=_ato_with(**extra))
+        hass = _hass(entry, states={"switch.my_ato": "on"})
+        _apply_mode(hass, entry, "maintenance")
+        if back_to_running:
+            _apply_mode(hass, entry, "running")
+        record = _late_pending(sched, which)[0]
+
+        async def race():
+            async with integration._awc_lock(hass):
+                late = asyncio.ensure_future(record["callback"](record["run_at"]))
+                for _ in range(5):
+                    await asyncio.sleep(0)
+                assert not late.done(), "it waits for the water lock"
+                config = integration._config_from_entry(entry)
+                await integration._async_awc_leave_ato_off(hass, config, "Stopped short.")
+                await integration._async_save_config(hass, entry, config)
+            await late
+
+        run(race())
+        assert _ato(hass) == "off", which
+        assert not _late_pending(sched, which), which
+        install_scheduler(integration)
 
 
 # --- tiny standalone runner --------------------------------------------------
