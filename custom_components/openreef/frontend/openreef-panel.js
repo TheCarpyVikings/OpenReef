@@ -2148,16 +2148,16 @@ class OpenReefPanel extends HTMLElement {
       if (action === "cultures-add-jar") this._culturesAddJar();
       if (action === "cultures-remove-jar") this._culturesRemoveJar(id);
       if (action === "cultures-add-reminders") this._culturesSeedReminders();
-      if (action === "nps-discard-brine") this._npsCall({ type: "openreef/nps_reservoir_discard" },
-        "Old brine discarded — the container is empty and ready for the fresh batch.");
+      if (action === "nps-brine-resolve") this._brineResolveOpen(id);
+      if (action === "nps-resolve-close") { this._brineResolve = null; this._render(); }
+      if (action === "nps-resolve-all") this._brineResolveAll(target.dataset.to);
+      if (action === "nps-resolve-log") this._brineResolveSubmit();
       if (action === "nps-fridge-in") this._npsCall({ type: "openreef/nps_fridge_bottle", action: "fill" },
         "Drained into the feeding bottle — its clock runs at the 48 h rate from now.");
       if (action === "nps-fridge-feed") this._npsCall({ type: "openreef/nps_fridge_bottle", action: "feed", ...(target.dataset.slot ? { slot: target.dataset.slot } : {}) },
         target.dataset.slot ? `Fed from the bottle — filed as the ${target.dataset.slot} feed.` : "Fed from the bottle — logged.");
       if (action === "nps-fridge-return") this._npsCall({ type: "openreef/nps_fridge_bottle", action: "return" },
         "Bottle poured back into the container — the cold hours stay banked.");
-      if (action === "nps-fridge-empty") this._npsCall({ type: "openreef/nps_fridge_bottle", action: "empty" },
-        "Feeding bottle emptied.");
       if (action === "nps-enrich") this._npsCall({ type: "openreef/nps_hatch_enrich" },
         "Enrichment engaged on the loaded brine — the dose reminder is anchored to this batch's age. The running hatch is untouched.");
       if (action === "nps-enrich-loaded") this._npsCall({ type: "openreef/nps_enrich_loaded" },
@@ -2259,6 +2259,13 @@ class OpenReefPanel extends HTMLElement {
       const id = target.dataset.id;
       const field = target.dataset.field;
       const value = target.type === "checkbox" ? target.checked : target.type === "number" ? Number(target.value) : target.value;
+
+      if (target.dataset.brineResolve && this._brineResolve) {
+        this._brineResolve[target.dataset.brineResolve] = target.value;
+        if (target.dataset.brineResolve === "discard") this._brineResolve.discardTyped = true;
+        this._brineResolveRefresh();
+        return;
+      }
 
       if (target.dataset.culturesCareField) {
         const jarId = target.dataset.culturesCareJar, kind = target.dataset.culturesCareKind;
@@ -8506,6 +8513,7 @@ class OpenReefPanel extends HTMLElement {
         ${this._coralDiaryOpen ? this._coralDiaryDialog() : ""}
         ${this._coralCheckinOpen ? this._coralCheckinDialog() : ""}
         ${this._cultureIndexOpen ? this._cultureIndexDialog() : ""}
+        ${this._brineResolve ? this._brineResolveDialog() : ""}
         ${this._coralFeedOpen ? this._coralFeedDialog() : ""}
         ${this._npsLibraryDialogOpen ? this._npsLibraryDialog() : ""}
         ${this._maintenanceTasksDialogOpen ? this._maintenanceTasksDialog() : ""}
@@ -14000,6 +14008,135 @@ class OpenReefPanel extends HTMLElement {
       available: Number(batch.remainingMl) > 0 && ["fresh", "aging"].includes(freshness?.status) && !soaking };
   }
 
+  // "Where did it go?" (the container or the fridge bottle): fed to the tank
+  // by hand, grown on in the colony, thrown away — one batch, split in one go.
+  // The backend decides whether the batch is past its window and holds the
+  // ledgers; this only adds up what the owner typed.
+  _brineResolveBatch(source) {
+    const hatch = this._nps?.summary?.hatchery || {};
+    const served = hatch.resolve?.[source];
+    if (served) return { ...served, colony: hatch.resolve.colony || null };
+    const batch = (source === "bottle" ? hatch.fridgeBottle : hatch.reservoir) || {};
+    return { remainingMl: Number(batch.remainingMl) || 0, pastWindow: batch.freshness?.status === "stale",
+      soaking: false, enriched: !!batch.lastLoadEnriched, colony: null };
+  }
+
+  _brineResolveSums(draft, batch) {
+    const ml = (value) => {
+      const n = Number(value);
+      return Number.isFinite(n) && n > 0 ? Math.round(n * 10) / 10 : 0;
+    };
+    const there = Math.round((Number(batch.remainingMl) || 0) * 10) / 10;
+    const fed = ml(draft.fed), colony = batch.colony ? ml(draft.colony) : 0;
+    const typed = Math.round((fed + colony) * 10) / 10;
+    // A batch past its time has to be placed in full: what is not fed or
+    // grown on is thrown away unless the owner typed their own figure.
+    const discard = batch.pastWindow && !draft.discardTyped
+      ? Math.max(0, Math.round((there - typed) * 10) / 10) : ml(draft.discard);
+    const total = Math.round((typed + discard) * 10) / 10;
+    const left = Math.round((there - total) * 10) / 10;
+    const ok = total > 0 && (batch.pastWindow ? left === 0 : left >= 0);
+    const line = left < 0 ? `That is ${-left} ml more than is there.`
+      : batch.pastWindow ? (left > 0 ? `${left} ml still to place.` : `Adds up to ${there} ml.`)
+        : total > 0 ? `${left} ml stays, on the clock it has.` : "Enter how much went where.";
+    return { fed, colony, discard, total, left, ok, line, there };
+  }
+
+  _brineResolveOpen(source) {
+    this._brineResolve = { source: source === "bottle" ? "bottle" : "container", fed: "", colony: "", discard: "", discardTyped: false, error: "", busy: false };
+    this._render();
+  }
+
+  _brineResolveAll(to) {
+    const draft = this._brineResolve;
+    if (!draft) return;
+    const there = this._brineResolveSums(draft, this._brineResolveBatch(draft.source)).there;
+    Object.assign(draft, { fed: "", colony: "", discard: "", discardTyped: true, error: "" }, { [to === "fed" ? "fed" : "discard"]: String(there) });
+    this._render();
+  }
+
+  _brineResolveRefresh() {
+    const draft = this._brineResolve;
+    const root = this.shadowRoot;
+    if (!draft || !root) return;
+    const sums = this._brineResolveSums(draft, this._brineResolveBatch(draft.source));
+    const line = root.querySelector("[data-brine-resolve-line]");
+    if (line) { line.textContent = sums.line; line.dataset.ok = sums.ok ? "1" : "0"; }
+    const discard = root.querySelector('[data-brine-resolve="discard"]');
+    if (discard && !draft.discardTyped && root.activeElement !== discard) discard.value = sums.discard ? String(sums.discard) : "";
+    const log = root.querySelector('[data-action="nps-resolve-log"]');
+    if (log) log.disabled = !sums.ok;
+  }
+
+  async _brineResolveSubmit() {
+    const draft = this._brineResolve;
+    if (!draft || draft.busy) return;
+    const sums = this._brineResolveSums(draft, this._brineResolveBatch(draft.source));
+    if (!sums.ok) { draft.error = sums.line; this._render(); return; }
+    if (this._nps.demo) {
+      this._brineResolve = null;
+      this._nps.message = "Demo view — the buttons are for show. Exit the demo to run the real thing.";
+      this._render();
+      return;
+    }
+    draft.busy = true;
+    try {
+      await this._callWS({ type: "openreef/nps_brine_resolve", source: draft.source,
+        fed_ml: sums.fed, colony_ml: sums.colony, discard_ml: sums.discard });
+      this._brineResolve = null;
+      this._nps.error = "";
+      this._nps.message = [sums.fed ? `${sums.fed} ml fed to the tank` : "", sums.colony ? `${sums.colony} ml grown on` : "",
+        sums.discard ? `${sums.discard} ml thrown away` : ""].filter(Boolean).join(", ") + " — logged.";
+      if (this._feedingUi) { this._feedingUi.at = 0; this._feedingLoad(true); }
+      if (this._cultures) { this._cultures.at = 0; if (this._culturesEnabled()) this._culturesLoadSummary(true); }
+      this._npsLoadSummary(true);
+    } catch (err) {
+      draft.busy = false;
+      draft.error = (err && err.message) || "That didn't work — try again.";
+      this._render();
+    }
+  }
+
+  _brineResolveDialog() {
+    const draft = this._brineResolve;
+    const esc = (v) => this._escape(v == null ? "" : String(v));
+    const batch = this._brineResolveBatch(draft.source);
+    const sums = this._brineResolveSums(draft, batch);
+    const where = draft.source === "bottle" ? "the fridge bottle" : "the container";
+    const row = (key, label, hint, value) => `
+      <label class="brine-resolve-row">${esc(label)}<span class="unit"><input type="number" inputmode="decimal" min="0" max="${esc(sums.there)}" step="1" placeholder="0" value="${esc(value)}" data-brine-resolve="${key}"><small class="muted">ml</small></span>${hint ? `<small class="muted">${esc(hint)}</small>` : ""}</label>`;
+    const colonyRow = batch.colony
+      ? row("colony", "Grown on", `into ${batch.colony.name}`, draft.colony)
+      : `<p class="brine-resolve-row muted" data-brine-resolve-no-colony>Grown on <small>No colony yet. Add a brine shrimp vessel in Culture settings.</small></p>`;
+    return `
+      <div class="modal">
+        <section class="wizard brine-resolve-dialog">
+          <button class="close" data-action="nps-resolve-close" aria-label="Close">×</button>
+          <div>
+            <p class="eyebrow" style="margin:0;">Where did it go?</p>
+            <h3 style="margin:2px 0;">${esc(sums.there)} ml in ${esc(where)}</h3>
+            <small class="muted">${batch.pastWindow ? "This brine is past its time. Say where all of it went." : "Move some. The rest stays where it is."}</small>
+          </div>
+          ${batch.soaking ? `<small class="awc-hint">A soak is running. ${batch.pastWindow ? "Enrichment never goes in the colony." : "Finish or cancel it first, or throw it all away."}</small>` : ""}
+          <div class="button-row">
+            <button class="secondary compact-button" data-action="nps-resolve-all" data-to="fed">Fed it all</button>
+            <button class="secondary compact-button" data-action="nps-resolve-all" data-to="discard">Threw it all away</button>
+          </div>
+          <div class="brine-resolve-form">
+            ${row("fed", "Fed to the tank", batch.pastWindow ? "logged as a feed, past its best" : "logged as a feed", draft.fed)}
+            ${colonyRow}
+            ${row("discard", "Thrown away", "", draft.discardTyped ? draft.discard : (sums.discard || ""))}
+          </div>
+          <small data-brine-resolve-line data-ok="${sums.ok ? "1" : "0"}" aria-live="polite">${esc(sums.line)}</small>
+          ${draft.error ? `<small style="color:var(--error-color,#e5484d)">${esc(draft.error)}</small>` : ""}
+          <div class="button-row">
+            <button class="primary compact-button" data-action="nps-resolve-log" ${sums.ok ? "" : "disabled"}>Log it</button>
+            <button class="secondary compact-button" data-action="nps-resolve-close">Cancel</button>
+          </div>
+        </section>
+      </div>`;
+  }
+
   _npsLiveBrineCard(pid, product, state) {
     const esc = (v) => this._escape(v == null ? "" : String(v));
     const eid = esc(pid);
@@ -14270,7 +14407,7 @@ class OpenReefPanel extends HTMLElement {
         : prime.status === "prime"
           ? `🦐 About ${this._escape(String(prime.primeLeftHours))} h remain in the post-load handling window. Unfed nauplii lose energy from hatch onward; the load time does not establish their biological age.`
           : prime.status === "fading"
-            ? `🦐 This unenriched load was recorded ${this._escape(String(prime.ageHours))} h ago and is outside its planned handling window. Discard it and prepare a fresh batch.`
+            ? `🦐 This unenriched load was recorded ${this._escape(String(prime.ageHours))} h ago and is outside its planned handling window. Log where it went and prepare a fresh batch.`
             : bottleSumMl > 0
               ? `🦐 Container is empty — the feeding bottle holds the live food (${this._escape(String(Math.round(bottleSumMl)))} ml${bottleSum.lastLoadEnriched ? ", enriched" : ""}${bottleSum.freshness?.hoursLeft != null ? `, ~${this._escape(String(bottleSum.freshness.hoursLeft))} h left` : ""}). The next harvest reloads the container.`
               : `🦐 No hatch loaded yet — tap "Hatched &amp; loaded" once the reservoir is filled.`;
@@ -14454,7 +14591,7 @@ class OpenReefPanel extends HTMLElement {
         : "";
     }).filter(Boolean).join("<br>");
     const staleGateLine = containerStale
-      ? `<span style="color:var(--error-color,#e5484d)">🛑 The container still holds brine past its shelf life — discard it before loading a fresh batch.</span> <button class="danger-text compact-button" data-action="nps-discard-brine">Discard old brine</button>`
+      ? `<span style="color:var(--error-color,#e5484d)">🛑 This brine is past its time. Say where it went before loading a fresh batch.</span> <button class="primary compact-button" data-action="nps-brine-resolve" data-id="container">Where did it go?</button>`
       : "";
     const containerFeed = this._npsBrineFeedSource("container");
     const handFeedBtn = containerFeed.available
@@ -14522,7 +14659,7 @@ class OpenReefPanel extends HTMLElement {
     const bottle = hatch.fridgeBottle || {};
     const bottleMl = Math.max(0, Number(bottle.remainingMl) || 0);
     const bottleLife = bottle.freshness?.status === "stale"
-      ? `<span style="color:var(--error-color,#e5484d)">past its shelf life — empty it</span>`
+      ? `<span style="color:var(--error-color,#e5484d)">past its time — say where it went</span>`
       : bottle.freshness?.hoursLeft != null
         ? `~${this._escape(String(bottle.freshness.hoursLeft))} h of life left`
         : "clock at the 48 h rate";
@@ -14534,7 +14671,7 @@ class OpenReefPanel extends HTMLElement {
         <div class="button-row" style="flex-wrap:wrap;justify-content:center;">
           ${this._npsBrineFeedSource("bottle").available ? `<button class="secondary compact-button" data-action="nps-fridge-feed" title="Debits the bottle, stamps the feed on the strip, and logs the hand-feed reminder done if you have one">Fed ${this._escape(String(Math.min(hatch.handFeed?.defaultDoseMl ?? 30, bottleMl)))} ml</button>` : ""}
           <button class="secondary compact-button" data-action="nps-fridge-return" title="Pour the bottle back into the container — the cold hours stay banked, the clock returns to the room rate from now.">Back in container</button>
-          <button class="danger-text compact-button" data-action="nps-fridge-empty">Empty</button>
+          <button class="${bottle.freshness?.status === "stale" ? "primary" : "secondary"} compact-button" data-action="nps-brine-resolve" data-id="bottle" title="Fed to the tank, grown on or thrown away">Where did it go?</button>
         </div>
       </div>` : "";
     const enrichedShelfLine = reservoirSum.lastLoadEnriched && Number(reservoirSum.remainingMl) > 0
@@ -14545,12 +14682,12 @@ class OpenReefPanel extends HTMLElement {
     const containerCard = `<article class="feeding-tile" data-brine-container>
       <div class="feeding-card-head">${this._npsBrineContainerSvg(reservoirSum, true)}<div class="culture-head"><strong>Brine container</strong><small>${containerFeed.available ? "Available to feed" : !enrichIdle ? "Enrichment in progress" : Number(reservoirSum.remainingMl) > 0 ? "Food unavailable" : "Empty"}</small></div></div>
       ${this._feedingFacts([[containerFeed.available ? "Available / capacity" : "Stored / capacity", `${Math.round(Number(reservoirSum.remainingMl) || 0)} / ${Math.round(Number(reservoirSum.volumeMl) || 0)} ml`], ["Handling window left", reservoirSum.freshness?.hoursLeft != null ? `About ${reservoirSum.freshness.hoursLeft} h` : "Check batch details"]])}
-      <div class="feeding-next"><p class="eyebrow">Next action</p><strong>${containerFeed.available ? "Feed from the container" : !enrichIdle ? "Finish the enrichment cycle" : containerStale ? "Discard the old batch" : "Wait for a usable harvest"}</strong>
+      <div class="feeding-next"><p class="eyebrow">Next action</p><strong>${containerFeed.available ? "Feed from the container" : !enrichIdle ? "Finish the enrichment cycle" : containerStale ? "Log where the old batch went" : "Wait for a usable harvest"}</strong>
         <small>${this._escape(containerFeed.pauseReason || (containerFeed.available ? "Check activity before use. Log the amount actually fed." : "Feed only after loading a fresh, usable batch."))}</small></div>
       ${staleGateLine ? `<div class="feeding-alerts"><small>${staleGateLine}</small></div>` : ""}
       ${this._feedingActions(hatchButtons, ["nps-hand-feed"])}
       ${this._feedingDetails("hatchery-container-care", "Refrigerate, enrich & batch details", `<small>${hatchReservoirLine}</small>${enrichedShelfLine ? `<small>${enrichedShelfLine}</small>` : ""}<div class="button-row">${fridgeButton}</div>${this._feedingActions(hatchButtons, ["nps-enrich"])}`)}
-      ${!containerStale && Number(reservoirSum.remainingMl) > 0 ? this._feedingDetails("hatchery-discard", "Discard remaining brine", '<p>Only log this after physically emptying the container. This clears its recorded contents and handling clock.</p><button class="secondary compact-button" data-action="nps-discard-brine">I emptied it — discard remaining brine</button>') : ""}
+      ${!containerStale && Number(reservoirSum.remainingMl) > 0 ? this._feedingDetails("hatchery-discard", "Move or throw away brine", '<p>Grow some on in the colony, or log brine you threw away. What you leave keeps its clock.</p><button class="secondary compact-button" data-action="nps-brine-resolve" data-id="container">Where did it go?</button>') : ""}
       ${this._npsHarvestRepairForm(hatch)}
     </article>`;
     return `
@@ -38253,6 +38390,14 @@ ${parts.buttons}
         .equipment-editor.armed-editor .mapping-card.entity-card { border-color: color-mix(in srgb, var(--openreef-accent) 34%, #3b4257); }
         .equipment-group { display: grid; gap: 12px; border: 1px solid #223447; border-radius: 8px; padding: 14px; background: #0b1724; }
         .trend-dialog { max-width: 900px; }
+        .brine-resolve-dialog { max-width: 440px; gap: 14px; }
+        .brine-resolve-form { display: grid; gap: 10px; }
+        .brine-resolve-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; align-items: center; margin: 0; font-size: 15px; font-weight: 600; }
+        .brine-resolve-row .unit { display: inline-flex; align-items: center; gap: 6px; }
+        .brine-resolve-row input { width: 96px; min-height: 44px; font-size: 16px; text-align: right; }
+        .brine-resolve-row > small { grid-column: 1 / -1; font-weight: 400; }
+        .brine-resolve-dialog [data-brine-resolve-line][data-ok="0"] { color: var(--warning-color, #f5a524); }
+        .brine-resolve-dialog .button-row .compact-button { min-height: 44px; }
         .cam-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
         .cam-tile { position: relative; aspect-ratio: 16 / 9; border: 1px solid #24364a; border-radius: 10px; overflow: hidden; background: #0b1724; padding: 0; cursor: pointer; display: block; }
         .cam-tile:hover { border-color: var(--openreef-accent); }

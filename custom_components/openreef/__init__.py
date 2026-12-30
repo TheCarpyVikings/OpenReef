@@ -1747,6 +1747,8 @@ def _normalise_hatchery(raw: Any, default_enabled: bool = False) -> dict[str, An
              "from": "bottle" if item.get("from") == "bottle" else "container",
              **({"recordedAt": _awc_str(item.get("recordedAt"), 40)} if item.get("recordedAt") else {}),
              **({"extra": True} if item.get("extra") is True else {}),
+             # Fed from a batch past its handling window ("Where did it go?").
+             **({"pastBest": True} if item.get("pastBest") is True else {}),
              **({"slot": _normalise_schedule_time(item.get("slot"))} if _normalise_schedule_time(item.get("slot")) else {}),
              **({"undoneAt": _awc_str(item.get("undoneAt"), 40)} if _awc_str(item.get("undoneAt"), 40) else {})}
             for item in (raw.get("handFeeds") if isinstance(raw.get("handFeeds"), list) else [])[:nps_engine.HAND_FEED_LOG_MAX]
@@ -17445,7 +17447,9 @@ async def websocket_nps_hand_feed_undo(
         vessel["remainingMl"] = round(min(remaining, volume) if volume > 0 else remaining, 1)
     _drop_completion(config, MAINTENANCE_HAND_FEED_TASK_ID, stamp)
     _append_activity(config, f"Brine hand feed undone — {ml:g} ml "
-                             + (f"back in {where}" if credited else f"not credited: {where} was reloaded since"), "control")
+                             + (f"back in {where}" if credited
+                                else "not credited: that old batch is gone" if row.get("pastBest")
+                                else f"not credited: {where} was reloaded since"), "control")
     config = await _async_save_config(hass, entry, config)
     _awc_send(connection, msg, hass, config)
 
@@ -19241,7 +19245,7 @@ async def websocket_nps_enrich_second_dose(
 
 
 def _nps_log_hand_feed(config: dict[str, Any], now: datetime, ml: float, where: str,
-                       slot: str = "") -> None:
+                       slot: str = "", past_best: bool = False) -> None:
     """Stamp the feed on the hatchery's own log (the strip's done-mark), log
     the hand-feed reminder done (if the user added it), write the activity row.
     ``slot`` (HH:MM) = the planned feed this tap satisfies (0.7.135): a late
@@ -19256,6 +19260,8 @@ def _nps_log_hand_feed(config: dict[str, Any], now: datetime, ml: float, where: 
                  "from": "bottle" if "bottle" in where else "container"}
         if slot:
             entry["slot"] = slot
+        if past_best:
+            entry["pastBest"] = True
         log.insert(0, entry)
         del log[nps_engine.HAND_FEED_LOG_MAX:]
     maintenance = config.get("maintenance")
@@ -19267,7 +19273,8 @@ def _nps_log_hand_feed(config: dict[str, Any], now: datetime, ml: float, where: 
                 maintenance, MAINTENANCE_HAND_FEED_TASK_ID, now,
                 f"Logged automatically — hand-fed {ml:g} ml from the NPS tab")
             feed_task["snoozedUntil"] = None
-    _append_activity(config, f"Hand-fed {ml:g} ml of live brine{where}{f' (the {slot} feed)' if slot else ''}", "control")
+    _append_activity(config, f"Hand-fed {ml:g} ml of live brine{where}{f' (the {slot} feed)' if slot else ''}"
+                             + (", past its best" if past_best else ""), "control")
 
 
 def _nps_batch_is_stale(loaded_iso: Any, stamps: dict[str, Any], now: datetime) -> bool:
@@ -19456,6 +19463,124 @@ async def websocket_nps_reservoir_discard(
     hatchery["reservoir"].update({"lastLoadEnriched": False, "enrichedAt": ""})
     hatchery["enrichment"]["state"] = {}
     _append_activity(config, "Old brine discarded — the container is empty", "control")
+    config = await _async_save_config(hass, entry, config)
+    _awc_send(connection, msg, hass, config)
+
+
+def _nps_brine_batches(config: dict[str, Any], hatchery: dict[str, Any],
+                       now: datetime) -> dict[str, dict[str, Any]]:
+    """The two places brine waits, each with its ledger, its stamps and
+    whether it is past its handling window on the clock the pump guard and
+    the load gate read. ``hatchery`` is the caller's migrated block."""
+    container = _nps_canonical_reservoir(config)
+    bottle = hatchery["fridgeBottle"]
+    container_ml = _awc_num(container.get("remainingMl"), 0, 0, 1e9)
+    bottle_ml = _awc_num(bottle.get("remainingMl"), 0, 0, 50000)
+    return {
+        "container": {
+            "ledger": container, "stamps": hatchery["reservoir"], "remainingMl": container_ml,
+            "pastWindow": container_ml > 0 and nps_engine.brine_batch_is_stale(
+                str(container.get("mixedAt") or ""), hatchery["reservoir"], now,
+                _nps_plain_shelf_hours(config, now)),
+            "soaking": bool(hatchery["enrichment"]["state"].get("startedAt")),
+            "name": "the container", "where": "",
+        },
+        "bottle": {
+            "ledger": bottle, "stamps": bottle, "remainingMl": bottle_ml,
+            "pastWindow": bottle_ml > 0 and _nps_batch_is_stale(bottle.get("mixedAt"), bottle, now),
+            "soaking": False, "name": "the fridge bottle", "where": " from the fridge bottle",
+        },
+    }
+
+
+def _nps_brine_resolve_view(config: dict[str, Any], hatchery: dict[str, Any],
+                            now: datetime) -> dict[str, Any]:
+    """What the "Where did it go?" step needs to draw itself."""
+    batches = _nps_brine_batches(config, hatchery, now)
+    return {
+        **{source: {"remainingMl": round(batch["remainingMl"], 1), "pastWindow": batch["pastWindow"],
+                    "soaking": batch["soaking"],
+                    "enriched": bool(batch["stamps"].get("lastLoadEnriched"))}
+           for source, batch in batches.items()},
+        "colony": None,
+    }
+
+
+def _nps_brine_resolve_apply(hass: HomeAssistant, config: dict[str, Any], source: str,
+                             now: datetime, *, fed_ml: Any = 0, colony_ml: Any = 0,
+                             discard_ml: Any = 0, jar_id: str = "") -> tuple[str, str] | None:
+    """Log where a batch went: fed to the tank by hand, grown on, thrown away.
+
+    A batch past its window must be accounted for in full and leaves its
+    vessel empty with its clock cleared, exactly as Discard does. A batch
+    inside its window keeps the rest on the clock it already had. Nothing
+    here writes a load stamp, so no path makes old brine look fresh to the
+    pump guard. Returns (code, message) on refusal, before any ledger moves."""
+    hatchery = _nps_hatchery_v2(config)
+    batch = _nps_brine_batches(config, hatchery, now)["bottle" if source == "bottle" else "container"]
+    past = batch["pastWindow"]
+    plan = nps_engine.brine_resolve_plan(batch["remainingMl"], past, fed_ml=fed_ml,
+                                         colony_ml=colony_ml, discard_ml=discard_ml)
+    if not plan["ok"]:
+        return plan["code"], plan["message"]
+    if batch["soaking"] and not past and (plan["fedMl"] > 0 or plan["leftMl"] > 0):
+        return "soaking", "A soak is running. Finish or cancel it first."
+    if plan["colonyMl"] > 0:
+        return "no_colony", ("There is no colony to grow it on in. Add a brine shrimp colony "
+                             "vessel in Culture settings first.")
+    ledger, stamps = batch["ledger"], batch["stamps"]
+    ledger["remainingMl"] = plan["leftMl"]
+    if plan["fedMl"] > 0:
+        _nps_log_hand_feed(config, now, plan["fedMl"], batch["where"], past_best=past)
+    emptied = plan["leftMl"] <= 0
+    if emptied:
+        ledger["mixedAt"] = ""
+        stamps.update({"lastLoadEnriched": False, "enrichedAt": "", "fridgeSavedH": 0})
+        if source == "bottle":
+            stamps["refrigeratedAt"] = ""
+        else:
+            hatchery["enrichment"]["state"] = {}
+    parts = [text for ml, text in (
+        (plan["fedMl"], f"{plan['fedMl']:g} ml fed to the tank" + (" past its best" if past else "")),
+        (plan["discardMl"], f"{plan['discardMl']:g} ml thrown away")) if ml > 0]
+    if past and source != "bottle" and plan["discardMl"] == batch["remainingMl"]:
+        _append_activity(config, "Old brine discarded — the container is empty", "control")
+    else:
+        _append_activity(
+            config,
+            ("Old brine" if past else "Brine") + f" logged from {batch['name']} — " + ", ".join(parts)
+            + (f"; {batch['name']} is empty" if emptied else f"; {plan['leftMl']:g} ml stays"), "control")
+    return None
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "openreef/nps_brine_resolve",
+    vol.Required("source"): vol.In(("container", "bottle")),
+    vol.Optional("fed_ml"): vol.Any(int, float),
+    vol.Optional("colony_ml"): vol.Any(int, float),
+    vol.Optional("discard_ml"): vol.Any(int, float),
+    vol.Optional("jar_id"): str,
+})
+@websocket_api.require_admin
+@websocket_api.async_response
+@_automation_stock_transaction
+async def websocket_nps_brine_resolve(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """"Where did it go?" for the container or the fridge bottle (see
+    ``_nps_brine_resolve_apply``)."""
+    entry = _first_entry(hass)
+    if entry is None:
+        connection.send_error(msg["id"], "not_configured", "OpenReef is not configured")
+        return
+    config = _config_from_entry(entry)
+    error = _nps_brine_resolve_apply(
+        hass, config, str(msg.get("source") or ""), datetime.now(timezone.utc),
+        fed_ml=msg.get("fed_ml"), colony_ml=msg.get("colony_ml"),
+        discard_ml=msg.get("discard_ml"), jar_id=str(msg.get("jar_id") or ""))
+    if error is not None:
+        connection.send_error(msg["id"], *error)
+        return
     config = await _async_save_config(hass, entry, config)
     _awc_send(connection, msg, hass, config)
 
@@ -24395,6 +24520,7 @@ async def websocket_nps_summary(
             },
             "handFeed": {**hatchery_cfg["handFeed"],
                          "sources": nps_engine.brine_feed_sources(_nps_feed_hatchery(config), now_utc)},
+            "resolve": _nps_brine_resolve_view(config, hatchery_cfg, now_utc),
             # Legacy single-pouch/learned/temp fields: the primary vessel's.
             "cysts": _nps_cysts_payload(primary_cfg or hatchery_cfg, now_utc),
             "learned": nps_engine.learned_hatch_hours(hatchery_cfg["history"], primary_egg, primary_vessel),
@@ -29727,6 +29853,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     websocket_api.async_register_command(hass, websocket_nps_hatch_clock)
     websocket_api.async_register_command(hass, websocket_nps_reservoir_discard)
     websocket_api.async_register_command(hass, websocket_nps_hand_feed)
+    websocket_api.async_register_command(hass, websocket_nps_brine_resolve)
     websocket_api.async_register_command(hass, websocket_cultures_summary)
     websocket_api.async_register_command(hass, websocket_cultures_seed)
     websocket_api.async_register_command(hass, websocket_cultures_log)

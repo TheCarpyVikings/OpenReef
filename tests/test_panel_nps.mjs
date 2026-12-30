@@ -959,8 +959,9 @@ test("a stale container hard-gates the load with a discard flow", async () => {
         freshness: { status: "stale", hoursLeft: 0, ageHours: 30 } },
     });
     const html = panel._npsTab();
-    assert(html.includes("Discard old brine"), "the discard button is missing");
-    assert(html.includes("discard it before loading"), "the hard-gate copy is missing");
+    assert(html.includes('data-action="nps-brine-resolve" data-id="container">Where did it go?'), "the where-did-it-go button is missing");
+    assert(html.includes("Say where it went before loading a fresh batch"), "the hard-gate copy is missing");
+    assert(!html.includes("nps-discard-brine"), "the bare discard button is gone");
   } finally { restore(); }
 });
 
@@ -989,12 +990,12 @@ test("fresh brine can be discarded and harvest recovery appears on the container
     harvestRepair: {canUndo: false, canCorrectEmpty: true, mixedAt: NOW, undoReason: "Earlier records unavailable."},
   });
   let html = panel._hatcheryTab();
-  assert(html.includes("I emptied it — discard remaining brine"), "discard is available before staleness");
-  assert(html.includes("Only log this after physically emptying"), "explain what the discard records");
+  assert(html.includes("Move or throw away brine") && html.includes('data-action="nps-brine-resolve" data-id="container"'), "fresh brine can be moved or thrown away before staleness");
+  assert(html.includes("What you leave keeps its clock"), "explain what moving it records");
   assert(html.includes("Correct or undo latest harvest") && html.includes("I emptied the container before this harvest"), "current-record correction is discoverable");
   panel._nps.summary.hatchery.reservoir.remainingMl = 0;
   html = panel._hatcheryTab();
-  assert(!html.includes("I emptied it — discard remaining brine"), "no discard for an empty container");
+  assert(!html.includes("Move or throw away brine"), "nothing to move from an empty container");
 });
 
 test("settings carry the vessel editor with the researched presets", async () => {
@@ -1555,7 +1556,7 @@ test("an enriched batch reads gut-loaded, never 'past prime, hatch fresh'", asyn
     html = panel._hatcheryPanel();
     assert(html.includes("unenriched load") && html.includes("planned handling window"),
       "unenriched brine still ages out — and now names the reason");
-    assert(html.includes("Discard it and prepare a fresh batch"), "expired brine is not revived by enrichment");
+    assert(html.includes("Log where it went and prepare a fresh batch"), "expired brine is not revived by enrichment");
   } finally { restore(); }
 });
 
@@ -1615,7 +1616,8 @@ test("the fridge is a separate feeding bottle — inline ❄ drains the containe
     assert(html.includes("38 h of life left"), "the tile wears the life left");
     assert(html.includes('data-action="nps-fridge-feed"'), "feed from the bottle");
     assert(html.includes('data-action="nps-fridge-return"'), "pour it back");
-    assert(html.includes('data-action="nps-fridge-empty"'), "or empty it");
+    assert(html.includes('data-action="nps-brine-resolve" data-id="bottle"'), "or say where it went");
+    assert(!html.includes("nps-fridge-empty"), "the bare empty button is gone");
     assert(!html.includes('data-action="nps-fridge-in"'), "an empty container has nothing to drain");
     const tab = panel._hatcheryTab();
     assert(tab.includes("❄ bottle 500 ml"), "the hero Container card carries the bottle");
@@ -1624,7 +1626,7 @@ test("the fridge is a separate feeding bottle — inline ❄ drains the containe
     // A stale bottle says so on the tile.
     panel._nps.summary.hatchery.fridgeBottle.freshness = { status: "stale", hoursLeft: 0, ageHours: 50 };
     html = panel._hatcheryPanel();
-    assert(html.includes("past its shelf life — empty it"), "a stale bottle is told to go");
+    assert(html.includes("past its time — say where it went"), "a stale bottle asks where it went");
   } finally { restore(); }
 });
 
@@ -2963,8 +2965,8 @@ test("hatchery layout keeps heat and stale stock visible while background detail
   assert(html.includes("Hatchery temperature needs attention") && html.indexOf("Hatchery temperature needs attention") < html.indexOf('data-vessel="v1"'), "heat warning stays outside disclosures");
   const container = html.slice(html.indexOf('<article class="feeding-tile" data-brine-container'), html.indexOf('data-feeding-details="hatchery-forecast"'));
   assert(container.includes("Stored / capacity") && !container.includes("Available / capacity"), "stale stock is stored but unavailable");
-  assert(container.includes('data-action="nps-discard-brine"') && !container.includes('data-action="nps-hand-feed"'), "discard stays visible and feeding stays blocked");
-  assert(container.indexOf('data-action="nps-discard-brine"') < container.indexOf('data-feeding-details="hatchery-container-care"'), "discard does not require opening background details");
+  assert(container.includes('data-action="nps-brine-resolve"') && !container.includes('data-action="nps-hand-feed"'), "where-did-it-go stays visible and feeding stays blocked");
+  assert(container.indexOf('data-action="nps-brine-resolve"') < container.indexOf('data-feeding-details="hatchery-container-care"'), "where-did-it-go does not require opening background details");
   assert(html.includes('data-feeding-details="hatchery-forecast">'), "forecast starts closed");
   assert(html.includes('data-feeding-details="hatchery-rig">'), "rig starts closed");
 });
@@ -3067,6 +3069,113 @@ test("test_a_press_on_the_cultures_tab_leaves_the_nps_page_alone", async () => {
   const panel = await rackPress("cultures", new Error("The rotifer bottle only holds 10 ml."));
   assert(panel._nps.error === "" && panel._nps.noticeScope === "hatchery", JSON.stringify(panel._nps.error));
   assert(panel._cultures.error === "The rotifer bottle only holds 10 ml.", panel._cultures.error);
+});
+
+// ---- "Where did it go?" ---------------------------------------------------
+
+function staleBatchPanelSummary(over = {}) {
+  return v2HatcherySummary({
+    reservoir: { canonical: "hatchery", volumeMl: 1000, remainingMl: 300, mixedAt: "2026-08-12T06:00:00Z",
+      shelfHours: 24, freshness: { status: "stale", hoursLeft: 0, ageHours: 30 } },
+    resolve: { container: { remainingMl: 300, pastWindow: true, soaking: false, enriched: false },
+      bottle: { remainingMl: 120, pastWindow: true, soaking: false, enriched: false }, colony: null },
+    ...over,
+  });
+}
+
+async function resolvePanel(source = "container", over = {}) {
+  const panel = await npsPanel();
+  panel._nps.summary.hatchery = staleBatchPanelSummary(over);
+  panel._render = () => {};
+  panel._brineResolveOpen(source);
+  return panel;
+}
+
+test("an old batch opens a dialog that asks where all of it went", async () => {
+  const panel = await resolvePanel();
+  const html = panel._brineResolveDialog();
+  assert(html.includes("Where did it go?") && html.includes("300 ml in the container"), "the dialog names what is there");
+  for (const label of ["Fed to the tank", "Grown on", "Thrown away"]) assert(html.includes(label), `${label} is missing`);
+  assert(html.includes("logged as a feed, past its best"), "an old feed is called past its best before it is logged");
+  assert(html.includes('class="wizard brine-resolve-dialog"'), "the dialog carries its own class for the scroll restore");
+  assert(html.includes('data-action="nps-resolve-all" data-to="fed"') && html.includes('data-action="nps-resolve-all" data-to="discard"'), "one tap for all of it");
+  noPlaceholders(html, "the dialog");
+});
+
+test("with no colony, Grown on says how to add one and takes no amount", async () => {
+  const panel = await resolvePanel();
+  const html = panel._brineResolveDialog();
+  assert(html.includes("No colony yet. Add a brine shrimp vessel in Culture settings."), "the hint is missing");
+  assert(!html.includes('data-brine-resolve="colony"'), "there is nowhere to grow it on, so no box");
+  panel._brineResolve.colony = "100";
+  assert(panel._brineResolveSums(panel._brineResolve, panel._brineResolveBatch("container")).colony === 0, "a typed colony amount is ignored with no colony");
+});
+
+test("an old batch must add up to what was there; the rest defaults to thrown away", async () => {
+  const panel = await resolvePanel();
+  const batch = panel._brineResolveBatch("container");
+  let sums = panel._brineResolveSums({ fed: "", colony: "", discard: "", discardTyped: false }, batch);
+  assert(sums.discard === 300 && sums.ok, "nothing typed means all of it was thrown away");
+  sums = panel._brineResolveSums({ fed: "120", colony: "", discard: "", discardTyped: false }, batch);
+  assert(sums.fed === 120 && sums.discard === 180 && sums.ok, "the remainder follows the feed");
+  sums = panel._brineResolveSums({ fed: "120", colony: "", discard: "100", discardTyped: true }, batch);
+  assert(!sums.ok && sums.line === "80 ml still to place.", sums.line);
+  sums = panel._brineResolveSums({ fed: "250", colony: "", discard: "100", discardTyped: true }, batch);
+  assert(!sums.ok && sums.line === "That is 50 ml more than is there.", sums.line);
+});
+
+test("a fresh batch may be moved in part and the rest stays on its clock", async () => {
+  const panel = await resolvePanel("container", {
+    resolve: { container: { remainingMl: 300, pastWindow: false, soaking: false, enriched: false },
+      bottle: { remainingMl: 0, pastWindow: false, soaking: false, enriched: false }, colony: null },
+  });
+  const batch = panel._brineResolveBatch("container");
+  let sums = panel._brineResolveSums({ fed: "", colony: "", discard: "", discardTyped: false }, batch);
+  assert(!sums.ok && sums.discard === 0, "nothing is assumed thrown away from a fresh batch");
+  sums = panel._brineResolveSums({ fed: "", colony: "", discard: "50", discardTyped: true }, batch);
+  assert(sums.ok && sums.line === "250 ml stays, on the clock it has.", sums.line);
+  const html = panel._brineResolveDialog();
+  assert(html.includes("logged as a feed<") && !html.includes("past its best"), "fresh brine is not called past its best");
+});
+
+test("Fed it all then Log it sends one command for the bottle and closes", async () => {
+  const panel = await resolvePanel("bottle");
+  const sent = [];
+  panel._callWS = async (msg) => { sent.push(msg); return {}; };
+  panel._npsLoadSummary = () => {};
+  panel._brineResolveAll("fed");
+  await panel._brineResolveSubmit();
+  assert(sent.length === 1, JSON.stringify(sent));
+  assert(JSON.stringify(sent[0]) === JSON.stringify({ type: "openreef/nps_brine_resolve", source: "bottle", fed_ml: 120, colony_ml: 0, discard_ml: 0 }), JSON.stringify(sent[0]));
+  assert(panel._brineResolve === null, "the dialog closes");
+  assert(panel._nps.message === "120 ml fed to the tank — logged.", panel._nps.message);
+});
+
+test("a refusal stays in the dialog with the server's words", async () => {
+  const panel = await resolvePanel();
+  panel._callWS = async () => { throw { code: "amounts_mismatch", message: "That does not add up to the 300 ml that was there." }; };
+  await panel._brineResolveSubmit();
+  assert(panel._brineResolve && panel._brineResolve.busy === false, "the dialog stays open and usable");
+  assert(panel._brineResolveDialog().includes("That does not add up to the 300 ml that was there."), "the refusal is shown");
+});
+
+test("the demo view logs nothing", async () => {
+  const panel = await resolvePanel();
+  panel._nps.demo = true;
+  let calls = 0;
+  panel._callWS = async () => { calls += 1; return {}; };
+  await panel._brineResolveSubmit();
+  assert(calls === 0 && panel._brineResolve === null, "a demo press must not reach Home Assistant");
+});
+
+test("the feeding log marks a feed from an old batch as past its best", async () => {
+  const panel = await npsPanel();
+  panel._nps.summary.feedLog = { date: "2026-08-13", days: 7, truncated: false, text: "1 feed", perDay: [{ date: "2026-08-13", feeds: 1, hand: 1, pump: 0 }],
+    rows: [{ at: "2026-08-13T11:00:00Z", date: "2026-08-13", time: "11:00", how: "hand", source: "brine", name: "Live brine", ml: 300,
+      from: "container", slot: "", via: "", undone: false, undoable: true, pastBest: true, note: "past its best" }] };
+  const html = panel._npsFeedLogPanel();
+  assert(html.includes("Live brine · 300 ml") && html.includes("past its best"), "the log row does not say it was old");
+  assert(html.includes("1 feed (1 by hand)"), "it counts as a hand feed for the day");
 });
 
 runTests();

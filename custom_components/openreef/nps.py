@@ -21,6 +21,7 @@ counts as expired — never trust food of unknown age.
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+import math
 from typing import Any
 
 from .awc import _f, _parse_iso
@@ -1742,6 +1743,39 @@ def brine_feed_sources(hatchery: dict[str, Any], now: datetime) -> dict[str, Any
     return sources
 
 
+def brine_resolve_plan(remaining_ml: Any, past_window: bool, *, fed_ml: Any = 0,
+                       colony_ml: Any = 0, discard_ml: Any = 0) -> dict[str, Any]:
+    """Where a batch went: fed to the tank by hand, grown on in the colony,
+    thrown away. A batch past its window has to be accounted for in full, so
+    the vessel ends empty. A batch inside its window keeps what was not moved,
+    on the clock it already had. Pure: the caller owns the ledgers."""
+    remaining = round(max(0.0, _f(remaining_ml)), 1)
+
+    def refuse(code: str, message: str) -> dict[str, Any]:
+        return {"ok": False, "code": code, "message": message}
+
+    if remaining <= 0:
+        return refuse("no_brine", "There is no brine here to log.")
+    amounts = []
+    for value in (fed_ml, colony_ml, discard_ml):
+        if value is None:
+            value = 0
+        if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                or not math.isfinite(value) or value < 0:
+            return refuse("invalid_amount", "Enter each amount in ml, zero or more.")
+        amounts.append(round(float(value), 1))
+    fed, colony, discard = amounts
+    total = round(fed + colony + discard, 1)
+    if total <= 0 and not past_window:
+        return refuse("nothing_to_log", "Enter how much went where.")
+    if total > remaining or (past_window and total != remaining):
+        return refuse("amounts_mismatch",
+                      f"The amounts must add up to the {remaining:g} ml that is there."
+                      if past_window else f"Only {remaining:g} ml is there.")
+    return {"ok": True, "code": "", "message": "", "fedMl": fed, "colonyMl": colony,
+            "discardMl": discard, "leftMl": round(remaining - total, 1)}
+
+
 def hatch_prime_state(mixed_at_iso: Any, now: datetime,
                       enriched_at_iso: Any = None,
                       refrigerated: bool = False,
@@ -3203,7 +3237,8 @@ def feed_log(now_local: datetime, *, products: dict[str, Any], channels: dict[st
             **{"from": "bottle" if item.get("from") == "bottle" else "container"},
             slot=str(item.get("slot") or ""), undone=bool(item.get("undoneAt")),
             undoneAt=item.get("undoneAt") or None, undoable=True,
-            **({"extra": True} if item.get("extra") is True else {}))
+            **({"extra": True} if item.get("extra") is True else {}),
+            **({"pastBest": True, "note": "past its best"} if item.get("pastBest") is True else {}))
 
     # --- Cultures: pods harvested straight into the display (Q6), and the
     # rotifer bottle's feeds. A rotifer harvest fills the bottle, not the tank.
