@@ -997,6 +997,8 @@ test("fresh brine can be discarded and harvest recovery appears on the container
   panel._nps.summary.hatchery.resolve = { container: { remainingMl: 250, pastWindow: false, soaking: false, enriched: false },
     bottle: { remainingMl: 0, pastWindow: false, soaking: false, enriched: false }, colony: { jarId: "b1", name: "Colony", running: true, volumeL: 5 } };
   assert(moveRow(panel._hatcheryTab()).includes("Grow some on in the colony"), "with a colony vessel the card offers growing on");
+  panel._nps.summary.hatchery.reservoir.remainingMl = 0.04;
+  assert(!panel._hatcheryTab().includes("Move or throw away brine"), "a fresh trace too small to type is not offered for moving");
   assert(html.includes("Correct or undo latest harvest") && html.includes("I emptied the container before this harvest"), "current-record correction is discoverable");
   panel._nps.summary.hatchery.reservoir.remainingMl = 0;
   html = panel._hatcheryTab();
@@ -3156,6 +3158,24 @@ test("Fed it all then Log it sends one command for the bottle and closes", async
   assert(JSON.stringify(sent[0]) === JSON.stringify({ type: "openreef/nps_brine_resolve", source: "bottle", fed_ml: 120, colony_ml: 0, discard_ml: 0 }), JSON.stringify(sent[0]));
   assert(panel._brineResolve === null, "the dialog closes");
   assert(panel._nps.message === "120 ml fed to the tank — logged.", panel._nps.message);
+});
+
+test("a trace of old brine too small to type is cleared with one tap", async () => {
+  const panel = await resolvePanel("container", {
+    reservoir: { canonical: "hatchery", volumeMl: 1000, remainingMl: 0.01, mixedAt: "2026-08-12T06:00:00Z",
+      shelfHours: 24, freshness: { status: "stale", hoursLeft: 0, ageHours: 30 } },
+    resolve: { container: { remainingMl: 0.01, pastWindow: true, soaking: false, enriched: false },
+      bottle: { remainingMl: 0, pastWindow: false, soaking: false, enriched: false }, colony: null } });
+  const html = panel._brineResolveDialog();
+  assert(html.includes("A trace of old brine in the container"), "the dialog says what is there");
+  assert(!html.includes("0 ml in the container") && !html.includes('data-brine-resolve="fed"'), "there is nothing to type");
+  assert(/data-action="nps-resolve-log"(?! disabled)[^>]*>Clear it</.test(html), "one tap clears it");
+  const sent = [];
+  panel._callWS = async (msg) => { sent.push(msg); return {}; };
+  panel._npsLoadSummary = () => {};
+  await panel._brineResolveSubmit();
+  assert(JSON.stringify(sent[0]) === JSON.stringify({ type: "openreef/nps_brine_resolve", source: "container", fed_ml: 0, colony_ml: 0, discard_ml: 0 }), JSON.stringify(sent[0]));
+  assert(panel._nps.message === "The trace of old brine is cleared.", panel._nps.message);
 });
 
 test("a refusal stays in the dialog with the server's words", async () => {

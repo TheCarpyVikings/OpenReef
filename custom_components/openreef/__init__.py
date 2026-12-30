@@ -1742,9 +1742,7 @@ def _normalise_hatchery(raw: Any, default_enabled: bool = False) -> dict[str, An
             entry["enrichedHours"] = _awc_num(item.get("enrichedHours"), 0, 0, 96)
         # The hatch figures the batch left with: the vessel it hatched in and
         # the ml that carried it into the container (the colony's guide).
-        if _awc_num(item.get("vesselL"), 0, 0, 100) > 0 and _awc_num(item.get("loadedMl"), 0, 0, 50000) > 0:
-            entry["vesselL"] = _awc_num(item.get("vesselL"), 0, 0, 100)
-            entry["loadedMl"] = _awc_num(item.get("loadedMl"), 0, 0, 50000)
+        entry.update(_nps_hatch_figures(item.get("vesselL"), item.get("loadedMl")))
         history.append(entry)
     raw_hand = raw.get("handFeed") if isinstance(raw.get("handFeed"), dict) else {}
     return {
@@ -9596,6 +9594,30 @@ def _awc_preserve_runtime(stored: Any, incoming: dict[str, Any]) -> None:
         _copy_runtime_fields(stored_policy, incoming_awc["sourcePolicy"], ("lastSourceUsed",))
 
 
+def _cultures_jar_running(jar: dict[str, Any]) -> bool:
+    state = jar.get("state") if isinstance(jar.get("state"), dict) else {}
+    return bool(state.get("startedAt")) and not state.get("crashedAt")
+
+
+def _cultures_hold_running_colony(src_jars: dict[str, Any], dst_jars: dict[str, Any]) -> None:
+    """A culture that is running keeps its vessel and its species when either
+    side of the change is the brine colony. The panel already refuses both on
+    a running vessel, so only a page left open across the change, or since
+    before the vessel was added, can ask for them. Without this, that page's
+    save would hide a running colony or delete it with its journal."""
+    kind = cultures_engine.species_kind
+    for jid, src_jar in src_jars.items():
+        if not (isinstance(src_jar, dict) and _cultures_jar_running(src_jar)):
+            continue
+        dst_jar = dst_jars.get(jid)
+        if dst_jar is None:
+            if kind(src_jar.get("species")) == "brine":
+                dst_jars[jid] = deepcopy(src_jar)
+        elif isinstance(dst_jar, dict) and dst_jar.get("species") != src_jar.get("species") and "brine" in (
+                kind(src_jar.get("species")), kind(dst_jar.get("species"))):
+            dst_jar["species"] = src_jar.get("species")
+
+
 def _cultures_swap_species_runtime(src_jar: dict[str, Any], dst_jar: dict[str, Any]) -> None:
     """A vessel changed to or from the brine colony starts clean and loses
     nothing: the stored species' clocks and journal go on the vessel's shelf
@@ -9717,7 +9739,8 @@ def _nps_preserve_runtime(stored: Any, incoming: dict[str, Any]) -> None:
             # Live cultures: per-jar state stamps + history and the bottle's
             # level/stamp are written only by the cultures WS actions. Names,
             # species, volumes, feed and cadence stay the client's; a jar the
-            # client removed stays removed.
+            # client removed stays removed. A running brine colony is the
+            # exception to the last two (_cultures_hold_running_colony).
             src_cultures = stored_nps.get("cultures")
             dst_cultures = incoming_nps.get("cultures")
             if isinstance(src_cultures, dict):
@@ -9728,6 +9751,7 @@ def _nps_preserve_runtime(stored: Any, incoming: dict[str, Any]) -> None:
                                 if isinstance(src_cultures.get("jars"), dict) else {})
                     dst_jars = dst_cultures.get("jars")
                     if isinstance(dst_jars, dict):
+                        _cultures_hold_running_colony(src_jars, dst_jars)
                         for jid, dst_jar in dst_jars.items():
                             src_jar = src_jars.get(jid)
                             if not (isinstance(src_jar, dict) and isinstance(dst_jar, dict)):
@@ -17383,6 +17407,14 @@ def _undo_window_ok(at: datetime | None, now: datetime) -> bool:
     return at is not None and 0 <= (now - at).total_seconds() <= nps_engine.HAND_DOSE_UNDO_MIN * 60
 
 
+def _nps_hatch_figures(vessel_l: Any, loaded_ml: Any) -> dict[str, float]:
+    """The hatch figures a batch left with, for the colony's guide: the vessel
+    it hatched in and the ml that carried it into the container. They are a
+    pair or nothing, so a row reads the same before and after a save."""
+    litres, ml = _awc_num(vessel_l, 0, 0, 100), _awc_num(loaded_ml, 0, 0, 50000)
+    return {"vesselL": litres, "loadedMl": ml} if litres > 0 and ml > 0 else {}
+
+
 def _vessel_holds_that_load(load_iso: Any, at: datetime) -> bool:
     """Credit a taken-back feed only if the vessel still holds the load it was
     drawn from — a container reloaded, a bottle replaced or emptied since
@@ -17495,7 +17527,9 @@ async def websocket_nps_hand_feed_undo(
         vessel = _nps_canonical_reservoir(config)
         volume = _awc_num(vessel.get("volumeMl"), 0, 0, 50000)
         where = "the container"
-    credited = _vessel_holds_that_load(vessel.get("mixedAt"), at)
+    # An old batch never returns: whatever the vessel holds now is another
+    # batch, and old brine must not ride on its clock to the pump.
+    credited = not row.get("pastBest") and _vessel_holds_that_load(vessel.get("mixedAt"), at)
     if credited:
         remaining = _awc_num(vessel.get("remainingMl"), 0, 0, 1e9) + ml
         vessel["remainingMl"] = round(min(remaining, volume) if volume > 0 else remaining, 1)
@@ -18573,7 +18607,8 @@ def _nps_hatch_correct_vessel_apply(
                 "hatchHours": row["plannedHours"], "readyNotifiedAt": ""}
     row.update({"vesselId": target_id, "startedAt": target_state["hatchStartedAt"],
                 "eggType": target_state["eggType"], "plannedHours": target_state["hatchHours"],
-                "actualHours": round((harvested - target_start).total_seconds() / 3600, 1)})
+                "actualHours": round((harvested - target_start).total_seconds() / 3600, 1),
+                **_nps_hatch_figures(target.get("volumeL"), row.get("loadedMl"))})
     source["state"] = restored
     replacement["readyNotifiedAt"] = ""
     target["state"] = replacement
@@ -18971,8 +19006,7 @@ def _nps_hatch_cancel_apply(hass: HomeAssistant, config: dict[str, Any], request
                 "plannedHours": _awc_num(state.get("hatchHours"), 24, 8, 48),
                 "actualHours": round(actual_h, 1),
                 "eggType": str(state.get("eggType") or vessels[target_id]["eggType"]),
-                "vesselL": vessels[target_id].get("volumeL"),
-                "loadedMl": round(after_ml - before_ml, 1),
+                **_nps_hatch_figures(vessels[target_id].get("volumeL"), round(after_ml - before_ml, 1)),
             })
             del hatchery["history"][nps_engine.HATCH_HISTORY_MAX:]
     if target_id and target_id in vessels:
@@ -19623,7 +19657,10 @@ def _nps_brine_resolve_apply(hass: HomeAssistant, config: dict[str, Any], source
     if plan["fedMl"] > 0:
         _nps_log_hand_feed(config, now, plan["fedMl"], batch["where"], past_best=past)
     emptied = plan["leftMl"] <= 0
-    if emptied:
+    # An emptied vessel loses its clock, as Discard does. The one exception is
+    # a batch inside its window with a feed in the log: like any hand feed
+    # that drains the vessel, it keeps the stamp so the feed can be taken back.
+    if emptied and (past or plan["fedMl"] <= 0):
         ledger["mixedAt"] = ""
         stamps.update({"lastLoadEnriched": False, "enrichedAt": "", "fridgeSavedH": 0})
         if source == "bottle":
@@ -20475,7 +20512,8 @@ async def _feeding_correct(hass: HomeAssistant, connection: websocket_api.Active
         return
     if vessel is not None:
         source = str(row.get("sourceId") or "")
-        same_load = _vessel_holds_that_load(load, _parse_datetime(old_at)) or (source.startswith("shelf:") and not load)
+        same_load = not (native_row or {}).get("pastBest") and (
+            _vessel_holds_that_load(load, _parse_datetime(old_at)) or (source.startswith("shelf:") and not load))
         if same_load:
             if not undo and load and _parse_datetime(load) > at:
                 connection.send_error(msg["id"], "batch_mismatch", "The new time is before this source was filled.")
@@ -21730,6 +21768,8 @@ def _cultures_seed_jar(config: dict[str, Any], jar: dict[str, Any], now: datetim
         "lastSignAt": "", "lastSign": "",
         "generation": (parent_gen + 1) if seeded_from else 1,
     })
+    if cultures_engine.species_kind(species) == "brine":
+        state["lastTopUpAt"] = ""
     guide: dict[str, Any] | None = None
     if phyto:
         guide = cultures_engine.seed_guide(jar, _cultures_mix_ppt(config), starter_ml, working_l)
@@ -21880,7 +21920,8 @@ def _cultures_summary_payload(hass: HomeAssistant, config: dict[str, Any]) -> di
                 "startedAt": jar["state"]["startedAt"], "lastTopUpAt": jar["state"]["lastTopUpAt"],
                 "lastHarvestAt": jar["state"]["lastHarvestAt"],
                 "lastHarvestSize": next((str(row.get("size")) for row in jar["history"]
-                                         if row.get("event") == "harvest" and row.get("size") and not row.get("undoneAt")), ""),
+                                         if row.get("event") == "harvest" and row.get("size") and not row.get("undoneAt")), "")
+                                   if jar["state"]["lastHarvestAt"] else "",
                 "sizes": list(cultures_engine.HARVEST_SIZES),
                 "tintWords": dict(cultures_engine.BRINE_TINT_WORDS),
             }} if colony else {}),
@@ -23398,7 +23439,7 @@ def _cultures_undo_apply(config: dict[str, Any], jar_id: str, stamp: str,
     notes = []
     if str(row.get("tint") or "") in cultures_engine.ALL_TINTS or row.get("secchiCm") is not None:
         state["lastTint"] = replay["lastTint"]
-        notes.append(f"water back to {replay['lastTint']}")
+        notes.append(f"water back to {replay['lastTint']}" if replay["lastTint"] else "colour not checked again")
         # The look stamp re-reads the surviving journal; the look reminder's
         # completion goes with the tap (the phyto vessel's daily chore).
         looked = next((at.isoformat() for at, item in reversed(cultures_engine._chronological(history))

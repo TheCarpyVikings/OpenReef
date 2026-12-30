@@ -70,6 +70,15 @@ class ResolvePlan(unittest.TestCase):
                              "invalid_amount", bad)
         self.assertEqual(nps.brine_resolve_plan(0, True, discard_ml=0)["code"], "no_brine")
 
+    def test_a_trace_of_old_brine_can_only_be_thrown_away(self):
+        # A timed pump leaves hundredths of a ml: too little to type, but it
+        # still blocks the next load once it is past its window.
+        plan = nps.brine_resolve_plan(0.01, True)
+        self.assertTrue(plan["ok"])
+        self.assertEqual((plan["fedMl"], plan["colonyMl"], plan["discardMl"], plan["leftMl"]), (0, 0, 0.01, 0))
+        self.assertEqual(nps.brine_resolve_plan(0.01, True, fed_ml=1)["code"], "amounts_mismatch")
+        self.assertEqual(nps.brine_resolve_plan(0.01, False)["code"], "no_brine")
+
 
 class ResolveContainer(unittest.TestCase):
     def test_old_brine_fed_by_hand_is_logged_as_a_feed_past_its_best(self):
@@ -134,6 +143,19 @@ class ResolveContainer(unittest.TestCase):
         config = entry.options[SETTINGS]
         self.assertIsNone(integration._nps_container_load(config, config["nps"]["hatchery"], now,
                                                           enriched=False))
+
+    def test_a_trace_left_by_the_pump_can_be_cleared_so_the_next_hatch_loads(self):
+        for source in ("container", "bottle"):
+            entry, now = entry_with(container_age=30, bottle_age=60, ml=0.01)
+            self.assertFalse(resolve(entry, source=source).errors, source)
+            vessel = hatchery(entry)["reservoir" if source == "container" else "fridgeBottle"]
+            self.assertEqual((vessel["remainingMl"], vessel["mixedAt"]), (0, ""), source)
+            self.assertEqual(hatchery(entry)["handFeeds"], [])
+        self.assertFalse(resolve(entry, source="container").errors)
+        config = entry.options[SETTINGS]
+        self.assertIsNone(integration._nps_container_load(config, integration._nps_hatchery_v2(config), now,
+                                                          enriched=False))
+        self.assertIn("Old brine discarded", " ".join(row["message"] for row in config["activity"]))
 
     def test_an_empty_container_has_nothing_to_log(self):
         entry, _now = entry_with()
@@ -213,6 +235,62 @@ class StaleSaveAndUndo(unittest.TestCase):
         self.assertFalse(conn.errors)
         self.assertTrue(hatchery(entry)["handFeeds"][0]["undoneAt"])
         self.assertEqual(hatchery(entry)["reservoir"]["remainingMl"], 0)
+
+    def test_an_old_feed_taken_back_never_lands_in_another_batch(self):
+        # The container's old batch is fed, then the fridge bottle (inside its
+        # window, mixed before the feed) is poured back into the container.
+        entry, now = entry_with(container_age=30)
+        config = entry.options[SETTINGS]
+        hatchery(entry)["fridgeBottle"] = {"remainingMl": 200, "mixedAt": stamp(20, now),
+                                           "refrigeratedAt": stamp(19, now)}
+        pump_channel(config, stamp(30, now))
+        self.assertFalse(resolve(entry, source="container", fed_ml=300).errors)
+        hass, conn = FakeHass(entries=[entry]), FakeConnection()
+        run(integration.websocket_nps_fridge_bottle(hass, conn, {"id": 2, "action": "return"}))
+        self.assertFalse(conn.errors)
+        channel = entry.options[SETTINGS]["dosing"]["channels"]["brine"]
+        self.assertEqual(channel["reservoir"]["remainingMl"], 200)
+        at = hatchery(entry)["handFeeds"][0]["at"]
+        conn = FakeConnection()
+        run(integration.websocket_nps_hand_feed_undo(hass, conn, {"id": 3, "at": at}))
+        self.assertFalse(conn.errors)
+        channel = entry.options[SETTINGS]["dosing"]["channels"]["brine"]
+        self.assertEqual(channel["reservoir"]["remainingMl"], 200, "old brine must not join the fresh batch")
+        self.assertIn("not credited: that old batch is gone", entry.options[SETTINGS]["activity"][0]["message"])
+
+    def test_the_feeding_page_cannot_put_an_old_feed_back_either(self):
+        for action in ("undo", "edit"):
+            entry, _now = entry_with(container_age=5, bottle_age=60)
+            self.assertFalse(resolve(entry, source="bottle", fed_ml=300).errors)
+            hass, conn = FakeHass(entries=[entry]), FakeConnection()
+            run(integration.websocket_nps_fridge_bottle(hass, conn, {"id": 2, "action": "fill"}))
+            self.assertFalse(conn.errors)
+            before = hatchery(entry)["fridgeBottle"]["remainingMl"]
+            at = hatchery(entry)["handFeeds"][0]["at"]
+            conn = FakeConnection()
+            if action == "undo":
+                run(integration.websocket_feeding_undo(hass, conn, {"id": 3, "entry_id": "brine@" + at}))
+            else:
+                run(integration.websocket_feeding_edit(hass, conn, {"id": 3, "entry_id": "brine@" + at, "amount": 100}))
+            self.assertEqual(hatchery(entry)["fridgeBottle"]["remainingMl"], before, action)
+
+    def test_a_fresh_batch_fed_in_full_can_be_taken_back(self):
+        for source, key in (("container", "reservoir"), ("bottle", "fridgeBottle")):
+            entry, _now = entry_with(container_age=5, bottle_age=5)
+            loaded = hatchery(entry)[key]["mixedAt"]
+            self.assertFalse(resolve(entry, source=source, fed_ml=200, discard_ml=100).errors)
+            self.assertEqual((hatchery(entry)[key]["remainingMl"], hatchery(entry)[key]["mixedAt"]), (0, loaded))
+            at = hatchery(entry)["handFeeds"][0]["at"]
+            hass, conn = FakeHass(entries=[entry]), FakeConnection()
+            run(integration.websocket_nps_hand_feed_undo(hass, conn, {"id": 2, "at": at}))
+            self.assertFalse(conn.errors)
+            vessel = hatchery(entry)[key]
+            self.assertEqual((vessel["remainingMl"], vessel["mixedAt"]), (200, loaded), source)
+
+    def test_a_fresh_batch_thrown_away_in_full_clears_its_clock_as_discard_does(self):
+        entry, _now = entry_with(container_age=5)
+        self.assertFalse(resolve(entry, source="container", discard_ml=300).errors)
+        self.assertEqual((hatchery(entry)["reservoir"]["remainingMl"], hatchery(entry)["reservoir"]["mixedAt"]), (0, ""))
 
     def test_the_summary_says_which_vessel_is_past_its_window(self):
         entry, _now = entry_with(container_age=30, bottle_age=2)

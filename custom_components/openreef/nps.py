@@ -1801,12 +1801,16 @@ def brine_resolve_plan(remaining_ml: Any, past_window: bool, *, fed_ml: Any = 0,
     thrown away. A batch past its window has to be accounted for in full, so
     the vessel ends empty. A batch inside its window keeps what was not moved,
     on the clock it already had. Pure: the caller owns the ledgers."""
-    remaining = round(max(0.0, _f(remaining_ml)), 1)
+    there = max(0.0, _f(remaining_ml))
+    remaining = round(there, 1)
+    # A timed pump leaves hundredths of a ml behind: too little to type an
+    # amount for, but past its window it still blocks the next load.
+    trace = past_window and there > 0 and remaining <= 0
 
     def refuse(code: str, message: str) -> dict[str, Any]:
         return {"ok": False, "code": code, "message": message}
 
-    if remaining <= 0:
+    if remaining <= 0 and not trace:
         return refuse("no_brine", "There is no brine here to log.")
     amounts = []
     for value in (fed_ml, colony_ml, discard_ml):
@@ -1818,6 +1822,9 @@ def brine_resolve_plan(remaining_ml: Any, past_window: bool, *, fed_ml: Any = 0,
         amounts.append(round(float(value), 1))
     fed, colony, discard = amounts
     total = round(fed + colony + discard, 1)
+    if trace and total <= 0:
+        return {"ok": True, "code": "", "message": "", "fedMl": 0.0, "colonyMl": 0.0,
+                "discardMl": there, "leftMl": 0.0}
     if total <= 0 and not past_window:
         return refuse("nothing_to_log", "Enter how much went where.")
     if total > remaining or (past_window and total != remaining):

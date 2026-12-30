@@ -30,6 +30,12 @@ One batch can be split between all three in one go.
 - **A batch still inside its time** can be moved in part. What you leave keeps
   the clock it already had.
 - **Fed it all** and **Threw it all away** fill the form in one tap.
+- **A trace** under 0.1 ml, which a timed pump can leave behind, is too small
+  to type. Once it is past its time the step offers **Clear it** instead of
+  the form, so the next batch can go in.
+- **Taking a feed back.** A feed from a batch still inside its time can be
+  undone for a day, and the ml returns to the vessel. A feed marked *past its
+  best* can be undone too, but the old brine never returns to a vessel.
 
 The pump guard is unchanged. No pump, schedule or automation doses brine past
 its window, and nothing in this step makes an old batch look fresh. Logging a

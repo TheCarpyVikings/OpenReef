@@ -37,6 +37,12 @@ def rotifer_jar(started_days=20):
                         {"event": "seeded", "at": at}]}
 
 
+def crashed_rotifer_jar():
+    jar = rotifer_jar()
+    jar["state"]["crashedAt"] = ago(hours=6)
+    return jar
+
+
 def entry_with(jars=None, container_age=None, bottle_age=None, ml=300, figures=True):
     """A hatchery with a batch in the container and/or the bottle, hatched in
     the 1 L vessel and carried over on 750 ml, plus the culture vessels."""
@@ -186,6 +192,23 @@ class GrownOn(unittest.TestCase):
         self.assertEqual(view["colony"], {"jarId": "c1", "name": "Colony", "running": False, "volumeL": 5.0})
         self.assertEqual((view["container"]["guide"]["available"], view["container"]["guide"]["ml"]), (True, 16))
 
+    def test_a_harvest_with_no_loaded_volume_records_no_figures_and_can_still_be_undone(self):
+        # No container size set: nothing measured rode into the container.
+        entry = fixtures._v2_entry(reservoir={})
+        call(integration.websocket_nps_hatch_start, entry)
+        self.assertFalse(call(integration.websocket_nps_hatch_cancel, entry, harvested=True).errors)
+        row = hatchery(entry)["history"][0]
+        self.assertNotIn("vesselL", row)
+        self.assertNotIn("loadedMl", row)
+        undo = call(integration.websocket_nps_harvest_repair, entry, action="undo", vessel_id=row["vesselId"],
+                    harvested_at=row["harvestedAt"], started_at=row["startedAt"])
+        self.assertFalse(undo.errors, [e.message for e in undo.errors])
+
+    def test_hatch_figures_come_as_a_pair_or_not_at_all(self):
+        self.assertEqual(integration._nps_hatch_figures(4, 750), {"vesselL": 4.0, "loadedMl": 750.0})
+        self.assertEqual(integration._nps_hatch_figures(4, 0), {})
+        self.assertEqual(integration._nps_hatch_figures(0, 750), {})
+
     def test_the_first_batch_starts_the_colony(self):
         entry, _now = entry_with(container_age=30)
         self.assertFalse(resolve(entry, source="container", colony_ml=16, fed_ml=100, discard_ml=184).errors)
@@ -332,6 +355,24 @@ class ColonyDay(unittest.TestCase):
         self.assertFalse(call(integration.websocket_cultures_seed, entry, jar_id="c1").errors)
         self.assertEqual(clocks(entry)[1], "establishing")
 
+    def test_a_colony_started_again_shows_none_of_the_dead_ones_dates(self):
+        entry, _now = entry_with(jars={"c1": colony_jar(started_days=20)}, container_age=5)
+        resolve(entry, source="container", colony_ml=10)
+        log(entry, harvested=True, size="large")
+        call(integration.websocket_cultures_crash, entry, jar_id="c1")
+        call(integration.websocket_cultures_seed, entry, jar_id="c1")
+        shown = summary(entry)["jars"][0]["colony"]
+        self.assertTrue(shown["startedAt"])
+        self.assertEqual((shown["lastTopUpAt"], shown["lastHarvestAt"], shown["lastHarvestSize"]), ("", "", ""))
+
+    def test_taking_back_the_first_colour_says_so_in_words(self):
+        entry = self.running()
+        log(entry, tint="light")
+        stamp = jar_of(entry)["history"][0]["at"]
+        self.assertFalse(call(integration.websocket_cultures_undo, entry, jar_id="c1", at=stamp).errors)
+        message = entry.options[SETTINGS]["activity"][0]["message"]
+        self.assertFalse(message.rstrip().endswith("back to"), message)
+
     def test_a_feed_tap_can_be_undone_and_a_harvest_cannot(self):
         entry = self.running()
         fed_before = jar_of(entry)["state"]["lastFedAt"]
@@ -372,7 +413,7 @@ class StaleSave(unittest.TestCase):
         self.assertEqual(hatchery(entry)["reservoir"]["remainingMl"], 290)
 
     def test_a_rotifer_vessel_changed_to_brine_starts_clean_and_keeps_its_past(self):
-        entry, _now = entry_with(jars={"c1": rotifer_jar()})
+        entry, _now = entry_with(jars={"c1": crashed_rotifer_jar()})
         old = deepcopy(jar_of(entry))
         edited = deepcopy(entry.options[SETTINGS])
         edited["nps"]["cultures"]["jars"]["c1"]["species"] = "brine_adult"
@@ -395,32 +436,70 @@ class StaleSave(unittest.TestCase):
                          [("Rotifers from the cone (Old cone)", 40)])
 
     def test_changing_back_swaps_the_two_and_loses_neither(self):
-        entry, _now = entry_with(jars={"c1": rotifer_jar()}, container_age=30)
+        entry, _now = entry_with(jars={"c1": crashed_rotifer_jar()}, container_age=30)
         rotifers = deepcopy(jar_of(entry))
         to_brine = deepcopy(entry.options[SETTINGS])
         to_brine["nps"]["cultures"]["jars"]["c1"]["species"] = "brine_adult"
         self.save(entry, to_brine)
         resolve(entry, source="container", colony_ml=16, discard_ml=284)
+        self.assertFalse(call(integration.websocket_cultures_crash, entry, jar_id="c1").errors)
         colony = deepcopy(jar_of(entry))
-        self.assertTrue(colony["state"]["startedAt"])
-        # A panel open since before the change still says rotifers.
-        stale = deepcopy(entry.options[SETTINGS])
-        stale["nps"]["cultures"]["jars"]["c1"]["species"] = "rotifer_L"
-        self.save(entry, stale)
+        back = deepcopy(entry.options[SETTINGS])
+        back["nps"]["cultures"]["jars"]["c1"]["species"] = "rotifer_L"
+        self.save(entry, back)
         jar = jar_of(entry)
         self.assertEqual((jar["species"], jar["state"]["startedAt"], len(jar["history"])),
                          ("rotifer_L", rotifers["state"]["startedAt"], 3))
         self.assertEqual(jar["shelved"]["brine_adult"]["history"], colony["history"])
         self.assertIsNone(resolve_view(entry)["colony"])
-        back = deepcopy(entry.options[SETTINGS])
-        back["nps"]["cultures"]["jars"]["c1"]["species"] = "brine_adult"
-        self.save(entry, back)
+        again = deepcopy(entry.options[SETTINGS])
+        again["nps"]["cultures"]["jars"]["c1"]["species"] = "brine_adult"
+        self.save(entry, again)
         jar = jar_of(entry)
         self.assertEqual((jar["state"], jar["history"]), (colony["state"], colony["history"]))
         self.assertEqual(len(jar["shelved"]["rotifer_L"]["history"]), 3)
 
-    def test_a_client_cannot_plant_or_drop_the_shelf(self):
+    def test_a_running_colony_keeps_its_species_under_an_old_panels_save(self):
+        entry, _now = entry_with(jars={"c1": crashed_rotifer_jar()}, container_age=30)
+        # A panel open since before the change still says rotifers.
+        stale = deepcopy(entry.options[SETTINGS])
+        to_brine = deepcopy(entry.options[SETTINGS])
+        to_brine["nps"]["cultures"]["jars"]["c1"]["species"] = "brine_adult"
+        self.save(entry, to_brine)
+        resolve(entry, source="container", colony_ml=16, discard_ml=284)
+        colony = deepcopy(jar_of(entry))
+        stale["nps"]["cultures"]["jars"]["c1"]["name"] = "Renamed"
+        self.assertFalse(self.save(entry, stale).errors)
+        jar = jar_of(entry)
+        self.assertEqual((jar["species"], jar["state"], jar["history"], jar["name"]),
+                         ("brine_adult", colony["state"], colony["history"], "Renamed"))
+        self.assertEqual(resolve_view(entry)["colony"]["running"], True)
+
+    def test_a_running_rotifer_vessel_cannot_be_turned_into_the_colony_by_a_save(self):
         entry, _now = entry_with(jars={"c1": rotifer_jar()})
+        edited = deepcopy(entry.options[SETTINGS])
+        edited["nps"]["cultures"]["jars"]["c1"]["species"] = "brine_adult"
+        self.assertFalse(self.save(entry, edited).errors)
+        self.assertEqual(jar_of(entry)["species"], "rotifer_L")
+        self.assertTrue(jar_of(entry)["state"]["startedAt"])
+
+    def test_a_running_colony_survives_a_save_from_before_its_vessel_was_added(self):
+        entry, _now = entry_with(jars={"c1": rotifer_jar()}, container_age=30)
+        stale = deepcopy(entry.options[SETTINGS])
+        added = deepcopy(entry.options[SETTINGS])
+        added["nps"]["cultures"]["jars"]["c2"] = colony_jar()
+        self.save(entry, added)
+        resolve(entry, source="container", colony_ml=16, discard_ml=284)
+        colony = deepcopy(jar_of(entry, "c2"))
+        self.assertFalse(self.save(entry, deepcopy(stale)).errors)
+        self.assertEqual(jar_of(entry, "c2")["history"], colony["history"])
+        # Crashed, it is the owner's to remove, as for every other vessel.
+        call(integration.websocket_cultures_crash, entry, jar_id="c2")
+        self.assertFalse(self.save(entry, deepcopy(stale)).errors)
+        self.assertNotIn("c2", entry.options[SETTINGS]["nps"]["cultures"]["jars"])
+
+    def test_a_client_cannot_plant_or_drop_the_shelf(self):
+        entry, _now = entry_with(jars={"c1": crashed_rotifer_jar()})
         edited = deepcopy(entry.options[SETTINGS])
         edited["nps"]["cultures"]["jars"]["c1"]["species"] = "brine_adult"
         self.save(entry, edited)

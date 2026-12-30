@@ -582,6 +582,7 @@ class OpenReefPanel extends HTMLElement {
 
   _setDirty(dirty = true) {
     this._configDirty = dirty;
+    if (!dirty) this._culturesSpeciesTries = {};
     const saveButton = this.shadowRoot.querySelector("[data-action='save']");
     if (saveButton) saveButton.textContent = dirty ? "Save changes" : "Saved";
     const saveState = this.shadowRoot.querySelector(".save-state");
@@ -3086,8 +3087,19 @@ class OpenReefPanel extends HTMLElement {
           if (kinds.includes("brine") && kinds[0] !== kinds[1]) {
             // A vessel changed to or from the colony starts with no reminders:
             // the old species' chores and their history are not the new one's.
-            this._culturesDropReminders(id);
-            if (kinds[1] === "brine" && /^(Rotifers [A-Z]|Culture( \d+)?)$/.test(jar.name || "")) jar.name = "Brine colony";
+            // Trying the other species and changing back before a save
+            // puts back the name and the reminders the try took.
+            const tries = this._culturesSpeciesTries || (this._culturesSpeciesTries = {});
+            const tried = tries[id];
+            const dropped = this._culturesDropReminders(id);
+            if (tried && tried.species === value) {
+              for (const bucket of ["tasks", "completions"]) Object.assign(this._config.maintenance[bucket] || (this._config.maintenance[bucket] = {}), tried[bucket]);
+              if (jar.name === "Brine colony") jar.name = tried.name;
+              delete tries[id];
+            } else {
+              tries[id] = { species: jar.species, name: jar.name, ...dropped };
+              if (kinds[1] === "brine" && /^(Rotifers [A-Z]|Culture( \d+)?)$/.test(jar.name || "")) jar.name = "Brine colony";
+            }
           }
           jar.species = value;
           // A new species means its own cadence — overrides from the old one
@@ -14079,6 +14091,9 @@ class OpenReefPanel extends HTMLElement {
       ? Math.max(0, Math.round((there - typed) * 10) / 10) : ml(draft.discard);
     const total = Math.round((typed + discard) * 10) / 10;
     const left = Math.round((there - total) * 10) / 10;
+    // What a timed pump leaves behind: too little to type, but old brine all the same.
+    const trace = !!batch.pastWindow && there === 0 && Number(batch.remainingMl) > 0;
+    if (trace) return { fed: 0, colony: 0, discard: 0, total: 0, left: 0, ok: true, line: "", there, trace };
     const ok = total > 0 && (batch.pastWindow ? left === 0 : left >= 0);
     const line = left < 0 ? `That is ${-left} ml more than is there.`
       : batch.pastWindow ? (left > 0 ? `${left} ml still to place.` : `Adds up to ${there} ml.`)
@@ -14139,8 +14154,9 @@ class OpenReefPanel extends HTMLElement {
         fed_ml: sums.fed, colony_ml: sums.colony, discard_ml: sums.discard });
       this._brineResolve = null;
       this._nps.error = "";
-      this._nps.message = [sums.fed ? `${sums.fed} ml fed to the tank` : "", sums.colony ? `${sums.colony} ml grown on` : "",
-        sums.discard ? `${sums.discard} ml thrown away` : ""].filter(Boolean).join(", ") + " — logged.";
+      this._nps.message = sums.trace ? "The trace of old brine is cleared."
+        : [sums.fed ? `${sums.fed} ml fed to the tank` : "", sums.colony ? `${sums.colony} ml grown on` : "",
+          sums.discard ? `${sums.discard} ml thrown away` : ""].filter(Boolean).join(", ") + " — logged.";
       if (this._feedingUi) { this._feedingUi.at = 0; this._feedingLoad(true); }
       if (this._cultures) { this._cultures.at = 0; if (this._culturesEnabled()) this._culturesLoadSummary(true); }
       this._npsLoadSummary(true);
@@ -14157,6 +14173,24 @@ class OpenReefPanel extends HTMLElement {
     const batch = this._brineResolveBatch(draft.source);
     const sums = this._brineResolveSums(draft, batch);
     const where = draft.source === "bottle" ? "the fridge bottle" : "the container";
+    if (sums.trace) {
+      return `
+      <div class="modal">
+        <section class="wizard brine-resolve-dialog">
+          <button class="close" data-action="nps-resolve-close" aria-label="Close">×</button>
+          <div>
+            <p class="eyebrow" style="margin:0;">Where did it go?</p>
+            <h3 style="margin:2px 0;">A trace of old brine in ${esc(where)}</h3>
+            <small class="muted">Under 0.1 ml, past its time. Clear it so the next batch can go in.</small>
+          </div>
+          ${draft.error ? `<small style="color:var(--error-color,#e5484d)">${esc(draft.error)}</small>` : ""}
+          <div class="button-row">
+            <button class="primary compact-button" data-action="nps-resolve-log">Clear it</button>
+            <button class="secondary compact-button" data-action="nps-resolve-close">Cancel</button>
+          </div>
+        </section>
+      </div>`;
+    }
     const row = (key, label, hint, value) => `
       <label class="brine-resolve-row">${esc(label)}<span class="unit"><input type="number" inputmode="decimal" min="0" max="${esc(sums.there)}" step="1" placeholder="0" value="${esc(value)}" data-brine-resolve="${key}"><small class="muted">ml</small></span>${hint ? `<small class="muted">${esc(hint)}</small>` : ""}</label>`;
     const guide = batch.guide || {};
@@ -14753,7 +14787,7 @@ class OpenReefPanel extends HTMLElement {
       ${staleGateLine ? `<div class="feeding-alerts"><small>${staleGateLine}</small></div>` : ""}
       ${this._feedingActions(hatchButtons, ["nps-hand-feed"])}
       ${this._feedingDetails("hatchery-container-care", "Refrigerate, enrich & batch details", `<small>${hatchReservoirLine}</small>${enrichedShelfLine ? `<small>${enrichedShelfLine}</small>` : ""}<div class="button-row">${fridgeButton}</div>${this._feedingActions(hatchButtons, ["nps-enrich"])}`)}
-      ${!containerStale && Number(reservoirSum.remainingMl) > 0 ? this._feedingDetails("hatchery-discard", "Move or throw away brine", `<p>${hatch.resolve?.colony ? "Grow some on in the colony, or log brine you threw away." : "Log brine you threw away."} What you leave keeps its clock.</p>` + '<button class="secondary compact-button" data-action="nps-brine-resolve" data-id="container">Where did it go?</button>') : ""}
+      ${!containerStale && Number(reservoirSum.remainingMl) >= 0.05 ? this._feedingDetails("hatchery-discard", "Move or throw away brine", `<p>${hatch.resolve?.colony ? "Grow some on in the colony, or log brine you threw away." : "Log brine you threw away."} What you leave keeps its clock.</p>` + '<button class="secondary compact-button" data-action="nps-brine-resolve" data-id="container">Where did it go?</button>') : ""}
       ${this._npsHarvestRepairForm(hatch)}
     </article>`;
     return `
@@ -16150,11 +16184,13 @@ const rigSteps = [
   _culturesDropReminders(jarId) {
     const maintenance = this._config.maintenance || {};
     const prefix = `culture_${jarId}_`;
+    const dropped = { tasks: {}, completions: {} };
     for (const bucket of ["tasks", "completions"]) {
       const map = maintenance[bucket];
       if (!map || typeof map !== "object") continue;
-      Object.keys(map).filter((k) => k.startsWith(prefix)).forEach((k) => { delete map[k]; });
+      Object.keys(map).filter((k) => k.startsWith(prefix)).forEach((k) => { dropped[bucket][k] = map[k]; delete map[k]; });
     }
+    return dropped;
   }
 
   // Custom maintenance tasks per jar (evaluation, snooze, notify, history all
@@ -18242,7 +18278,7 @@ const rigSteps = [
         const cnh = csum?.nextHarvest || {};
         // The phyto vessel's line (0.7.207): "Nanno A · day 5 · greening · split in ~2 d · bottle 620 ml, 15 d left".
         const phytoJars = (csum?.jars || []).filter((j) => j.kind === "phyto" && ["establishing", "producing"].includes(j.state?.status));
-        const anyAnimals = (csum?.jars || []).some((j) => j.kind !== "phyto");
+        const anyAnimals = (csum?.jars || []).some((j) => j.kind !== "phyto" && j.kind !== "brine");
         const phytoLines = phytoJars.map((j) => {
           const s = j.state || {};
           const hb = j.homeBottle || {};

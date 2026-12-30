@@ -2610,6 +2610,38 @@ test("a vessel still on its made-up name is renamed with the colony; an owner's 
   assert(await change("Window shelf") === "Window shelf", "an owner's own name is theirs");
 });
 
+test("trying the colony and changing back before saving puts the name and reminders back", async () => {
+  const panel = await culturesPanel();
+  panel._config.maintenance = { tasks: { culture_c1_feed: { label: "Feed Rotifers A" } }, completions: { culture_c1_feed: [{ timestamp: iso(20) }] } };
+  panel._configDirty = false;
+  const handlers = {};
+  panel.shadowRoot = { addEventListener: (type, handler) => { handlers[type] = handler; }, querySelector: () => null, querySelectorAll: () => [] };
+  panel.addEventListener = () => {};
+  panel._attachEvents();
+  const pick = (value) => handlers.change({ target: { dataset: { scope: "nps-culture-jar", id: "c1", field: "species" }, value, type: "select-one" }, type: "change" });
+  pick("brine_adult");
+  assert(panel._config.nps.cultures.jars.c1.name === "Brine colony" && !panel._config.maintenance.tasks.culture_c1_feed, "the try takes the colony's shape");
+  pick("rotifer_L");
+  const jar = panel._config.nps.cultures.jars.c1;
+  assert(jar.species === "rotifer_L" && jar.name === "Rotifers A", JSON.stringify([jar.species, jar.name]));
+  assert(panel._config.maintenance.tasks.culture_c1_feed?.label === "Feed Rotifers A" && panel._config.maintenance.completions.culture_c1_feed?.length === 1, "the reminders and their history come back");
+  // Once saved as the colony, changing back later is a real change, not a try.
+  pick("brine_adult");
+  Object.getPrototypeOf(panel)._setDirty.call(panel, false);   // the harness stubs it; a save calls the real one
+  pick("rotifer_L");
+  assert(!panel._config.maintenance.tasks.culture_c1_feed, "a saved change is not undone by a later one");
+});
+
+test("the Feeding hub's Cultures card does not speak of a rotifer bottle to a colony-only owner", async () => {
+  const restore = freezeTime(NOW);
+  try {
+    const panel = await culturesPanel(colonyConfig(), summaryFixture([colonyJar()]));
+    const hub = panel._hubTab("feeding");
+    const card = hub.slice(hub.indexOf("1 jar running"), hub.indexOf("1 jar running") + 300);
+    assert(hub.includes("1 jar running") && !/rotifer|bottle|harvest (now|in)/i.test(card), `no rotifer bottle or sieve harvest on a colony-only card: ${card}`);
+  } finally { restore(); }
+});
+
 test("colony reminders: look and feed, harvest by size, water change; no restart", async () => {
   const restore = freezeTime(NOW);
   try {
