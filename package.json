@@ -11,7 +11,7 @@
     "lint": "eslint"
   },
   "dependencies": {
-    "chart.js": "^4.6.3",
+    "chart.js": "^4.6.4",
     "clsx": "^2.1.1",
     "date-fns": "^4.4.0",
     "googleapis": "^190.0.0",
