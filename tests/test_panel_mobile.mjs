@@ -397,4 +397,29 @@ test("the page adds only the room its container has not kept", async () => {
   assertEqual(bareHost["--or-held-bottom"], "0px", "no room held at the bottom");
 });
 
+// --- fingers and the keyboard ---------------------------------------------
+
+test("close buttons are 44px on a phone, and the Present cross can be seen", async () => {
+  const css = await sheet();
+  for (const selector of [".close", ".pulse-close", ".pulse-focus-close"]) {
+    const rule = lastPhoneRule(css, selector, "width");
+    assert(rule, `no phone tier sizes ${selector}`);
+    assert(px(rule.body, "width") >= 44 && px(rule.body, "height") >= 44, `${selector} is under 44px on a phone`);
+    assert(/max-height:\s*\d+px\)\s*and\s*\(pointer:\s*coarse\)/.test(rule.query),
+      `${selector}: a phone on its side is wider than the phone tiers, so the tier must also match by height`);
+  }
+  const faint = Number(/opacity:\s*([\d.]+)/.exec(rulesFor(css, ".pulse-close")[0].body)[1]);
+  const phone = Number(/opacity:\s*([\d.]+)/.exec(lastPhoneRule(css, ".pulse-close", "opacity").body)[1]);
+  assert(faint < 0.5, "the wall keeps its faint cross");
+  assert(phone >= 0.8, "on a phone the Present cross is the way out and has to be seen");
+  // Close, Share and Arrange are stacked in one corner: 44px each, and apart.
+  const tops = [".pulse-close", ".pulse-close.pulse-share", ".pulse-close.pulse-arrange"].map((s) => px(rulesFor(css, s)[0].body, "top"));
+  assert(tops[1] - tops[0] >= 50 && tops[2] - tops[1] >= 50, "Share and Arrange must stay clear of the 44px cross above them");
+  assert(px(rulesFor(css, ".diag-full-close")[0].body, "width") >= 44, "the full-screen diagram's cross is 44px everywhere");
+  const beta = await betaSheet();
+  const icon = rulesFor(beta, ".orb-icon");
+  assert(icon.length === 2 && px(icon[1].body, "width") >= 44 && px(icon[1].body, "height") >= 44,
+    "the feedback window's cross must be 44px in a phone rule that comes after the base rule, or the base rule wins");
+});
+
 await runTests();

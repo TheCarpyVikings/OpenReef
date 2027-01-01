@@ -1003,6 +1003,11 @@ class OpenReefBetaFab extends HTMLElement {
         .orb-sent-icon { font-size: 30px; margin: 0; }
         .orb-sent-title { margin: 9px 0 0; font-size: 17px; font-weight: 700; }
         .orb-sent .orb-actions { justify-content: center; }
+        /* Phones, upright or sideways: the same rules as the panel's own.
+           Last in the sheet so that it outranks the rules above. */
+        @media (max-width: 700px), (max-height: 450px) and (pointer: coarse) {
+          .orb-icon { width: 44px; height: 44px; }
+        }
       </style>
     `;
   }

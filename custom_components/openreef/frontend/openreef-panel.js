@@ -39721,6 +39721,13 @@ ${parts.buttons}
          * but no taller than 450px and worked with a finger.
          * ---------------------------------------------------------------- */
         @media (max-width: 700px), (max-height: 450px) and (pointer: coarse) {
+          /* A finger needs 44px to close, go back or leave. */
+          .close, .pulse-close, .pulse-focus-close { width: 44px; height: 44px; }
+          /* The Present cross rests faint for a wall screen; on a phone it is
+             the only way out and has to be seen. */
+          .pulse-close { opacity: .85; }
+          /* The heading beside a window's cross stops short of it. */
+          .close + .section-head, .close + div:not([class]) { padding-right: 40px; }
           /* The nav rail is pinned on a phone, so a bar that pins has to stop
              under it, not behind it. */
           .notice.dirty-bar, .settings-jump { top: calc(58px + var(--or-safe-top)); }
@@ -39730,7 +39737,12 @@ ${parts.buttons}
           .sticky-save-warning + .settings-jump { position: static; }
         }
         @media (max-width: 700px) {
+          .close { top: 8px; right: 8px; }
           .cam-fullscreen-modal .close { top: calc(8px + var(--or-safe-top)); right: calc(8px + var(--or-safe-right)); }
+          .setup-progress { padding-right: 42px; }
+          /* The 44px cross, Share and Arrange keep inside the room the head
+             already leaves them. */
+          .pulse-close { right: 14px; }
         }
       </style>
     `;
