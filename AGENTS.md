@@ -90,6 +90,10 @@ scripts/demo-ha/phone-run --phone all                     # also sideways, Safar
 ```
 - It gives the panel a made-up tank and answers the panel's requests in the browser. It refuses
   any address but the demo's.
+- The made-up tank has long names on purpose: a smart plug's own name can be one word of 50
+  letters, and short names hide what that breaks. `--short-names` turns them off.
+- A strip that is meant to be swiped sideways goes in `SWIPED` in `phone-run-page.js`. Any other
+  box that slides sideways is a fault.
 - A new page, Settings section, setup step, window or Present face goes in
   `scripts/demo-ha/phone-run-surfaces.mjs`; the run fails until it is listed.
 

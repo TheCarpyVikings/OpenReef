@@ -13,6 +13,8 @@
 //   --shots DIR        save a picture of each, with the phone's strips drawn over it
 //   --out FILE         write every finding as JSON
 //   --panel-from REV   serve the panel as it was at a git revision (for before and after)
+//   --short-names      keep the recorded tank's short names. Without it every plug and sensor has
+//                      a long name with nowhere to break, as on a real tank
 //   --desktop          no phone: 1280x800, 1920x1080 and 820x1180, pictures only (needs --shots)
 //   --jobs N           phones run side by side (1 to 3, default 2)
 //
@@ -26,7 +28,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { demoBase, login } from "./lib.mjs";
-import { SURFACES, ALLOWED, KNOWN, madeUp, missing } from "./phone-run-surfaces.mjs";
+import { SURFACES, ALLOWED, KNOWN, longNames, madeUp, missing } from "./phone-run-surfaces.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "../..");
@@ -84,7 +86,7 @@ const DESKTOPS = [
 ];
 
 // ---- arguments ---------------------------------------------------------------------------------
-const args = { phone: null, page: null, shots: null, out: null, panelFrom: null, desktop: false, jobs: 2, list: false, keyboard: true };
+const args = { phone: null, page: null, shots: null, out: null, panelFrom: null, desktop: false, jobs: 2, list: false, shortNames: false, keyboard: true };
 const argv = process.argv.slice(2);
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
@@ -96,6 +98,7 @@ for (let i = 0; i < argv.length; i++) {
   else if (a === "--panel-from") args.panelFrom = value();
   else if (a === "--desktop") args.desktop = true;
   else if (a === "--jobs") args.jobs = Math.max(1, Math.min(3, Number(value()) || 2));
+  else if (a === "--short-names") args.shortNames = true;
   else if (a === "--list") args.list = true;
   else if (a === "--help" || a === "-h") { console.log(usage()); process.exit(0); }
   else die(`unknown option ${a}\n\n${usage()}`);
@@ -137,7 +140,8 @@ const storageState = {
     { name: "dockedSidebar", value: JSON.stringify("auto") },
   ] }],
 };
-const fixtures = madeUp(JSON.parse(fs.readFileSync(path.join(REPO, "site/public/demo/fixtures.json"), "utf8")));
+const recorded = madeUp(JSON.parse(fs.readFileSync(path.join(REPO, "site/public/demo/fixtures.json"), "utf8")));
+const fixtures = args.shortNames ? recorded : longNames(recorded);
 const pageScript = fs.readFileSync(path.join(HERE, "phone-run-page.js"), "utf8");
 const oldFiles = {};
 if (args.panelFrom) {

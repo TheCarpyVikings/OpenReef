@@ -278,6 +278,33 @@ export function madeUp(fixtures) {
 }
 
 /**
+ * The same tank with the names real ones have. Home Assistant names a plug after its maker and
+ * serial number, and an owner names things in full, so a name on a real phone is often one long
+ * word with nowhere to break. The recorded tank's are all short, which hid a page that did not fit.
+ */
+export function longNames(fixtures) {
+  const ID = /\b(sensor|switch|binary_sensor|camera|light|weather|number|input_boolean|input_number)\.([a-z][a-z0-9_]+)\b/g;
+  const long = (text) => text.replace(ID, "$1.smart_switch_0011223344556677889900aabbccddee_$2_outlet_1");
+  const walk = (value) => {
+    if (typeof value === "string") return long(value);
+    if (Array.isArray(value)) return value.map(walk);
+    if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [long(k), walk(v)]));
+    return value;
+  };
+  const fx = walk(fixtures);
+  const cfg = fx.ws["openreef/get_config"].config;
+  const named = (items, field) => { for (const item of Object.values(items || {})) if (item?.[field]) item[field] += " - Saltwater Mixing Station"; };
+  named(cfg.equipment, "label");
+  named(cfg.sensors, "label");
+  for (const items of [cfg.dosing?.channels, cfg.consumables?.products, cfg.maintenance?.tasks, cfg.livestock?.corals,
+    cfg.nps?.cultures?.jars, cfg.feeding?.foods]) { named(items, "label"); named(items, "name"); }
+  // Gear that is switched but not metered, and totals that have a cost of their own.
+  for (const id of ["ato", "skimmer"]) for (const key of ["power_entity_id", "energy_entity_id"]) cfg.equipment[id][key] = "";
+  for (const key of ["daily", "weekly", "monthly"]) cfg.energy[`${key}_cost_entity_id`] = cfg.energy[`${key}_energy_entity_id`];
+  return fx;
+}
+
+/**
  * Run in the page. What the panel has that this list does not open; an empty list is a pass.
  * It reads the panel's own registries, so a new page or section cannot be forgotten quietly.
  */

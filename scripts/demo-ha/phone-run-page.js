@@ -238,6 +238,8 @@
     return /(auto|scroll)/.test(cs.overflowY) && el.scrollHeight > el.clientHeight + 1;
   };
   const scrollsX = (el) => /(auto|scroll)/.test(getComputedStyle(el).overflowX) && el.scrollWidth > el.clientWidth + 1;
+  // The strips that are made to be swiped sideways. Anything else that slides is a fault.
+  const SWIPED = ".tabs, .subnav, .cooling-grid-wrap, .cooling-strip, .report-table-wrap, .feed-overview-chart, .feed-timeline-desktop, [style*=\"overflow-x:auto\"], [style*=\"overflow-x: auto\"]";
   const pageScroller = () => {
     // Home Assistant scrolls the document for a panel; fall back to whatever ancestor scrolls.
     for (let n = parentOf(panel()); n; n = parentOf(n)) if (scrollsY(n)) return n;
@@ -438,13 +440,20 @@
     setAll(0);
     const sideScroll = (lay.kind === "page" ? [document.scrollingElement, pageScroller()] : [lay.el, ...sc])
       .filter((s, i, list) => s && list.indexOf(s) === i && s.scrollWidth > s.clientWidth + 1);
-    if (sideScroll.length) {
-      const wide = all(scope, "*").filter((el) => shown(el) && inLayer(el) && !insideXScroller(el))
-        .map((el) => ({ el, over: Math.round(el.getBoundingClientRect().right - W) }))
+    // A box that is not a strip made to be swiped, and has more in it than its width, is cut off at
+    // its edge. A window that is short enough not to scroll up and down is only seen here.
+    for (const el of all(lay.el, "*")) {
+      if (scrollsX(el) && shown(el) && !el.matches(SWIPED) && !sideScroll.includes(el)) sideScroll.push(el);
+    }
+    if (lay.kind !== "page" && scrollsX(lay.el) && !sideScroll.includes(lay.el)) sideScroll.push(lay.el);
+    for (const box of sideScroll) {
+      const edge = box === document.scrollingElement ? W : box.getBoundingClientRect().right;
+      const wide = all(box === document.scrollingElement ? scope : box, "*").filter((el) => shown(el) && inLayer(el) && (insideXScroller(el) || box) === box)
+        .map((el) => ({ el, over: Math.round(el.getBoundingClientRect().right - edge) }))
         .filter((x) => x.over > 1).sort((a, b) => b.over - a.over);
       // The innermost offenders are the cause; their ancestors only follow.
       const causes = wide.filter((x) => !wide.some((y) => y !== x && x.el.contains(y.el))).slice(0, 4);
-      add("sideways", "error", `slides sideways by ${sideScroll[0].scrollWidth - sideScroll[0].clientWidth}px`, sideScroll[0],
+      add("sideways", "error", `slides sideways by ${box.scrollWidth - box.clientWidth}px`, box,
         causes.map((x) => `${describe(x.el)} +${x.over}px`).join("; "));
     }
 
@@ -485,6 +494,18 @@
       }
     }
     for (const [box, { over, el }] of lost) add("cutoff", "error", `runs off the edge of ${describe(box)}`, el, `${over}px lost`);
+    // Words wider than the box they were given lie over whatever is beside it. Nothing slides and
+    // nothing is cut, so only measuring the words against the box shows it.
+    for (const el of texty) {
+      if (inDrawing(el)) continue;
+      let box = el;
+      while (box && box !== panel() && getComputedStyle(box).display === "inline") box = parentOf(box);
+      const words = wordsBox(el);
+      if (!words || !box || box === panel() || getComputedStyle(box).overflowX !== "visible") continue;
+      const edge = box.getBoundingClientRect();
+      const over = Math.round(Math.max(words.right - edge.right, edge.left - words.left));
+      if (over > 2) add("cutoff", "error", `words spill out of their box`, el, `${over}px over`);
+    }
     // Only the part that is drawn counts: a tile half scrolled out of its list does not touch what lies past the list's edge.
     const clip = (r, d) => ({ left: Math.max(r.left, d.left), top: Math.max(r.top, d.top), right: Math.min(r.right, d.right), bottom: Math.min(r.bottom, d.bottom) });
     const boxes = candidates().map((el) => ({ el, d: drawn(el) })).filter((b) => b.d.share >= 0.5).map((b) => ({ el: b.el, r: clip(inkBox(b.el), b.d) }))
