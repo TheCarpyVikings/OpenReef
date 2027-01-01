@@ -90,7 +90,7 @@ scripts/demo-ha/phone-run --phone all                     # also sideways, Safar
 ```
 - It gives the panel a made-up tank and answers the panel's requests in the browser. It refuses
   any address but the demo's.
-- A new page, Settings section, setup step or Present face goes in
+- A new page, Settings section, setup step, window or Present face goes in
   `scripts/demo-ha/phone-run-surfaces.mjs`; the run fails until it is listed.
 
 ## Agent skills

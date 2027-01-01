@@ -137,6 +137,19 @@
     p._busy = false;
     await p._loadConfig();
     window.__orRun.calls = calls;
+    // One screen may change what is answered to one request, such as a water change that is
+    // running. `change` is handed a copy of the recorded answer, and `again` asks the panel to
+    // fetch it anew. unchange() takes every change away and fetches the recorded answers back.
+    const again = [];
+    window.__orRun.change = async (type, change, reload) => {
+      window.__orRun.answers[type] = (msg) => { const a = ask(msg || {}); change(a); return a; };
+      again.push(reload);
+      await reload(p);
+    };
+    window.__orRun.unchange = async () => {
+      window.__orRun.answers = {};
+      for (const reload of again.splice(0)) await reload(p);
+    };
     return { tank: p._config?.tank?.name, version: p._integrationVersion };
   };
 
@@ -527,6 +540,8 @@
       if (!inLayer(el) || inDrawing(el) || el.clientHeight > 3 || el.scrollHeight < 16 || !el.checkVisibility?.()) continue;
       const cs = getComputedStyle(el);
       if (cs.display === "inline" || !/(auto|scroll|hidden)/.test(cs.overflowY) || !el.getBoundingClientRect().width) continue;
+      // Words kept for a screen reader only are clipped to a dot on purpose.
+      if (cs.clipPath !== "none" || el.offsetWidth <= 1) continue;
       add("hidden", "error", `squeezed to nothing: ${el.scrollHeight}px of content inside cannot be seen`, el);
     }
     if (lay.kind !== "page") {
@@ -535,6 +550,8 @@
       }
       // A finger dragged on this layer must not move the page behind it. That holds when the
       // drag lands in something that scrolls and keeps its overscroll, or the layer refuses drags.
+      // This reads the styles only. On the Chromium phones phone-run.mjs also drags a real
+      // finger across the layer; WebKit here cannot be handed one, so an iPhone has this alone.
       const behind = pageScroller() || document.scrollingElement;
       if (behind && behind.scrollHeight > behind.clientHeight + 1) {
         const leaks = [];
@@ -604,13 +621,19 @@
     const lay = layer();
     for (const s of scrollers(lay)) s.scrollTop = Math.round((s.scrollHeight - s.clientHeight) * frac);
   };
-  const behindScroll = () => (pageScroller() || document.scrollingElement).scrollTop;
+  /** The page behind a layer: how far it is scrolled (and set it, given a figure), and how far it can go. */
+  const behindScroll = (to) => {
+    const s = pageScroller() || document.scrollingElement;
+    if (to != null) s.scrollTop = to;
+    return s.scrollTop;
+  };
+  const behindRoom = () => { const s = pageScroller() || document.scrollingElement; return s.scrollHeight - s.clientHeight; };
 
   window.__orRun = {
     panel, root, deepQuery, deepHit, describe,
     setStrips, readStrips, drawStrips, clearStrips,
     showroom, act, press, openDetails, layer: () => layer().kind,
-    audit, scrollTo, behindScroll, growText,
+    audit, scrollTo, behindScroll, behindRoom, growText,
     answers: {},
   };
 })();

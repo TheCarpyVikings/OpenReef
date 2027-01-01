@@ -6,9 +6,10 @@
 // The made-up tank (site/public/demo/fixtures.json, plus madeUp() below) has every feature
 // switched on, so every page exists. A state that changes a page's shape is its own entry.
 //
-// When the panel gains a page, a settings section, a window or a Present face, add it here.
-// `missing()` at the bottom is run in the page and fails the run-through if the panel has a
-// page, a settings section, a Present face or a window that this list does not open.
+// When the panel gains a page, a settings section, a setup step, a window or a Present face,
+// add it here. `missing()` at the bottom is run in the page and fails the run-through if the
+// panel has a page, a settings section, a setup step or a Present face that this list does not
+// open, or draws a different number of windows than this list was written for.
 
 const page = (id, from, extra = {}) => ({ id: `page:${id}`, from, layer: "page", open: (t) => t.tab(id), ...extra });
 /** The same page with every disclosure on it opened. */
@@ -77,14 +78,35 @@ const present = (id, from, body, extra = {}) => ({
   id: `present:${id}`, from, layer: "pulse", settle: 700,
   open: async (t) => { await t.eval(body); await t.act("open-pulse"); }, ...extra,
 });
-const presentCard = (key, from, face = "datawall", name = key) => ({
-  id: `present-card:${name.replace(/[^a-z0-9]+/gi, "-")}`, from, layer: "pulse-card", settle: 600, shootEnd: true,
+/** `then` runs once the card is open; `first` runs before Present opens. */
+const presentCard = (key, from, face = "datawall", name = key, { first, then } = {}) => ({
+  id: `present-card:${name.replace(/[^a-z0-9+]+/gi, "-")}`, from, layer: "pulse-card", settle: 600, shootEnd: true,
   open: async (t) => {
+    if (first) await first(t);
     await t.eval(`p._pulseDeviceFace = ${JSON.stringify(face)}`);
     await t.act("open-pulse");
     await t.wait(300);
     await t.eval(`p._openPulseFocus(${key.startsWith("=") ? key.slice(1) : JSON.stringify(key)})`);
+    if (then) { await t.wait(200); await then(t); }
   },
+});
+
+// A job that is running, made up in the answers the panel is given. The clock in the page is
+// fixed, so "three minutes ago" stays three minutes ago.
+const at = (minutes) => `new Date(Date.now() + ${minutes} * 60000).toISOString()`;
+const waterChange = (status, more = "") => (t) => t.answer("openreef/awc_summary",
+  `Object.assign(a.state, { status: ${JSON.stringify(status)}, method: "sequential", targetLitres: 12, movedMl: { drain: 4200, fill: 0 }, startedAt: ${at(-3)}, legStartedAt: ${at(-3)}, legEndsAt: ${at(6)}${more} })`,
+  "p._awcLoadSummary()");
+const rodiDraw = (t) => t.answer("openreef/mixing_summary",
+  `a.summary.rodi.draw = { active: true, destination: "store", litres: 20, litresDone: 7.5, minutesLeft: 125, openEnded: false, toFull: false }; a.summary.batch.status = "heating"`,
+  "p._mixingLoadSummary(true)");
+const feedbackView = (view) => ({
+  id: `feedback:window+${view}`, from: `the feedback window once enrolled, its "${view}" view`, layer: "feedback", settle: 500, shootEnd: true,
+  open: (t) => t.eval(`const fab = p.shadowRoot.querySelector("openreef-beta-fab");
+    fab.shadowRoot.querySelector(".orb-fab").click();
+    fab._state = { madeUp: true, enrolled: true, items: [{ id: "1", kind: "bug", title: "The dosing page shows the wrong unit after a save", status: "open", unread: true, createdAt: ${at(-900)}, replies: [] }],
+      announcements: [{ id: "n1", title: "A new beta is out", body: "Thank you for testing. This one tidies the phone layout.", unread: true, publishedAt: ${at(-300)} }], settings: {} };
+    fab._view = ${JSON.stringify(view)}; fab._render();`),
 });
 
 export const SURFACES = [
@@ -111,8 +133,7 @@ export const SURFACES = [
     open: async (t) => { await t.tab("diagram"); await t.act("diagram-full"); } },
   { id: "page:diagram+arrange", from: "Diagram › Arrange", layer: "page", settle: 500,
     open: async (t) => { await t.tab("diagram"); await t.act("diagram-arrange"); } },
-  { id: "page:diagram+card", from: "Diagram › tap a piece of equipment (its card under the drawing)", layer: "page", settle: 500,
-    open: async (t) => { await t.tab("diagram"); await t.eval(`p._openPulseFocus("equip:return_pump")`); } },
+  win("diagram-coral", "Diagram › tap a coral", async (t) => { await t.tab("diagram"); await t.state(`p._coralFocus = ${FIRST.coral}`); }),
   win("camera", "Cameras › tap a camera", async (t) => { await t.tab("cameras"); await t.act("focus-camera", { id: "display" }); }, { settle: 700 }),
   win("camera-fullscreen", "Cameras › tap a camera › Full screen", async (t) => {
     await t.tab("cameras"); await t.act("focus-camera", { id: "display" }); await t.wait(300);
@@ -140,7 +161,7 @@ export const SURFACES = [
   win("species-and-shelf", "NPS › Species & shelf", async (t) => { await t.tab("nps"); await t.act("nps-library-open"); }),
   win("manage-tasks", "Maintenance › Manage tasks", async (t) => { await t.tab("maintenance"); await t.act("maintenance-tasks-open"); }),
   win("mode-confirm", "Mission Control › Feed (the confirmation before a mode switches equipment)", (t) => t.state(`p._modeConfirm = "feed"`)),
-  win("equipment-detail", "Controls or Energy › a device's Details", async (t) => { await t.tab("controls"); await t.act("show-equipment-detail", { id: "return_pump" }); }),
+  win("equipment-detail", "Controls or Energy › a device's Details, and Diagram › tap a device", async (t) => { await t.tab("controls"); await t.act("show-equipment-detail", { id: "return_pump" }); }),
   win("control-confirm", "Controls › a device's switch (the confirmation before it switches)", async (t) => { await t.tab("controls"); await t.state(`p._controlConfirm = "return_pump"`); }),
 
   // ---- windows in the states that change their shape --------------------------------------------
@@ -150,10 +171,45 @@ export const SURFACES = [
     await t.state(`p._config.equipment.return_pump.label = "Main display return pump (left-hand sump chamber, on the smart strip)"; p._controlConfirm = "return_pump"`);
   }),
   win("trend+keyboard-field", "a reading's window with its range picker in use", (t) => t.eval(`p._loadTrend("ph", "7d")`), { settle: 900 }),
+  win("trend+hand-logged", "Manual Tests › a test's Trend (readings logged by hand)", async (t) => { await t.tab("manual"); await t.wait(300); await t.press('[data-action="show-manual-trend"]'); }, { settle: 700 }),
+  win("brine-trace", "Brine hatchery › Empty the container, when only a trace is left", async (t) => {
+    await t.tab("hatchery"); await t.wait(300);
+    await t.state(`p._nps.summary.hatchery.resolve = { container: { remainingMl: 0.04, pastWindow: true, soaking: false } };
+      p._brineResolve = { source: "container", fed: "", colony: "", discard: "", discardTyped: false, eggs: "", eggsInGrams: false, guided: false, error: "", busy: false }`);
+  }),
+
+  // ---- a job running: every Stop ---------------------------------------------------------------
+  { id: "page:awc+running", from: "Water Change while a change is draining (its Stop)", layer: "page",
+    open: async (t) => { await waterChange("draining")(t); await t.tab("awc"); } },
+  { id: "page:awc+paused", from: "Water Change while a change is paused (Resume now, Stop)", layer: "page",
+    open: async (t) => { await waterChange("paused", `, pausedReason: "Paused: the fresh saltwater reservoir reads empty. It resumes by itself when the float clears."`)(t); await t.tab("awc"); } },
+  { id: "page:awc+fault", from: "Water Change after a safety fault (Acknowledge & clear)", layer: "page",
+    open: async (t) => { await waterChange("fault", `, fault: "The leak sensor under the sump went wet during the fill leg.", leakStop: true`)(t); await t.tab("awc"); } },
+  { id: "page:mixing+running", from: "Mixing Station while the RODI unit draws and a batch heats (Stop draw, Stop heating)", layer: "page",
+    open: async (t) => { await rodiDraw(t); await t.tab("mixing"); await t.waitFor('[data-action="mixing-rodi-stop"]'); } },
+  { id: "page:cultures+rodi-draw", from: "Cultures › a jar, while its RODI draw runs (Stop RODI draw)", layer: "page", shootEnd: true,
+    open: async (t) => { await rodiDraw(t); await t.tab("cultures"); await t.wait(400); await t.details(); } },
+
+  // ---- forms that open inside a page -----------------------------------------------------------
+  { id: "page:live+mark", from: "Live Stats › Mark now (the box that names the mark)", layer: "page",
+    open: async (t) => { await t.tab("live"); await t.state(`p._liveMarkOpen = true`); } },
+  { id: "page:feeding+log", from: "Feeding › Log a feed (the form under the buttons)", layer: "page",
+    open: async (t) => { await t.tab("feeding"); await t.wait(400); await t.act("feeding-overview-add"); } },
+  { id: "page:feeding+food", from: "Feeding › Add a food", layer: "page",
+    open: async (t) => { await t.tab("feeding"); await t.wait(400); await t.act("feeding-overview-food"); } },
+  { id: "page:feeding+rotation", from: "Feeding › Set rotation", layer: "page",
+    open: async (t) => { await t.tab("feeding"); await t.wait(400); await t.act("feeding-overview-rotation"); } },
+  { id: "page:maintenance+row-open", from: "Maintenance › tap a job (it opens in place)", layer: "page",
+    open: async (t) => { await t.tab("maintenance"); await t.wait(300); await t.press(".maint-row-main"); } },
+  { id: "page:maintenance+undo", from: "Maintenance, just after logging a job (the note with Undo), with a change not yet saved", layer: "page",
+    open: async (t) => { await t.tab("maintenance"); await t.state(`p._maintenanceNotice = { text: "Logged: clean the skimmer cup. Next due in 7 days.", undo: "made-up" }; p._setDirty(true)`); } },
+  { id: "page:heater+reset", from: "a heater's health card › Heater replaced (the question before it relearns)", layer: "page",
+    open: async (t) => { await t.tab("energy"); await t.wait(400); await t.details(); await t.press('[data-action="heater-reset"]'); } },
 
   // ---- the feedback window ---------------------------------------------------------------------
   { id: "feedback:window", from: "the round feedback button, bottom right of every page", layer: "feedback", settle: 700, shootEnd: true,
     open: (t) => t.eval(`p.shadowRoot.querySelector("openreef-beta-fab").shadowRoot.querySelector(".orb-fab").click()`) },
+  ...["send", "list", "news", "settings"].map(feedbackView),
 
   // ---- Present ---------------------------------------------------------------------------------
   present("data-wall", "Present button, Data Wall face", `p._pulseDeviceFace = "datawall"`),
@@ -176,6 +232,12 @@ export const SURFACES = [
   presentCard("equip:return_pump", "Present, Living Diagram › tap a device", "diagram"),
   presentCard("sensor:temp", "Present › tap a reading"),
   presentCard(`="coral:" + ${FIRST.coral}`, "Present, Living Diagram › tap a coral", "diagram", "coral"),
+  presentCard("modes", "Present › the mode chip › Feed (the plan, with Back and Apply)", "datawall", "modes+plan",
+    { then: (t) => t.act("pulse-mode-pick", { id: "feed" }) }),
+  presentCard("equip:return_pump", "Present, Living Diagram › a device › its switch, pressed once (Tap again to confirm)", "diagram", "equip:return_pump+confirm",
+    { then: (t) => t.state(`p._pulseDiagArm = { id: "return_pump", at: Date.now() }`) }),
+  presentCard("awc-station", "Present, Living Diagram › the water-change station while a change runs (Stop this water change)", "diagram", "awc-station+running",
+    { first: waterChange("draining") }),
 ];
 
 // Findings that are known and accepted, each with its reason. Keep this short: a rule here is
@@ -219,7 +281,7 @@ export function madeUp(fixtures) {
  * Run in the page. What the panel has that this list does not open; an empty list is a pass.
  * It reads the panel's own registries, so a new page or section cannot be forgotten quietly.
  */
-export const missing = ({ pages, settings, steps, faces }) => `(() => {
+export const missing = ({ pages, settings, steps, faces, windows }) => `(() => {
   const p = window.__orRun.panel();
   const out = [];
   const have = (list, known, what) => { for (const id of list) if (!known.includes(id)) out.push(what + " " + id); };
@@ -229,10 +291,13 @@ export const missing = ({ pages, settings, steps, faces }) => `(() => {
   have(p._allSettingsSectionIds(), ${JSON.stringify(settings)}, "settings section");
   have(p._setupSteps(), ${JSON.stringify(steps)}, "setup step");
   have(Object.keys(p._pulseFaces()), ${JSON.stringify(faces)}, "Present face");
+  const drawn = (p.constructor.toString().match(/<div class="modal/g) || []).length;
+  if (drawn !== ${windows}) out.push("different count of pop-up windows (" + drawn + " in its source, ${windows} when this list was written), so a window");
   return out;
 })()`;
-export const KNOWN = { pages: PAGE_IDS, settings: SETTINGS_SECTIONS, steps: SETUP_STEPS, faces: PULSE_FACES };
-// The pop-up windows are counted from the panel's source by tests/test_panel_mobile.mjs.
-export const WINDOW_CLASSES = ["setup-wizard", "live-trend-dialog", "cooling-dialog", "report-dialog", "awc-pumps-dialog",
-  "system-check-dialog", "coral-dialog", "coral-diary-dialog", "coral-checkin-dialog", "coral-feed-dialog", "culture-index-dialog",
-  "brine-resolve-dialog", "nps-library-dialog", "maintenance-tasks-dialog", "confirm-dialog", "detail-dialog", "cam-dialog"];
+// The panel's source draws 22 pop-up windows, and the "window:" entries above open each of them:
+// setup, trend, cooling, report, awc-pumps, system-check, reef-layer, coral-diary, coral-checkin,
+// coral-feed, culture-photo-index, brine-where-did-it-go, brine-trace, species-and-shelf,
+// manage-tasks, mode-confirm, control-confirm, equipment-detail, diagram-coral, camera, recording
+// and feed-session. A new window changes the count: open it above, then change the figure.
+export const KNOWN = { pages: PAGE_IDS, settings: SETTINGS_SECTIONS, steps: SETUP_STEPS, faces: PULSE_FACES, windows: 22 };

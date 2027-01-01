@@ -179,7 +179,9 @@ async function openPhone(phone) {
   await page.clock.setFixedTime(new Date(fixtures.generatedAt));
   const problems = [];
   page.on("pageerror", (err) => problems.push(String(err?.message || err?.stack || JSON.stringify(err) || err).slice(0, 200)));
-  return { browser, context, page, problems };
+  // Only Chromium can be handed a real finger, through its debugging protocol.
+  const finger = phone.engine === "chromium" && !phone.desktop ? await context.newCDPSession(page) : null;
+  return { browser, context, page, problems, finger };
 }
 
 const PANEL = "window.__orRun.panel()";
@@ -213,12 +215,16 @@ async function reset(page) {
     fab?.shadowRoot?.querySelector(".orb-scrim .orb-icon")?.click();
     if (p._pulseActive) p._closePulse();
     for (const key of Object.keys(p)) {
-      if (!/^_(setupOpen|trend|modeConfirm|equipmentDetail|controlConfirm|brineResolve|cameraFocus|recordingFocus|coralFocus|pulseFocus|heaterReset|\w+DialogOpen|coral\w+Open|cultureIndexOpen|liveMarkOpen)$/.test(key)) continue;
+      if (!/^_(setupOpen|trend|modeConfirm|equipmentDetail|controlConfirm|brineResolve|cameraFocus|recordingFocus|coralFocus|pulseFocus|heaterReset|\w+DialogOpen|coral\w+Open|cultureIndexOpen|liveMarkOpen|pulseModePick|pulseDiagArm|maintenanceNotice|maintenanceExpanded)$/.test(key)) continue;
       if (p[key]) p[key] = typeof p[key] === "boolean" ? false : null;
     }
     if (p._report) { p._report.open = false; p._report.error = ""; }
     if (p._feedPlayer) p._feedPlayer.sessionId = "";
     delete p._pulseAlertState;
+    if (p._feedingUi) p._feedingUi.draft = null;
+    const fabEl = p.shadowRoot.querySelector("openreef-beta-fab");
+    if (fabEl?._state?.madeUp) { fabEl._state = null; fabEl._view = "send"; }
+    await window.__orRun.unchange();
     Object.assign(p, { _diagramFull: false, _diagramArranging: false, _cameraFullscreenFallback: false, _pulseDeviceFace: "",
       _settingsSections: {}, _message: "", _error: "", _activeTab: "mission", _busy: false });
     await p._loadConfig();
@@ -240,10 +246,41 @@ const helpers = (page) => ({
   /** Change the panel's own state in the page, then redraw it. */
   state: (body) => page.evaluate(`(() => { const p = ${PANEL}; ${body}; p._render(); })()`),
   eval: (body) => page.evaluate(`(() => { const p = ${PANEL}; ${body} })()`),
+  /** Change what the made-up tank answers to one request until the next screen: `a` is the recorded answer, `reload` fetches it. */
+  answer: (type, body, reload) => page.evaluate(`window.__orRun.change(${JSON.stringify(type)}, (a) => { ${body} }, (p) => ${reload})`),
   details: () => page.evaluate(() => window.__orRun.openDetails()),
   wait: (ms) => sleep(ms),
   waitFor: (selector, timeout = 8000) => page.waitForFunction((s) => window.__orRun.root().querySelector(s), selector, { timeout }),
 });
+
+/**
+ * Drag a real finger up and down a layer, at its middle and at its edge, with the page behind
+ * scrolled part of the way. Returns where a drag moved that page, or "" when none did.
+ */
+async function dragMovesPageBehind(page, finger, phone) {
+  const was = await page.evaluate(() => window.__orRun.behindScroll());
+  const room = await page.evaluate(() => window.__orRun.behindRoom());
+  if (room < 260) return "";
+  let moved = "";
+  for (const [x, where] of [[Math.round(phone.w / 2), "its middle"], [6, "its edge"]]) {
+    for (const dy of [-220, 220]) {
+      const y = Math.round(phone.h / 2);
+      const touch = (yy) => [{ x, y: Math.round(yy), id: 1, radiusX: 8, radiusY: 8, force: 1 }];
+      await page.evaluate(() => window.__orRun.behindScroll(130));
+      await finger.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: touch(y) });
+      for (let i = 1; i <= 10; i++) {
+        await finger.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: touch(y + (dy * i) / 10) });
+        await sleep(16);
+      }
+      await finger.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await sleep(120);
+      const now = await page.evaluate(() => window.__orRun.behindScroll());
+      if (Math.abs(now - 130) > 2 && !moved) moved = `${where} moved the page behind by ${Math.abs(Math.round(now - 130))}px`;
+    }
+  }
+  await page.evaluate((to) => window.__orRun.behindScroll(to), was);
+  return moved;
+}
 
 async function shoot(page, phone, file) {
   await page.evaluate((cutout) => window.__orRun.drawStrips(cutout), phone.cutout || "");
@@ -252,7 +289,7 @@ async function shoot(page, phone, file) {
 }
 
 async function runPhone(phone) {
-  const { browser, page, problems } = await openPhone(phone);
+  const { browser, page, problems, finger } = await openPhone(phone);
   const results = [];
   try {
     const made = await loadPanel(page, phone);
@@ -279,6 +316,10 @@ async function runPhone(phone) {
           entry.layer = res.layer; entry.closers = res.closers; entry.findings = res.findings;
           if (s.layer && res.layer !== s.layer) {
             entry.findings.push({ check: "harness", level: "error", what: `expected a ${s.layer} to be open, found a ${res.layer}`, el: "" });
+          }
+          if (finger && res.layer !== "page") {
+            const moved = await dragMovesPageBehind(page, finger, phone);
+            if (moved) entry.findings.push({ check: "stuck", level: "error", what: `a real finger dragged on ${moved}`, el: "" });
           }
         }
         if (args.shots) {
