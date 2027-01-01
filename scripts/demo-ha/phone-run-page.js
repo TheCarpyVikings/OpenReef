@@ -1,0 +1,616 @@
+// Runs INSIDE the demo page (phone-run.mjs injects it before any page script). It adds
+// window.__orRun: the phone's strips, made-up reef data for the panel, and the measurements.
+// Nothing here talks to Home Assistant: the measurements only read the page, and the made-up
+// data replaces the panel's backend calls with answers held in this page.
+(() => {
+  if (window.__orRun) return;
+
+  // ---- finding things through shadow roots -------------------------------------------------
+  const deepQuery = (root, sel) => {
+    const hit = root.querySelector?.(sel);
+    if (hit) return hit;
+    for (const el of root.querySelectorAll?.("*") || []) {
+      if (el.shadowRoot) {
+        const inner = deepQuery(el.shadowRoot, sel);
+        if (inner) return inner;
+      }
+    }
+    return null;
+  };
+  const panel = () => deepQuery(document, "openreef-panel");
+  const root = () => panel().shadowRoot;
+  /** What is really drawn at a point, looking inside every shadow root. */
+  const deepHit = (x, y) => {
+    let el = document.elementFromPoint(x, y);
+    for (;;) {
+      const inner = el?.shadowRoot?.elementFromPoint(x, y);
+      if (!inner || inner === el) return el;
+      el = inner;
+    }
+  };
+  const parentOf = (el) => el.parentElement || el.getRootNode()?.host || null;
+  const containsDeep = (outer, inner) => {
+    for (let n = inner; n; n = parentOf(n)) if (n === outer) return true;
+    return false;
+  };
+
+  // ---- the strips ----------------------------------------------------------------------------
+  // Home Assistant's phone app writes these four properties on the root element; its own pages
+  // read them through --safe-area-inset-*. The test browsers have no strips, so we write them.
+  let strips = { top: 0, right: 0, bottom: 0, left: 0 };
+  const applyStrips = () => {
+    const el = document.documentElement;
+    if (!el) return false;
+    for (const side of ["top", "right", "bottom", "left"]) {
+      el.style.setProperty(`--app-safe-area-inset-${side}`, `${strips[side]}px`);
+    }
+    return true;
+  };
+  const setStrips = (next) => {
+    strips = { ...strips, ...next };
+    if (!applyStrips()) {
+      new MutationObserver((_, obs) => { if (applyStrips()) obs.disconnect(); }).observe(document, { childList: true });
+    }
+  };
+  /** What the panel itself resolves for Home Assistant's four values (proof the strips arrive). */
+  const readStrips = () => {
+    const cs = getComputedStyle(panel());
+    const out = {};
+    for (const side of ["top", "right", "bottom", "left"]) out[side] = cs.getPropertyValue(`--safe-area-inset-${side}`).trim();
+    return out;
+  };
+  /** Draw the strips over the page for a picture. pointer-events:none keeps hit tests honest. */
+  const drawStrips = (cutout) => {
+    document.getElementById("or-run-strips")?.remove();
+    const host = document.createElement("div");
+    host.id = "or-run-strips";
+    host.style.cssText = "position:fixed;inset:0;z-index:2147483647;pointer-events:none;";
+    const band = (css) => {
+      const b = document.createElement("div");
+      b.style.cssText = `position:absolute;background:rgba(255,45,85,.38);outline:1px solid rgba(255,45,85,.9);${css}`;
+      host.appendChild(b);
+    };
+    if (strips.top) band(`left:0;right:0;top:0;height:${strips.top}px;`);
+    if (strips.bottom) band(`left:0;right:0;bottom:0;height:${strips.bottom}px;`);
+    if (strips.left) band(`left:0;top:0;bottom:0;width:${strips.left}px;`);
+    if (strips.right) band(`right:0;top:0;bottom:0;width:${strips.right}px;`);
+    if (cutout) {
+      const c = document.createElement("div");
+      c.style.cssText = `position:absolute;background:#000;${cutout}`;
+      host.appendChild(c);
+    }
+    document.body.appendChild(host);
+  };
+  const clearStrips = () => document.getElementById("or-run-strips")?.remove();
+
+  // ---- made-up reef data ---------------------------------------------------------------------
+  // The demo Home Assistant has six fake switches and ten fake sensors. For every feature it has
+  // no data for, the panel is handed recorded answers instead (the marketing site's showroom
+  // tank). From then on the panel's backend calls are answered here and never leave the page, so
+  // no button can switch anything, fake or not.
+  const clone = (v) => JSON.parse(JSON.stringify(v));
+  const showroom = async (fx) => {
+    const p = panel();
+    const recorded = [
+      ...Object.entries(fx.ws).map(([type, payload]) => ({ type, params: {}, payload })),
+      ...(fx.asked || []),
+    ];
+    const ask = (msg) => {
+      const { type, ...question } = msg;
+      const ignored = fx.ignore?.[type] || [];
+      const found = recorded.find((entry) => entry.type === type
+        && Object.entries(entry.params).every(([k, v]) => question[k] === v)
+        && Object.keys(question).every((k) => k in entry.params || ignored.includes(k) || k === "quiet"))
+        || recorded.find((entry) => entry.type === type);
+      return found && clone(found.payload);
+    };
+    const calls = { answered: new Set(), refused: new Set() };
+    const fake = async (msg) => {
+      const answer = window.__orRun.answers?.[msg?.type]?.(msg) ?? ask(msg || {});
+      if (answer === undefined) {
+        calls.refused.add(msg?.type);
+        throw new Error("Phone run-through: nothing recorded for this, so nothing changed.");
+      }
+      calls.answered.add(msg.type);
+      return answer;
+    };
+    const wrap = (hass) => ({
+      ...hass,
+      states: { ...hass.states, ...fx.states },
+      callWS: fake,
+      callService: async () => undefined,
+      callApi: async () => { throw new Error("Phone run-through: nothing recorded for this."); },
+      connection: {
+        sendMessagePromise: fake,
+        subscribeMessage: async () => () => {},
+        subscribeEvents: async () => () => {},
+        addEventListener() {}, removeEventListener() {},
+      },
+    });
+    const own = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(p), "hass");
+    Object.defineProperty(p, "hass", {
+      configurable: true,
+      get: () => p._hass,
+      set(next) { own.set.call(p, wrap(next)); },
+    });
+    p.hass = p._hass;
+    p._busy = false;
+    await p._loadConfig();
+    window.__orRun.calls = calls;
+    return { tank: p._config?.tank?.name, version: p._integrationVersion };
+  };
+
+  // ---- driving the panel ---------------------------------------------------------------------
+  /** Press a data-action the way the panel's own click handler hears it. */
+  const act = (action, data = {}) => {
+    const b = document.createElement("button");
+    b.dataset.action = action;
+    for (const [k, v] of Object.entries(data)) b.dataset[k] = v;
+    b.style.display = "none";
+    root().appendChild(b);
+    b.click();
+    b.remove();
+  };
+  /** Click the first element in the panel that matches. Returns false when there is none. */
+  const press = (selector, index = 0) => {
+    const el = root().querySelectorAll(selector)[index];
+    if (!el) return false;
+    el.click();
+    return true;
+  };
+  const openDetails = (scope) => {
+    let n = 0;
+    for (const d of (scope || root()).querySelectorAll("details:not([open])")) { d.open = true; n++; }
+    return n;
+  };
+
+  // ---- the measurements ----------------------------------------------------------------------
+  const CLOSER_TEXT = /^(✕|×|x|close|back|cancel|save|save settings|stop|done|exit|dismiss|not now|keep|discard|confirm|←.*|‹.*)$/i;
+  const CLOSER_ACTION = /(^|-)(close|cancel|exit|dismiss|back|prev|save|stop|abort|confirm)(-|$)/;
+  // Actions that switch equipment, or start and stop a job that runs pumps.
+  const SWITCH_ACTIONS = new Set(["toggle-equipment", "confirm-toggle-equipment", "toggle-armed", "set-mode", "apply-mode",
+    "pulse-mode-pick", "pulse-mode-apply", "awc-run", "awc-abort", "awc-resume", "awc-cal-run", "awc-focus-run",
+    "doser-dose-now", "doser-prime", "doser-cal-run", "doser-verify-dose", "doser-resume",
+    "mixing-start", "mixing-abort", "mixing-stir-now", "mixing-rodi-draw", "mixing-rodi-fill", "mixing-rodi-stop",
+    "mixing-cal-start", "mixing-cal-stop", "cultures-rodi-draw", "cultures-rodi-stop", "cooling-dehum", "cooling-vent",
+    "nps-enrich-dose", "nps-enrich-second-dose", "nps-timeline-dosenow", "spawn-exec-resume"]);
+
+  const describe = (el) => {
+    if (!el) return "(nothing)";
+    const cls = typeof el.className === "string" && el.className.trim()
+      ? "." + el.className.trim().split(/\s+/).slice(0, 3).join(".") : "";
+    const action = el.dataset?.action ? `[${el.dataset.action}]` : "";
+    const text = (el.getAttribute?.("aria-label") || el.textContent || el.getAttribute?.("placeholder") || "")
+      .replace(/\s+/g, " ").trim().slice(0, 28);
+    return `${el.localName}${cls}${action}${text ? ` "${text}"` : ""}`;
+  };
+
+  const layer = () => {
+    const r = root();
+    const scrim = r.querySelector("openreef-beta-fab")?.shadowRoot?.querySelector(".orb-scrim");
+    if (scrim) return { kind: "feedback", el: scrim };
+    const pulse = r.querySelector(".pulse-root");
+    if (pulse) {
+      const focus = pulse.querySelector(".pulse-focus");
+      return focus ? { kind: "pulse-card", el: focus } : { kind: "pulse", el: pulse };
+    }
+    const full = r.querySelector(".panel.diagram-stage.is-full");
+    if (full) return { kind: "fullscreen", el: full };
+    const modals = r.querySelectorAll(".modal");
+    if (modals.length) return { kind: "window", el: modals[modals.length - 1] };
+    return { kind: "page", el: r.querySelector(".page") || r };
+  };
+
+  const all = (scope, sel) => {
+    const out = [...scope.querySelectorAll(sel)];
+    for (const el of scope.querySelectorAll("*")) if (el.shadowRoot) out.push(...all(el.shadowRoot, sel));
+    return out;
+  };
+  const shown = (el) => {
+    if (!el.getClientRects().length) return false;
+    // What sits inside a closed disclosure still has a box in today's browsers, but is not drawn.
+    if (el.checkVisibility && !el.checkVisibility()) return false;
+    for (let d = el.closest?.("details:not([open])"); d; d = d.parentElement?.closest("details:not([open])")) {
+      if (!(el.closest("summary")?.parentElement === d)) return false;
+    }
+    const cs = getComputedStyle(el);
+    if (cs.visibility === "hidden" || cs.pointerEvents === "none" && el.localName !== "h1" && el.localName !== "h2" && el.localName !== "h3") return false;
+    const r = el.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) return false;
+    for (let n = el; n; n = parentOf(n)) if (Number(getComputedStyle(n).opacity) === 0) return false;
+    return true;
+  };
+  const scrollsY = (el) => {
+    const cs = getComputedStyle(el);
+    return /(auto|scroll)/.test(cs.overflowY) && el.scrollHeight > el.clientHeight + 1;
+  };
+  const scrollsX = (el) => /(auto|scroll)/.test(getComputedStyle(el).overflowX) && el.scrollWidth > el.clientWidth + 1;
+  const pageScroller = () => {
+    // Home Assistant scrolls the document for a panel; fall back to whatever ancestor scrolls.
+    for (let n = parentOf(panel()); n; n = parentOf(n)) if (scrollsY(n)) return n;
+    return document.scrollingElement;
+  };
+  const scrollers = (lay) => {
+    const list = all(lay.el, "*").filter(scrollsY);
+    if (scrollsY(lay.el)) list.unshift(lay.el);
+    if (lay.kind === "page") list.unshift(pageScroller());
+    return list;
+  };
+  const pinnedBy = (el, stop) => {
+    for (let n = el; n && n !== stop; n = parentOf(n)) {
+      const cs = getComputedStyle(n);
+      if (cs.position === "fixed") return n;
+      // A sticky bar is pinned only while it is held at its offset; before that it scrolls with the page.
+      if (cs.position === "sticky" && Math.abs(n.getBoundingClientRect().top - (parseFloat(cs.top) || 0)) < 1.5) return n;
+    }
+    return null;
+  };
+  const insideXScroller = (el) => {
+    for (let n = parentOf(el); n; n = parentOf(n)) if (scrollsX(n)) return n;
+    return null;
+  };
+  const inDrawing = (el) => el.namespaceURI === "http://www.w3.org/2000/svg";
+  const isCloser = (el) => {
+    if (!el.matches("button, a, [role=button], [data-action]")) return false;
+    const text = (el.textContent || "").replace(/\s+/g, " ").trim();
+    const label = el.getAttribute("aria-label") || el.getAttribute("title") || "";
+    return el.matches(".close, .pulse-close, .diag-full-close, .orb-icon")
+      || CLOSER_ACTION.test(el.dataset.action || "")
+      || (CLOSER_TEXT.test(text) && !(text.toLowerCase() === "done" && el.closest(".page"))) || /^(close|back|cancel|exit)/i.test(label);
+  };
+  const isSwitch = (el) => el.matches("button, [role=button], [data-action], input[type=checkbox]")
+    && (SWITCH_ACTIONS.has(el.dataset.action || "") || el.closest?.(".control-switch, .arm-switch") != null);
+  /** The box a finger actually presses: a checkbox or radio is pressed through its label. */
+  const pressBox = (el) => {
+    if (el.matches("input[type=checkbox], input[type=radio]")) {
+      const label = el.closest("label");
+      if (label) return label.getBoundingClientRect();
+    }
+    return el.getBoundingClientRect();
+  };
+  const textLines = (el) => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const tops = new Set();
+    for (const r of range.getClientRects()) if (r.width > 1) tops.add(Math.round(r.top / 4));
+    return tops.size;
+  };
+
+  /**
+   * Measure whatever is open. `opts.keyboard` is the height the on-screen keyboard takes off
+   * the bottom (the caller has already shortened the page by it on Android-style phones).
+   */
+  const audit = (opts = {}) => {
+    const findings = [];
+    const add = (check, level, what, el, extra = "") => findings.push({
+      check, level, what, el: el ? describe(el) : "", extra,
+    });
+    const lay = layer();
+    const W = window.innerWidth;
+    const H = window.innerHeight;
+    const clear = { top: strips.top, bottom: H - strips.bottom, left: strips.left, right: W - strips.right };
+    const INTERACTIVE = "button, a[href], input:not([type=hidden]), select, textarea, summary, [role=button], [data-action], [tabindex]:not([tabindex='-1'])";
+    const HEADING = "h1, h2, h3";
+    const scope = lay.kind === "page" ? root() : lay.el;
+    const inLayer = (el) => lay.kind === "page"
+      ? !el.closest?.(".modal, .pulse-root") : true;
+    // A backdrop that closes the layer fills the screen behind it; its middle is the layer itself.
+    const backdrop = (el) => {
+      const r = el.getBoundingClientRect(); const strips = readStrips(); const px = (side) => parseFloat(strips[side]) || 0;
+      return r.width >= (W - px("left") - px("right")) * 0.9 && r.height >= (H - px("top") - px("bottom")) * 0.9;
+    };
+    const candidates = () => all(scope, `${INTERACTIVE}, ${HEADING}`).filter((el) => shown(el) && inLayer(el) && !backdrop(el));
+    /** The words of a heading, not the full-width box it sits in. */
+    const inkBox = (el) => {
+      if (!el.matches(HEADING)) return el.getBoundingClientRect();
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const rects = [...range.getClientRects()].filter((r) => r.width > 1);
+      if (!rects.length) return el.getBoundingClientRect();
+      const left = Math.min(...rects.map((r) => r.left)); const top = Math.min(...rects.map((r) => r.top));
+      const right = Math.max(...rects.map((r) => r.right)); const bottom = Math.max(...rects.map((r) => r.bottom));
+      return { left, top, right, bottom, width: right - left, height: bottom - top };
+    };
+    const sc = scrollers(lay);
+    const saved = sc.map((s) => [s, s.scrollTop, s.scrollLeft]);
+    const setAll = (frac) => { for (const s of sc) s.scrollTop = Math.round((s.scrollHeight - s.clientHeight) * frac); };
+
+    const stripOf = (r) => {
+      const cx = r.left + r.width / 2;
+      const cy = r.top + r.height / 2;
+      if (cy < clear.top && r.bottom > 0) return "top";
+      if (cy > clear.bottom && r.top < H) return "bottom";
+      if (cx < clear.left && r.right > 0) return "left";
+      if (cx > clear.right && r.left < W) return "right";
+      return "";
+    };
+    /** The part of a box that is really drawn: what is left after every scrolling ancestor clips it. */
+    const drawn = (el) => {
+      const r = el.getBoundingClientRect();
+      let box = { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+      for (let n = parentOf(el); n && n !== document.documentElement; n = parentOf(n)) {
+        const cs = getComputedStyle(n);
+        if (cs.overflowX === "visible" && cs.overflowY === "visible") continue;
+        const c = n.getBoundingClientRect();
+        box = { left: Math.max(box.left, c.left), top: Math.max(box.top, c.top), right: Math.min(box.right, c.right), bottom: Math.min(box.bottom, c.bottom) };
+      }
+      const width = Math.max(0, box.right - box.left); const height = Math.max(0, box.bottom - box.top);
+      return { ...box, width, height, share: r.width * r.height ? (width * height) / (r.width * r.height) : 0 };
+    };
+    const hitOk = (el) => {
+      const r = drawn(el);
+      const x = Math.min(Math.max(r.left + r.width / 2, 1), W - 1);
+      const y = Math.min(Math.max(r.top + r.height / 2, 1), H - 1);
+      const got = deepHit(x, y);
+      if (!got) return { ok: false, by: null };
+      if (got === el || containsDeep(el, got)) return { ok: true };
+      // A label hands its press to the box inside it, and a heading is only read.
+      const label = got.closest?.("label");
+      if (label && label.contains(el)) return { ok: true };
+      if (containsDeep(got, el) && !got.matches(INTERACTIVE)) return { ok: true };
+      return { ok: false, by: got };
+    };
+
+    // 1. Hidden or unreachable. Bring each thing to the middle of the screen, as a thumb would,
+    //    and ask the page what is really there.
+    const seen = new Set();
+    for (const el of candidates()) {
+      if (el.disabled) continue;
+      el.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+      const r = el.getBoundingClientRect();
+      const key = describe(el);
+      const offScreen = r.bottom <= 0 || r.top >= H || r.right <= 0 || r.left >= W;
+      if (offScreen) {
+        if (insideXScroller(el)) continue;
+        if (!seen.has("off" + key)) add("hidden", "error", "cannot be brought onto the screen", el, `at ${Math.round(r.left)},${Math.round(r.top)}`);
+        seen.add("off" + key);
+        continue;
+      }
+      const strip = stripOf(r);
+      if (strip && !(insideXScroller(el) && (strip === "left" || strip === "right"))) {
+        if (!seen.has("strip" + key)) add("hidden", "error", `stays under the ${strip} strip`, el, `box ${Math.round(r.left)},${Math.round(r.top)} ${Math.round(r.width)}x${Math.round(r.height)}`);
+        seen.add("strip" + key);
+        continue;
+      }
+      // A heading is only read; a spot in a drawing is pressed on its own shape, not its box.
+      if (el.matches(HEADING) || inDrawing(el)) continue;
+      const hit = hitOk(el);
+      if (!hit.ok && !seen.has("cover" + key)) {
+        add("hidden", "error", `covered by ${describe(hit.by)}`, el);
+        seen.add("cover" + key);
+      }
+    }
+
+    // The same again at the top, the middle and the end, for what does not move with the page
+    // (a cross pinned to a corner, a sticky bar) and for what the page starts and ends with.
+    const closers = new Map();
+    for (const [name, frac] of [["top", 0], ["middle", 0.5], ["end", 1]]) {
+      setAll(frac);
+      for (const el of candidates()) {
+        const r = el.getBoundingClientRect();
+        if (r.bottom <= 0 || r.top >= H) continue;
+        // Scrolled most of the way out of an inner list: not on show, so nothing to press yet.
+        if (drawn(el).share < 0.5) continue;
+        const pin = pinnedBy(el, lay.kind === "page" ? null : lay.el);
+        const still = pin || !sc.some((s) => s === document.scrollingElement || containsDeep(s, el));
+        const strip = stripOf(r);
+        const sideways = strip === "left" || strip === "right";
+        const atEdge = (name === "top" && strip === "top") || (name === "end" && strip === "bottom");
+        if (strip && (still || atEdge || sideways) && !(sideways && insideXScroller(el))) {
+          // One finding for a pinned bar, not one for each button in it.
+          const owner = pin && pin !== el ? pin : el;
+          const key = `strip${strip}${describe(owner)}`;
+          const pb = owner.getBoundingClientRect();
+          if (!seen.has(key) && !seen.has(`strip${describe(el)}`)) add("hidden", "error", `${pin ? "pinned " : ""}under the ${strip} strip with the page at its ${name}`, owner, `box ${Math.round(pb.left)},${Math.round(pb.top)} ${Math.round(pb.width)}x${Math.round(pb.height)}`);
+          seen.add(key);
+        } else if (still && !el.matches(HEADING) && !el.disabled && !inDrawing(el)) {
+          const hit = hitOk(el);
+          const key = `pin${describe(el)}`;
+          if (!hit.ok && !seen.has(key)) {
+            add("hidden", "error", `pinned, and covered by ${describe(hit.by)} with the page at its ${name}`, el);
+            seen.add(key);
+          }
+        }
+        if (isCloser(el)) {
+          const c = closers.get(describe(el)) || { el, states: [] };
+          if (!strip && (el.disabled || hitOk(el).ok)) c.states.push(name);
+          closers.set(describe(el), c);
+        }
+      }
+    }
+    if (lay.kind !== "page" && closers.size === 0) add("hidden", "error", "nothing on this layer closes it", lay.el);
+
+    // 2. Sideways.
+    setAll(0);
+    const sideScroll = (lay.kind === "page" ? [document.scrollingElement, pageScroller()] : [lay.el, ...sc])
+      .filter((s, i, list) => s && list.indexOf(s) === i && s.scrollWidth > s.clientWidth + 1);
+    if (sideScroll.length) {
+      const wide = all(scope, "*").filter((el) => shown(el) && inLayer(el) && !insideXScroller(el))
+        .map((el) => ({ el, over: Math.round(el.getBoundingClientRect().right - W) }))
+        .filter((x) => x.over > 1).sort((a, b) => b.over - a.over);
+      // The innermost offenders are the cause; their ancestors only follow.
+      const causes = wide.filter((x) => !wide.some((y) => y !== x && x.el.contains(y.el))).slice(0, 4);
+      add("sideways", "error", `slides sideways by ${sideScroll[0].scrollWidth - sideScroll[0].clientWidth}px`, sideScroll[0],
+        causes.map((x) => `${describe(x.el)} +${x.over}px`).join("; "));
+    }
+
+    // 3. Cut off or overlapping.
+    const texty = all(scope, "button, strong, b, span, small, h1, h2, h3, h4, p, label, td, th, a, em, div")
+      .filter((el) => shown(el) && inLayer(el) && el.childElementCount === 0 && (el.textContent || "").trim());
+    for (const el of texty) {
+      const cs = getComputedStyle(el);
+      const text = el.textContent.replace(/\s+/g, " ").trim();
+      if (/(hidden|clip)/.test(cs.overflowX) && el.scrollWidth > el.clientWidth + 1) {
+        const dots = cs.textOverflow === "ellipsis";
+        add("cutoff", dots ? "note" : "error", dots ? "shortened with …" : "words cut off at the edge", el, `${el.scrollWidth - el.clientWidth}px lost`);
+      }
+      // A reading and its unit belong on one line.
+      if (text.length <= 14 && /^[<>~≈±+−-]?\s?\d[\d.,:]*\s?[^\d\s]{0,6}$/.test(text) && textLines(el) > 1) {
+        // In a sentence the words wrap where they fall; only a space that does not break would hold them,
+        // which is wording and not layout. A reading that stands alone is the fault.
+        const inSentence = getComputedStyle(el).display === "inline" && (el.parentElement?.textContent || "").trim().length > text.length + 12;
+        add("cutoff", inSentence ? "note" : "error", `a number or its unit wraps onto a second line${inSentence ? ", in a sentence" : ""}`, el);
+      }
+      if (el.localName === "button" && textLines(el) > 2) add("cutoff", "note", "button label on three or more lines", el);
+    }
+    // Only the part that is drawn counts: a tile half scrolled out of its list does not touch what lies past the list's edge.
+    const clip = (r, d) => ({ left: Math.max(r.left, d.left), top: Math.max(r.top, d.top), right: Math.min(r.right, d.right), bottom: Math.min(r.bottom, d.bottom) });
+    const boxes = candidates().map((el) => ({ el, d: drawn(el) })).filter((b) => b.d.share >= 0.5).map((b) => ({ el: b.el, r: clip(inkBox(b.el), b.d) }))
+      .filter((b) => b.r.bottom > 0 && b.r.top < H);
+    for (let i = 0; i < boxes.length; i++) {
+      for (let j = i + 1; j < boxes.length; j++) {
+        const a = boxes[i]; const b = boxes[j];
+        if (containsDeep(a.el, b.el) || containsDeep(b.el, a.el)) continue;
+        // A drawing's spots sit where the drawing puts them, and a floating button passes over
+        // the page as it scrolls: the press test above says whether either is ever in the way.
+        if (inDrawing(a.el) || inDrawing(b.el)) continue;
+        if (Boolean(pinnedBy(a.el, null)) !== Boolean(pinnedBy(b.el, null))) continue;
+        // Words in a sentence that wrap: each one's box spans both lines though the words never touch.
+        if ([a.el, b.el].some((el) => getComputedStyle(el).display === "inline" && el.getClientRects().length > 1)) continue;
+        const ox = Math.min(a.r.right, b.r.right) - Math.max(a.r.left, b.r.left);
+        const oy = Math.min(a.r.bottom, b.r.bottom) - Math.max(a.r.top, b.r.top);
+        if (ox > 4 && oy > 4) {
+          const key = `lap${describe(a.el)}${describe(b.el)}`;
+          if (!seen.has(key)) add("overlap", "error", `overlaps ${describe(b.el)} by ${Math.round(ox)}x${Math.round(oy)}px`, a.el);
+          seen.add(key);
+        }
+      }
+    }
+
+    // 4. Too small or too close.
+    const pressables = candidates().filter((el) => !el.matches(HEADING) && !el.matches("summary") || el.matches("summary"))
+      .filter((el) => el.matches(INTERACTIVE));
+    const small = [];
+    for (const el of pressables) {
+      const r = pressBox(el);
+      // offsetWidth is the size as laid out: a card that is still easing in is drawn a few percent smaller for a moment.
+      const min = Math.round(Math.min(Math.max(r.width, el.offsetWidth || 0), Math.max(r.height, el.offsetHeight || 0)) * 10) / 10;
+      const vital = isCloser(el) || isSwitch(el);
+      if (vital && min < 43.5) { // half a pixel of grace: a card that is still easing in measures 43.9
+        const key = `small${describe(el)}`;
+        if (!seen.has(key)) add("small", "error", `${isSwitch(el) ? "switches equipment" : "closes, goes back or saves"}, but is ${Math.round(r.width)}x${Math.round(r.height)}px`, el);
+        seen.add(key);
+      } else if (!vital && min < 32 && !el.matches("input[type=range], a[href]")) small.push({ el, min, r });
+    }
+    if (small.length) {
+      small.sort((a, b) => a.min - b.min);
+      const kinds = new Map();
+      for (const s of small) {
+        const key = describe(s.el).replace(/ ".*$/, "");
+        if (!kinds.has(key)) kinds.set(key, { ...s, n: 0 });
+        kinds.get(key).n++;
+      }
+      for (const [key, s] of [...kinds].slice(0, 12)) {
+        add("small", "note", `${Math.round(s.r.width)}x${Math.round(s.r.height)}px to press (${s.n} like it)`, s.el, key);
+      }
+    }
+    const switches = pressables.filter(isSwitch).map((el) => ({ el, r: pressBox(el) }));
+    for (let i = 0; i < switches.length; i++) {
+      for (let j = i + 1; j < switches.length; j++) {
+        const a = switches[i]; const b = switches[j];
+        if (containsDeep(a.el, b.el) || containsDeep(b.el, a.el)) continue;
+        const gx = Math.max(a.r.left, b.r.left) - Math.min(a.r.right, b.r.right);
+        const gy = Math.max(a.r.top, b.r.top) - Math.min(a.r.bottom, b.r.bottom);
+        const sameRow = gy < 0 && gx >= 0;
+        const sameCol = gx < 0 && gy >= 0;
+        if ((sameRow && gx < 6) || (sameCol && gy < 6)) {
+          const key = `close${describe(a.el)}${describe(b.el)}`;
+          if (!seen.has(key)) add("small", "error", `only ${Math.round(sameRow ? gx : gy)}px from ${describe(b.el)}; a slip switches the wrong one`, a.el);
+          seen.add(key);
+        }
+      }
+    }
+
+    // 5. Stuck.
+    // A box that scrolls, squeezed to no height: everything inside it is there and cannot be seen.
+    for (const el of all(scope, "*")) {
+      if (!inLayer(el) || inDrawing(el) || el.clientHeight > 3 || el.scrollHeight < 16 || !el.checkVisibility?.()) continue;
+      const cs = getComputedStyle(el);
+      if (cs.display === "inline" || !/(auto|scroll|hidden)/.test(cs.overflowY) || !el.getBoundingClientRect().width) continue;
+      add("hidden", "error", `squeezed to nothing: ${el.scrollHeight}px of content inside cannot be seen`, el);
+    }
+    if (lay.kind !== "page") {
+      if (sc.length > 1 && sc.some((a) => sc.some((b) => a !== b && a.contains(b)))) {
+        add("stuck", "error", "two scrolling areas, one inside the other", sc[0], sc.map(describe).join(" > "));
+      }
+      // A finger dragged on this layer must not move the page behind it. That holds when the
+      // drag lands in something that scrolls and keeps its overscroll, or the layer refuses drags.
+      const behind = pageScroller() || document.scrollingElement;
+      if (behind && behind.scrollHeight > behind.clientHeight + 1) {
+        const leaks = [];
+        for (const [x, y, where] of [[W / 2, H / 2, "its middle"], [3, H / 2, "its edge"]]) {
+          let held = false;
+          for (let n = deepHit(x, y); n; n = parentOf(n)) {
+            const cs = getComputedStyle(n);
+            if (scrollsY(n) && /(contain|none)/.test(cs.overscrollBehaviorY)) { held = true; break; }
+            if (cs.touchAction === "none" || cs.touchAction === "pan-x") { held = true; break; }
+            if (n === lay.el) break;
+          }
+          if (!held) leaks.push(where);
+        }
+        if (leaks.length) add("stuck", "error", `a drag on ${leaks.join(" or ")} scrolls the page behind instead`, lay.el);
+      }
+      const box = (lay.el.querySelector(".wizard, .orb-sheet, .pulse-focus-card") || lay.el).getBoundingClientRect();
+      if (!sc.length && (box.height > H + 1 || box.bottom > H + 1 || box.top < -1)) {
+        add("stuck", "error", `taller than the phone (${Math.round(box.height)}px in ${H}px) and does not scroll`, lay.el);
+      }
+    }
+
+    // 6. Zooming. An iPhone zooms in on any box whose text is under 16px, and stays zoomed.
+    const boxesSeen = new Set();
+    for (const el of all(scope, "input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=range]):not([type=color]):not([type=file]):not([type=button]):not([type=submit]), select, textarea")) {
+      if (!shown(el) || !inLayer(el)) continue;
+      const size = parseFloat(getComputedStyle(el).fontSize);
+      const key = describe(el).replace(/ ".*$/, "");
+      if (size < 16 && !boxesSeen.has(key)) {
+        add("zoom", "error", `text in this box is ${Math.round(size * 10) / 10}px, so an iPhone zooms in`, el);
+        boxesSeen.add(key);
+      }
+    }
+
+    // 7. The way out: Home Assistant's own menu, from every page.
+    if (lay.kind === "page") {
+      const menu = deepQuery(document, "ha-menu-button") || root().querySelector("[data-action='ha-menu']");
+      const ok = menu && shown(menu) && !stripOf(menu.getBoundingClientRect());
+      if (!ok) add("wayout", "error", "no button on this page opens Home Assistant's own menu", null);
+    }
+
+    for (const [s, top, left] of saved) { s.scrollTop = top; s.scrollLeft = left; }
+    return {
+      layer: lay.kind,
+      scrollers: sc.map(describe),
+      closers: [...closers.values()].map((c) => ({ el: describe(c.el), pressable: c.states, box: (() => { const r = c.el.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; })() })),
+      findings,
+    };
+  };
+
+  /** The phone's larger-text setting: every font size in the panel, times `scale`. */
+  const growText = (scale) => {
+    const grow = (scope) => {
+      const els = [...scope.querySelectorAll("*")].filter((el) => !el.closest("svg") && el.localName !== "style");
+      const sizes = els.map((el) => parseFloat(getComputedStyle(el).fontSize));
+      els.forEach((el, i) => {
+        if (el.dataset.orGrown) return;
+        el.style.fontSize = `${sizes[i] * scale}px`;
+        el.dataset.orGrown = "1";
+        if (el.shadowRoot) grow(el.shadowRoot);
+      });
+    };
+    grow(root());
+  };
+
+  /** Scroll whatever is open to a fraction of its length (for the pictures). */
+  const scrollTo = (frac) => {
+    const lay = layer();
+    for (const s of scrollers(lay)) s.scrollTop = Math.round((s.scrollHeight - s.clientHeight) * frac);
+  };
+  const behindScroll = () => (pageScroller() || document.scrollingElement).scrollTop;
+
+  window.__orRun = {
+    panel, root, deepQuery, deepHit, describe,
+    setStrips, readStrips, drawStrips, clearStrips,
+    showroom, act, press, openDetails, layer: () => layer().kind,
+    audit, scrollTo, behindScroll, growText,
+    answers: {},
+  };
+})();

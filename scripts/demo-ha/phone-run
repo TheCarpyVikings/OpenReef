@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# The phone run-through against this worktree's demo Home Assistant (127.0.0.1 only).
+#   scripts/demo-ha/phone-run [--phone ID] [--page TEXT] [--shots DIR] [--list]   (--help for all)
+set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+DEMO_PORT="$(running_port)"; [ -n "$DEMO_PORT" ] || { echo "demo is not running; run scripts/demo-ha/up.sh" >&2; exit 1; }
+export DEMO_PORT
+exec node "$DEMO_DIR/phone-run.mjs" "$@"
