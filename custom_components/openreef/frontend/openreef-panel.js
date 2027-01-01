@@ -39745,11 +39745,20 @@ ${parts.buttons}
           .wizard { align-content: start; grid-auto-rows: max-content; grid-template-columns: minmax(0, 1fr); }
           /* The nav rail is pinned on a phone, so a bar that pins has to stop
              under it, not behind it. */
-          .notice.dirty-bar, .settings-jump { top: calc(58px + var(--or-safe-top)); }
+          .notice.dirty-bar { top: calc(58px + var(--or-safe-top)); }
           .settings-save, .sticky-save-warning { top: calc(68px + var(--or-safe-top)); }
-          /* Two bars cannot hold the same place: while the unsaved note is
-             pinned, the jump row scrolls with the page. */
-          .sticky-save-warning + .settings-jump { position: static; }
+          /* The jump row scrolls with the page: pinned under the rail it
+             took a quarter of a phone and covered the group it jumped to. */
+          .settings-jump { position: static; }
+          /* A jump or a "Settings" button lands its section under the strip
+             and the rail, not behind them; lower still while the unsaved
+             note is pinned there. */
+          .settings-group, .settings-section, [id^="or-dose-ch-"] { scroll-margin-top: calc(66px + var(--or-safe-top)); }
+          .sticky-save-warning ~ .settings-group, .sticky-save-warning ~ .settings-group .settings-section,
+          .sticky-save-warning ~ .settings-group [id^="or-dose-ch-"] { scroll-margin-top: calc(150px + var(--or-safe-top)); }
+          /* Two bars cannot hold the same place: while the pinned Save is
+             showing, the maintenance note with its Undo scrolls with the page. */
+          .page:has(.notice.dirty-bar) .maint-notice { position: static; }
           /* The pinned Save is a save: 44px. */
           .notice.dirty-bar .compact-button { min-height: 44px; }
           /* One scrolling area in a window, not a list that scrolls inside it. */

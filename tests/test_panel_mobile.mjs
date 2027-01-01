@@ -366,6 +366,17 @@ test("a pinned bar stops under the clock strip, in every tier", async () => {
     const top = /(?<![-\w])top:\s*([^;}]+)/.exec(rule.body);
     if (top) assert(top[1].includes("var(--or-safe-top)"), `${rule.selectors.join(", ")} pins at "${top[1].trim()}", which is behind the clock`);
   }
+  // On a phone the nav rail is pinned too, 58px tall: a bar pins under it, not behind it.
+  for (const bar of [".notice.dirty-bar", ".settings-save", ".sticky-save-warning"]) {
+    const top = /(?<![-\w])top:\s*calc\((\d+)px \+ var\(--or-safe-top\)\)/.exec(lastPhoneRule(css, bar, "top")?.body || "");
+    assert(top && Number(top[1]) >= 58, `${bar} pins behind the nav rail on a phone`);
+  }
+  // The jump row does not pin on a phone, and what it jumps to lands below the strip and the rail.
+  assert(/position:\s*static/.test(lastPhoneRule(css, ".settings-jump", "position")?.body || ""), "the Settings jump row must scroll with the page on a phone");
+  for (const target of [".settings-group", ".settings-section"]) {
+    const margin = /scroll-margin-top:\s*calc\((\d+)px \+ var\(--or-safe-top\)\)/.exec(lastPhoneRule(css, target, "scroll-margin-top")?.body || "");
+    assert(margin && Number(margin[1]) >= 58, `${target} is scrolled to behind the strip and the rail on a phone`);
+  }
 });
 
 test("the page adds only the room its container has not kept", async () => {
