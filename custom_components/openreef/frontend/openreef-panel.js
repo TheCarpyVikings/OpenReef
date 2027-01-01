@@ -39745,6 +39745,12 @@ ${parts.buttons}
           .sticky-save-warning + .settings-jump { position: static; }
           /* One scrolling area in a window, not a list that scrolls inside it. */
           .report-events { max-height: none; overflow: visible; }
+          /* The head grows with a long tank name or an alert, so on a phone
+             the data wall follows it in a column; it used to start at a fixed
+             distance and slide over the mode chip. */
+          .pulse-root:has(> .pulse-wall) { display: flex; flex-direction: column; }
+          .pulse-root:has(> .pulse-wall) > .pulse-head, .pulse-root:has(> .pulse-wall) > .pulse-foot { position: relative; flex: none; }
+          .pulse-root > .pulse-wall { position: relative; inset: auto; flex: 1 1 0; min-height: 0; margin: 10px 14px 0; }
         }
         @media (max-width: 700px) {
           .close { top: 8px; right: 8px; }
@@ -39753,6 +39759,27 @@ ${parts.buttons}
           /* The 44px cross, Share and Arrange keep inside the room the head
              already leaves them. */
           .pulse-close { right: 14px; }
+          /* The arrange note is wider than a phone on one line. */
+          .pulse-diag-note { top: 148px; width: max-content; max-width: calc(100% - 28px); white-space: normal; text-align: center; }
+          .pulse-focus-card { max-height: min(88vh, 100%); }
+        }
+        @media (max-aspect-ratio: 1/1) and (max-width: 700px) {
+          /* Command Centre on a phone: the same column as the data wall, so
+             the tiles start under the head and stop above the foot, however
+             tall either is. They used to start at a fixed 178px. */
+          .pulse-root.pulse-merged { display: flex; flex-direction: column; }
+          /* order also decides what is drawn first, so the head is lifted
+             back over the backdrop it now precedes. Its least height keeps
+             the tiles below the cross, Share and Arrange, as 178px did. */
+          .pulse-root.pulse-merged > .pulse-head { position: relative; flex: none; order: -1; z-index: 1; min-height: 168px; }
+          .pulse-root.pulse-merged > .pulse-foot { position: relative; flex: none; }
+          .pulse-root.pulse-merged > .pulse-diagram-zone { position: relative; inset: auto; flex: 1 1 0; min-height: 0; margin: 10px 14px 0; }
+        }
+        @media (min-width: 701px) and (max-height: 450px) and (pointer: coarse) {
+          /* The data wall is taller than a phone on its side: it starts at
+             the top so that all of it can be scrolled to, and stops short of
+             the cross, Share and Arrange. */
+          .pulse-root > .pulse-wall { align-content: start; margin: 10px 76px 0; }
         }
       </style>
     `;
