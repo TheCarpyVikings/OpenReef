@@ -437,4 +437,12 @@ test("no box is under 16px on a phone, so an iPhone does not zoom into it", asyn
   assert(box.length === 2 && px(box[1].body, "font-size") >= 16, "the feedback window's boxes must be 16px on a phone");
 });
 
+test("a window's rows keep their own height on a phone", async () => {
+  // The window is a grid as tall as the phone. Stretched rows made giant
+  // buttons, and a row that scrolls sideways (a wide table) shrank to nothing.
+  const rule = lastPhoneRule(await sheet(), ".wizard", "align-content");
+  assert(rule && /align-content:\s*start/.test(rule.body), "rows must not stretch to fill a phone-tall window");
+  assert(/grid-auto-rows:\s*max-content/.test(rule.body), "a scrolling row must keep its content's height");
+});
+
 await runTests();

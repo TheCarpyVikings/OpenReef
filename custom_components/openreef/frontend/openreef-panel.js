@@ -39731,6 +39731,11 @@ ${parts.buttons}
           /* An iPhone zooms into any box whose words are under 16px, and
              stays zoomed. */
           input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]), select, textarea { font-size: 16px !important; }
+          /* A window as tall as the phone stretched its rows to fill it,
+             which made giant buttons of short windows, and squeezed any row
+             that scrolls sideways (a wide table) to no height at all. The
+             column may shrink, so one wide row cannot push the window sideways. */
+          .wizard { align-content: start; grid-auto-rows: max-content; grid-template-columns: minmax(0, 1fr); }
           /* The nav rail is pinned on a phone, so a bar that pins has to stop
              under it, not behind it. */
           .notice.dirty-bar, .settings-jump { top: calc(58px + var(--or-safe-top)); }
@@ -39738,6 +39743,8 @@ ${parts.buttons}
           /* Two bars cannot hold the same place: while the unsaved note is
              pinned, the jump row scrolls with the page. */
           .sticky-save-warning + .settings-jump { position: static; }
+          /* One scrolling area in a window, not a list that scrolls inside it. */
+          .report-events { max-height: none; overflow: visible; }
         }
         @media (max-width: 700px) {
           .close { top: 8px; right: 8px; }
