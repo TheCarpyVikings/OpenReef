@@ -253,9 +253,33 @@ class OpenReefPanel extends HTMLElement {
     return true;
   }
 
+  // Newer Home Assistants pad a custom panel by the phone's strips and older
+  // ones do not. Measure the room the container already keeps on each side, so
+  // that the page adds only what is missing (--or-gap-* in the stylesheet).
+  _measureHeldRoom() {
+    if (typeof this.getBoundingClientRect !== "function") return;
+    const box = this.getBoundingClientRect();
+    const doc = document.documentElement;
+    const held = {
+      top: box.top + window.scrollY,
+      right: doc.clientWidth - box.right,
+      bottom: doc.scrollHeight - window.scrollY - box.bottom,
+      left: box.left,
+    };
+    for (const [side, px] of Object.entries(held)) {
+      const value = `${Math.max(0, Math.round(px))}px`;
+      if (this.style.getPropertyValue(`--or-held-${side}`) !== value) this.style.setProperty(`--or-held-${side}`, value);
+    }
+  }
+
   connectedCallback() {
     this._attachEvents();
     this._renderLoading();
+    this._measureHeldRoom();
+    if (!this._heldRoomObserver && typeof ResizeObserver === "function") {
+      this._heldRoomObserver = new ResizeObserver(() => this._measureHeldRoom());
+      this._heldRoomObserver.observe(this);
+    }
     this._loadConfig();
     this._subscribeConfigEvents();
     if (!this._modeCountdownTimer) {
@@ -300,6 +324,8 @@ class OpenReefPanel extends HTMLElement {
   }
 
   disconnectedCallback() {
+    this._heldRoomObserver?.disconnect();
+    this._heldRoomObserver = null;
     if (this._captureRefreshTimer) clearTimeout(this._captureRefreshTimer);
     this._captureRefreshTimer = null;
     this._stopCameraWebRTC();
@@ -37784,6 +37810,21 @@ ${parts.buttons}
           --openreef-accent: ${accent};
           --openreef-accent-soft: ${accent}24;
           --openreef-accent-border: ${accent}88;
+          /* A phone's clock strip, its home bar and, sideways, its cutout.
+             Home Assistant hands its pages the phone app's figures; env() is
+             behind them for a plain browser. Every full-screen layer, window
+             and pinned bar reads these four, and nothing else reads the phone. */
+          --or-safe-top: var(--safe-area-inset-top, env(safe-area-inset-top, 0px));
+          --or-safe-right: var(--safe-area-inset-right, env(safe-area-inset-right, 0px));
+          --or-safe-bottom: var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px));
+          --or-safe-left: var(--safe-area-inset-left, env(safe-area-inset-left, 0px));
+          /* What the page itself still has to leave: newer Home Assistants
+             pad a custom panel by the strips, older ones do not, and
+             _measureHeldRoom says how much room the container already keeps. */
+          --or-gap-top: max(0px, var(--or-safe-top) - var(--or-held-top, 0px));
+          --or-gap-right: max(0px, var(--or-safe-right) - var(--or-held-right, 0px));
+          --or-gap-bottom: max(0px, var(--or-safe-bottom) - var(--or-held-bottom, 0px));
+          --or-gap-left: max(0px, var(--or-safe-left) - var(--or-held-left, 0px));
           display: block;
           min-height: 100vh;
           background: #07111a;
@@ -37799,7 +37840,11 @@ ${parts.buttons}
         /* --or-page-pad is the page gutter, exposed as a variable so the phone
            nav rail can bleed to the screen edges at whatever the current
            breakpoint's padding happens to be. */
-        .page { --or-page-pad: 24px; min-height: 100vh; padding: var(--or-page-pad); background: radial-gradient(circle at 20% 0%, var(--openreef-accent-soft), transparent 28%), #07111a; }
+        .page { --or-page-pad: 24px; min-height: 100vh; padding: calc(var(--or-page-pad) + var(--or-gap-top)) calc(var(--or-page-pad) + var(--or-gap-right)) calc(var(--or-page-pad) + var(--or-gap-bottom)) calc(var(--or-page-pad) + var(--or-gap-left)); background: radial-gradient(circle at 20% 0%, var(--openreef-accent-soft), transparent 28%), #07111a; }
+        /* The page scrolls under the clock strip. This band, in the colour
+           Home Assistant gives the strip, keeps words out from behind the
+           clock; it has no height on a screen with no strip. */
+        .page::before { content: ""; position: fixed; top: 0; left: var(--or-held-left, 0px); right: 0; height: var(--or-safe-top); background: var(--primary-background-color, #07111a); z-index: 8; pointer-events: none; }
         .topbar, .hero, .panel, .stat, .wizard { border: 1px solid #24364a; background: #121f2f; border-radius: 8px; }
         .topbar { display: flex; justify-content: space-between; gap: 16px; align-items: center; padding: 22px; margin-bottom: 18px; }
         h1, h2, h3, h4, p { margin: 0; }
@@ -38017,7 +38062,7 @@ ${parts.buttons}
         .notice.warning-notice { color: #fde68a; border-color: #a16207; background: #2f2614; }
         .notice.danger-notice { color: #fecaca; border-color: #ef4444; background: #2b171c; }
         .notice.compact-notice { margin-bottom: 0; }
-        .notice.dirty-bar { position: sticky; top: 0; z-index: 30; display: flex;
+        .notice.dirty-bar { position: sticky; top: var(--or-safe-top); z-index: 30; display: flex;
           align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
           color: #fde68a; border-color: #a16207; background: #2f2614;
           box-shadow: 0 6px 16px rgba(0, 0, 0, 0.45); }
@@ -38055,7 +38100,7 @@ ${parts.buttons}
         .cooling-cell.thin { color: #facc15; font-weight: 600; }
         .cooling-cell.weak { color: #fb923c; font-weight: 600; }
         .cooling-cell.dead, .cooling-cell.reversed { color: #f87171; font-weight: 600; }
-        .settings-jump { display: flex; flex-wrap: wrap; gap: 6px; position: sticky; top: 0; z-index: 2; padding: 8px 0; background: var(--openreef-bg, #0a1420); }
+        .settings-jump { display: flex; flex-wrap: wrap; gap: 6px; position: sticky; top: var(--or-safe-top); z-index: 2; padding: 8px 0; background: var(--openreef-bg, #0a1420); }
         .settings-group { display: grid; gap: 12px; scroll-margin-top: 56px; }
         .settings-group-head { margin: 14px 0 0; font-size: 13px; letter-spacing: .08em; text-transform: uppercase; color: #8da2ba; display: flex; align-items: center; gap: 8px; }
         .settings-group-head span { font-size: 15px; }
@@ -38397,8 +38442,8 @@ ${parts.buttons}
         .log-list .activity-item { grid-template-columns: minmax(90px, .16fr) 1fr auto; }
         .log-controls { flex-wrap: wrap; }
         .settings-toolbar, .settings-save { display: flex; gap: 10px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
-        .settings-save { position: sticky; top: 10px; z-index: 2; }
-        .sticky-save-warning, .maint-notice { position: sticky; top: 10px; z-index: 3; box-shadow: 0 10px 30px rgba(0,0,0,.28); }
+        .settings-save { position: sticky; top: calc(10px + var(--or-safe-top)); z-index: 2; }
+        .sticky-save-warning, .maint-notice { position: sticky; top: calc(10px + var(--or-safe-top)); z-index: 3; box-shadow: 0 10px 30px rgba(0,0,0,.28); }
         .save-state { border: 1px solid #166534; border-radius: 999px; padding: 7px 11px; color: #bbf7d0; background: #0b2b24; font-size: 12px; font-weight: 800; }
         .save-state.dirty { border-color: #a16207; color: #fde68a; background: #2f2614; }
         .settings-section { display: grid; gap: 14px; position: relative; overflow: hidden; }
@@ -38972,6 +39017,9 @@ ${parts.buttons}
         .cam-hero-actions { display: flex; gap: 10px; flex-wrap: wrap; }
         /* Reef Pulse — full-screen presentation / kiosk mode */
         .pulse-root { position: fixed; inset: 0; z-index: 9000; background: #04080d; overflow: hidden; color: #f4fbff; }
+        /* The strips' room is a transparent border: everything inside is placed
+           from the padding edge, so one rule keeps the whole face clear. */
+        .pulse-root { border: 0 solid transparent; border-width: var(--or-safe-top) var(--or-safe-right) var(--or-safe-bottom) var(--or-safe-left); }
         .pulse-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: #04080d; }
         .pulse-datawall { position: absolute; inset: 0; overflow: hidden; background: radial-gradient(circle at 22% 8%, var(--openreef-accent-soft), transparent 42%), radial-gradient(circle at 80% 88%, rgba(34, 197, 94, .12), transparent 46%), #060e17; }
         /* Ambient drift: two soft light pools wander like water-borne caustics,
@@ -39041,7 +39089,7 @@ ${parts.buttons}
            One below Pulse, so present mode always wins. */
         .panel.diagram-stage.is-full { position: fixed; inset: 0; z-index: 8999; margin: 0; padding: 0; border: 0; border-radius: 0; max-height: none; aspect-ratio: auto; background: #060e17; }
         .panel.diagram-stage.is-full svg { width: 100%; height: 100%; }
-        .diag-full-close { position: absolute; top: calc(10px + env(safe-area-inset-top)); right: calc(10px + env(safe-area-inset-right)); z-index: 2; width: 44px; height: 44px; border-radius: 50%; border: 1px solid rgba(255, 255, 255, .28); background: rgba(4, 10, 16, .62); color: #e5edf5; font-size: 18px; }
+        .diag-full-close { position: absolute; top: calc(10px + var(--or-safe-top)); right: calc(10px + var(--or-safe-right)); z-index: 2; width: 44px; height: 44px; border-radius: 50%; border: 1px solid rgba(255, 255, 255, .28); background: rgba(4, 10, 16, .62); color: #e5edf5; font-size: 18px; }
         .diag-full-hint { display: none; }
         @media (orientation: portrait) and (max-width: 700px) {
           .panel.diagram-stage.is-full svg {
@@ -39050,7 +39098,7 @@ ${parts.buttons}
             width: 100dvh; height: 100dvw;
             transform: translate(-50%, -50%) rotate(90deg);
           }
-          .diag-full-hint { display: block; position: absolute; left: 50%; bottom: calc(12px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 2; max-width: 84vw; padding: 7px 14px; border-radius: 999px; background: rgba(4, 10, 16, .66); color: #9fc7e0; font-size: 12px; text-align: center; }
+          .diag-full-hint { display: block; position: absolute; left: 50%; bottom: calc(12px + var(--or-safe-bottom)); transform: translateX(-50%); z-index: 2; max-width: 84vw; padding: 7px 14px; border-radius: 999px; background: rgba(4, 10, 16, .66); color: #9fc7e0; font-size: 12px; text-align: center; }
         }
         .pulse-diagram svg { width: 100%; height: 100%; touch-action: none; }
         .pulse-close.pulse-arrange { top: 126px; font-size: 16px; }
@@ -39389,12 +39437,13 @@ ${parts.buttons}
         .trend-summary span { color: #8da2ba; font-size: 12px; font-weight: 800; text-transform: uppercase; letter-spacing: .06em; }
         .trend-summary strong { color: #67e8f9; font-size: 22px; }
         .empty-chart { min-height: 220px; display: grid; place-items: center; color: #8da2ba; border: 1px dashed #294055; border-radius: 8px; }
-        .modal { position: fixed; inset: 0; display: grid; place-items: center; padding: 18px; background: rgba(0,0,0,.72); z-index: 10; overflow: hidden; }
+        .modal { position: fixed; inset: 0; display: grid; place-items: center; padding: calc(18px + var(--or-safe-top)) calc(18px + var(--or-safe-right)) calc(18px + var(--or-safe-bottom)) calc(18px + var(--or-safe-left)); background: rgba(0,0,0,.72); z-index: 10; overflow: hidden; }
         .wizard { position: relative; width: min(1100px, 100%); max-height: min(900px, 92vh); overflow: auto; overscroll-behavior: contain; padding: 28px; display: grid; gap: 18px; box-shadow: 0 24px 80px rgba(0,0,0,.45); }
         .setup-wizard { width: min(1180px, 100%); }
         .close { position: absolute; top: 14px; right: 14px; width: 38px; height: 38px; border-radius: 50%; border: 1px solid #294055; background: #172536; color: #dcecff; }
         .cam-fullscreen-modal { padding: 0; align-items: stretch; background: #02060a; overflow: hidden; }
-        .cam-fullscreen-modal .cam-dialog { width: 100%; min-height: 100dvh; max-height: none; border-radius: 0; box-shadow: none; grid-template-rows: auto minmax(0, 1fr) auto; padding: calc(14px + env(safe-area-inset-top)) calc(14px + env(safe-area-inset-right)) calc(14px + env(safe-area-inset-bottom)) calc(14px + env(safe-area-inset-left)); }
+        .cam-fullscreen-modal .close { top: calc(14px + var(--or-safe-top)); right: calc(14px + var(--or-safe-right)); }
+        .cam-fullscreen-modal .cam-dialog { width: 100%; min-height: 100dvh; max-height: none; border-radius: 0; box-shadow: none; grid-template-rows: auto minmax(0, 1fr) auto; padding: calc(14px + var(--or-safe-top)) calc(14px + var(--or-safe-right)) calc(14px + var(--or-safe-bottom)) calc(14px + var(--or-safe-left)); }
         .cam-dialog-fullscreen .section-head { padding-right: 46px; }
         .cam-dialog-fullscreen .cam-stage { aspect-ratio: auto; height: auto; min-height: 0; border-radius: 8px; }
         .cam-dialog-fullscreen .actions { justify-content: center; }
@@ -39500,10 +39549,10 @@ ${parts.buttons}
         }
         @media (max-width: 640px) {
           .page { --or-page-pad: 8px; }
-          .modal { padding: 8px; align-items: stretch; overflow: auto; }
-          .wizard { width: 100%; max-height: calc(100vh - 16px); padding: 18px; }
+          .modal { padding: calc(8px + var(--or-safe-top)) calc(8px + var(--or-safe-right)) calc(8px + var(--or-safe-bottom)) calc(8px + var(--or-safe-left)); align-items: stretch; overflow: auto; }
+          .wizard { width: 100%; max-height: calc(100vh - 16px - var(--or-safe-top) - var(--or-safe-bottom)); max-height: calc(100dvh - 16px - var(--or-safe-top) - var(--or-safe-bottom)); padding: 18px; }
           .cam-fullscreen-modal { padding: 0; overflow: hidden; }
-          .cam-fullscreen-modal .cam-dialog { max-height: none; min-height: 100dvh; padding: calc(12px + env(safe-area-inset-top)) calc(10px + env(safe-area-inset-right)) calc(12px + env(safe-area-inset-bottom)) calc(10px + env(safe-area-inset-left)); }
+          .cam-fullscreen-modal .cam-dialog { max-height: none; min-height: 100dvh; padding: calc(12px + var(--or-safe-top)) calc(10px + var(--or-safe-right)) calc(12px + var(--or-safe-bottom)) calc(10px + var(--or-safe-left)); }
           .close { top: 10px; right: 10px; width: 34px; height: 34px; }
           .setup-progress { padding-right: 40px; }
           .stepper { gap: 6px; flex-wrap: wrap; }
@@ -39554,14 +39603,14 @@ ${parts.buttons}
             overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain;
             scroll-snap-type: x proximity;
             scrollbar-width: none; -ms-overflow-style: none;
-            position: sticky; top: 0; z-index: 6;
+            position: sticky; top: var(--or-safe-top); z-index: 6;
             margin: 0 calc(-1 * var(--or-page-pad, 12px)) 12px;
             padding: 8px var(--or-page-pad, 12px) 10px;
             background: linear-gradient(180deg, #07111a 62%, rgba(7, 17, 26, .86));
             -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
           }
           .tabs::-webkit-scrollbar { display: none; }
-          .maint-notice { top: 70px; }
+          .maint-notice { top: calc(70px + var(--or-safe-top)); }
           .subnav { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin: 0 calc(-1 * var(--or-page-pad, 12px)) 12px; padding: 0 var(--or-page-pad, 12px); }
           .subnav::-webkit-scrollbar { display: none; }
           .subnav button { flex: 0 0 auto; white-space: nowrap; }
@@ -39666,6 +39715,134 @@ ${parts.buttons}
         .spawn-master { border-color: var(--openreef-accent-border); background: var(--openreef-accent-soft); }
         .spawn-channel-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 9px 12px; border: 1px solid #24364a; border-radius: 8px; background: #101d2c; }
         .spawn-channel-row strong { color: #e5edf5; }
+        /* --- Phones, upright or sideways -------------------------------- *
+         * Last in the sheet so that it outranks every rule above it. The
+         * second leg is a phone on its side: too wide for the phone tiers,
+         * but no taller than 450px and worked with a finger. No phone is
+         * 1000px long, and the cap keeps out a tablet whose keyboard has
+         * left it under 450px of page.
+         * ---------------------------------------------------------------- */
+        @media (max-width: 700px), (max-width: 1000px) and (max-height: 450px) and (pointer: coarse) {
+          /* A finger needs 44px to close, go back or leave. */
+          .close, .pulse-close, .pulse-focus-close { width: 44px; height: 44px; }
+          /* The Present cross rests faint for a wall screen; on a phone it is
+             the only way out and has to be seen. */
+          .pulse-close { opacity: .85; }
+          /* The heading beside a window's cross stops short of it. */
+          .close + .section-head, .close + div:not([class]) { padding-right: 40px; }
+          /* An iPhone zooms into any box whose words are under 16px, and
+             stays zoomed. */
+          input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]), select, textarea { font-size: 16px !important; }
+          /* A finger dragged on a full-screen layer moves that layer, never
+             the page behind it. */
+          .modal, .pulse-root, .pulse-focus, .panel.diagram-stage.is-full { touch-action: none; overscroll-behavior: contain; }
+          .pulse-wall, .pulse-focus-card, .pulse-root.pulse-merged .pulse-diagram-zone { overscroll-behavior: contain; }
+          /* A window fills a phone, so nothing floats over its buttons: the
+             round feedback button waits underneath until the window closes. */
+          .modal { z-index: 910; }
+          /* A window as tall as the phone stretched its rows to fill it,
+             which made giant buttons of short windows, and squeezed any row
+             that scrolls sideways (a wide table) to no height at all. The
+             column may shrink, so one wide row cannot push the window sideways. */
+          .wizard { align-content: start; grid-auto-rows: max-content; grid-template-columns: minmax(0, 1fr); }
+          /* The nav rail is pinned on a phone, so a bar that pins has to stop
+             under it, not behind it. */
+          .notice.dirty-bar { top: calc(58px + var(--or-safe-top)); }
+          .settings-save, .sticky-save-warning { top: calc(68px + var(--or-safe-top)); }
+          /* The jump row scrolls with the page: pinned under the rail it
+             took a quarter of a phone and covered the group it jumped to. */
+          .settings-jump { position: static; }
+          /* A jump or a "Settings" button lands its section under the strip
+             and the rail, not behind them; lower still while the unsaved
+             note is pinned there. */
+          .settings-group, .settings-section, [id^="or-dose-ch-"] { scroll-margin-top: calc(66px + var(--or-safe-top)); }
+          .sticky-save-warning ~ .settings-group, .sticky-save-warning ~ .settings-group .settings-section,
+          .sticky-save-warning ~ .settings-group [id^="or-dose-ch-"] { scroll-margin-top: calc(150px + var(--or-safe-top)); }
+          /* Two bars cannot hold the same place: while the pinned Save is
+             showing, the maintenance note with its Undo scrolls with the page. */
+          .page:has(.notice.dirty-bar) .maint-notice { position: static; }
+          /* The pinned Save is a save: 44px. */
+          .notice.dirty-bar .compact-button { min-height: 44px; }
+          /* One scrolling area in a window, not a list that scrolls inside it. */
+          .report-events { max-height: none; overflow: visible; }
+          /* A count in a heading row keeps its one line; the words beside it wrap. */
+          .section-head > .pill, summary > .pill { flex: none; }
+          /* The last row of a page scrolls clear of the floating feedback button. */
+          .page { padding-bottom: calc(var(--or-page-pad) + var(--or-gap-bottom) + 64px); }
+          /* The head grows with a long tank name or an alert, so on a phone
+             the data wall follows it in a column; it used to start at a fixed
+             distance and slide over the mode chip. */
+          .pulse-root:has(> .pulse-wall) { display: flex; flex-direction: column; }
+          .pulse-root:has(> .pulse-wall) > .pulse-head, .pulse-root:has(> .pulse-wall) > .pulse-foot { position: relative; flex: none; }
+          .pulse-root:has(> .pulse-wall) > .pulse-wall { position: relative; inset: auto; flex: 1 1 0; min-height: 0; margin: 10px 14px 0; }
+          /* A card's heading stops short of its 44px cross. */
+          .pulse-focus-head { padding-right: 52px; }
+        }
+        @media (max-width: 700px) {
+          .close { top: 8px; right: 8px; }
+          .cam-fullscreen-modal .close { top: calc(8px + var(--or-safe-top)); right: calc(8px + var(--or-safe-right)); }
+          .setup-progress { padding-right: 42px; }
+          /* Touch targets, as the first phone pass did for .inline-btn. The
+             sub-page chips are the navigation on every page and were 28px;
+             compact buttons were 30px. A button that switches equipment gets
+             the full 44px. */
+          .subnav button, .compact-button { min-height: 36px; }
+          .stepper span, .stepper button { width: 36px; height: 36px; }
+          button.pulse-mode.is-tappable { min-height: 32px; }
+          .compact-button[data-action="set-mode"] { min-height: 44px; }
+          /* A tick and its words were a 15px row to press. */
+          .culture-tick { min-height: 32px; }
+          /* Naming a mark on Live Stats saves or cancels: 44px. */
+          .live-mark-save, .compact-button[data-action="live-mark-cancel"] { min-height: 44px; }
+          /* Sensor and equipment cards need about 225px; two-up on a phone
+             they ran over each other and pushed the setup window sideways. */
+          .mapping-section .grid.three { grid-template-columns: minmax(0, 1fr); }
+          /* A window's heading and its buttons part onto two rows when they
+             do not fit side by side. */
+          .live-trend-head { flex-wrap: wrap; }
+          /* A reading and its unit stay on one line in a two-up tile. */
+          .live-stat-value strong { font-size: clamp(22px, 7vw, 32px); }
+          /* The 44px cross, Share and Arrange keep inside the room the head
+             already leaves them. */
+          .pulse-close { right: 14px; }
+          /* The arrange note is wider than a phone on one line, and starts
+             below the cross, Share and the tick that ends arranging. */
+          .pulse-diag-note { top: 178px; width: max-content; max-width: calc(100% - 28px); white-space: normal; text-align: center; }
+          .pulse-focus-card { max-height: min(88vh, 100%); }
+          /* A tile's state drops under a long name. Side by side it left the
+             name so little room that a word broke: TEMPERATUR, E. */
+          .pulse-tile-head { flex-wrap: wrap; gap: 6px 8px; }
+          .pulse-tile-head .pill { white-space: nowrap; }
+        }
+        @media (max-aspect-ratio: 1/1) and (max-width: 700px) {
+          /* Command Centre on a phone: the same column as the data wall, so
+             the tiles start under the head and stop above the foot, however
+             tall either is. They used to start at a fixed 178px. */
+          .pulse-root.pulse-merged { display: flex; flex-direction: column; }
+          /* order also decides what is drawn first, so the head is lifted
+             back over the backdrop it now precedes. Its least height keeps
+             the tiles below the cross, Share and Arrange, as 178px did. */
+          .pulse-root.pulse-merged > .pulse-head { position: relative; flex: none; order: -1; z-index: 1; min-height: 168px; }
+          .pulse-root.pulse-merged > .pulse-foot { position: relative; flex: none; }
+          .pulse-root.pulse-merged > .pulse-diagram-zone { position: relative; inset: auto; flex: 1 1 0; min-height: 0; margin: 10px 14px 0; }
+        }
+        @media (min-width: 701px) and (max-width: 1000px) and (max-height: 450px) and (pointer: coarse) {
+          /* A phone on its side is as wide as a small computer, so the
+             computer's rules lay it out, but it is still worked with a finger. */
+          button.primary, button.secondary, button.danger-text, a.secondary { min-height: 44px; }
+          /* The sub-page chips and compact buttons get the upright phone's 36px. */
+          .subnav button, .compact-button { min-height: 36px; }
+          .compact-button[data-action="set-mode"], .live-mark-save, .compact-button[data-action="live-mark-cancel"] { min-height: 44px; }
+          .feeding-page .compact-button, .feeding-page .culture-signs .compact-button { min-height: 44px; }
+          /* The save and cancel of a form that opens inside a page. */
+          .feed-overview-editor .compact-button, [data-action="heater-reset-confirm"] { min-height: 44px; }
+          /* Three mode presets side by side ran into each other. */
+          .preset-row { grid-template-columns: 1fr; }
+          /* The data wall is taller than a phone on its side: it starts at
+             the top so that all of it can be scrolled to, and stops short of
+             the cross, Share and Arrange. */
+          .pulse-root:has(> .pulse-wall) > .pulse-wall { align-content: start; margin: 10px 76px 0; }
+        }
       </style>
     `;
   }

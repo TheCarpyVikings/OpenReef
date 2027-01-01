@@ -269,4 +269,254 @@ test("a long entity id stays inside the energy total card", async () => {
     "the cost-source line must wrap an id that has no spaces");
 });
 
+// --- the strips: clock, home bar, cutout ----------------------------------
+//
+// The second phone pass. On an iPhone 15 Pro Max the clock strip is 59px and
+// the home bar 34px, and every full-screen layer started at the very top: the
+// cross that closes Present sat under the battery. These read the sheet the
+// same way as the cases above, so that a later edit which drops the room, or
+// adds a layer without it, fails here and not on somebody's phone.
+
+const SIDES = ["top", "right", "bottom", "left"];
+const bare = (css) => css.replace(/\/\*[\s\S]*?\*\//g, "");
+
+/** Every innermost rule in sheet order as { selectors, body }; tiers flattened. */
+function rules(css) {
+  const out = [];
+  const re = /([^{}]+)\{([^{}]*)\}/g;
+  let m;
+  while ((m = re.exec(bare(css)))) {
+    const selectors = m[1].split(",").map((part) => part.trim()).filter(Boolean);
+    if (selectors.length && !selectors[0].startsWith("@")) out.push({ selectors, body: m[2], at: m.index });
+  }
+  return out;
+}
+const rulesFor = (css, selector) => rules(css).filter((r) => r.selectors.includes(selector));
+/** Rules inside the phone tiers only, in sheet order. */
+const phoneRules = (css) => tiersUpTo(bare(css), 700).flatMap((b) => rules(b.body).map((r) => ({ ...r, query: b.query })));
+const lastPhoneRule = (css, selector, property) => phoneRules(css)
+  .filter((r) => r.selectors.includes(selector) && new RegExp(`(?<![-\\w])${property}:`).test(r.body)).pop();
+const px = (body, property) => {
+  const m = new RegExp(`(?<![-\\w])${property}:\\s*(\\d+(?:\\.\\d+)?)px`).exec(body);
+  return m ? Number(m[1]) : NaN;
+};
+const readsSides = (text, sides = SIDES) => sides.every((side) => text.includes(`var(--or-safe-${side}`));
+
+async function betaSheet() {
+  const { readFileSync } = await import("node:fs");
+  const source = readFileSync(new URL("../custom_components/openreef/frontend/openreef-beta.js", import.meta.url), "utf8");
+  return source.slice(source.indexOf("<style>", source.indexOf("_styles()")), source.lastIndexOf("</style>"));
+}
+
+test("the phone's strips are read in one place, Home Assistant's figure first", async () => {
+  const css = bare(await sheet());
+  for (const side of SIDES) {
+    const defined = css.split(`--or-safe-${side}: var(--safe-area-inset-${side}, env(safe-area-inset-${side}, 0px));`).length - 1;
+    assertEqual(defined, 1, `--or-safe-${side} must be Home Assistant's --safe-area-inset-${side} with env() behind it, defined once`);
+  }
+  assertEqual(css.split("env(").length - 1, SIDES.length,
+    "a rule that reads env() itself gets 0 inside the phone app; read --or-safe-* instead");
+  // The feedback button lives in its own sheet and inherits the four values.
+  const beta = bare(await betaSheet());
+  for (const m of beta.matchAll(/env\(safe-area-inset-(\w+)/g)) {
+    assert(beta.slice(0, m.index).endsWith(`var(--or-safe-${m[1]}, `),
+      `the feedback sheet reads env(safe-area-inset-${m[1]}) on its own; put --or-safe-${m[1]} in front of it`);
+  }
+});
+
+test("every full-screen layer and window leaves room for the strips", async () => {
+  const css = await sheet();
+  // Where each fixed layer keeps its room. A new fixed layer has to be added
+  // here, which is the point: it cannot ship without deciding.
+  const room = {
+    ".pulse-root": () => rulesFor(css, ".pulse-root").some((r) => /border-width:/.test(r.body) && readsSides(r.body)),
+    ".modal": () => rulesFor(css, ".modal").filter((r) => /(?<![-\w])padding:/.test(r.body)).every((r) => readsSides(r.body)),
+    ".panel.diagram-stage.is-full": () => readsSides(rulesFor(css, ".diag-full-close")[0].body, ["top", "right"])
+      && rulesFor(css, ".diag-full-hint").some((r) => readsSides(r.body, ["bottom"])),
+    ".page::before": () => /height:\s*var\(--or-safe-top\)/.test(rulesFor(css, ".page::before")[0].body),
+  };
+  const fixed = rules(css).filter((r) => /position:\s*fixed/.test(r.body)).flatMap((r) => r.selectors);
+  assert(fixed.includes(".pulse-root") && fixed.includes(".modal"), "Present and the windows are the fixed layers this is about");
+  for (const selector of fixed) {
+    assert(room[selector], `${selector} is a new fixed layer: say where it leaves room for the strips`);
+    assert(room[selector](), `${selector} does not leave room for all of the phone's strips`);
+  }
+  // A later rule that sets Present's border again would take the room away on a phone.
+  for (const rule of rulesFor(css, ".pulse-root").filter((r) => /(?<![-\w])border(-width)?:/.test(r.body))) {
+    assert(readsSides(rule.body), `a .pulse-root rule sets "${rule.body.trim().slice(0, 60)}" and drops the room for the strips`);
+  }
+  // The phone tier sets the window padding again; that override is where the room was lost.
+  assert(rulesFor(css, ".modal").filter((r) => /(?<![-\w])padding:/.test(r.body)).length >= 2, "the phone tier's .modal padding went missing");
+  const tall = lastPhoneRule(css, ".wizard", "max-height");
+  assert(tall && readsSides(tall.body, ["top", "bottom"]), "a phone window must stop short of the clock strip and the home bar");
+  // The full-screen camera is a window that pads itself.
+  const cam = rulesFor(css, ".cam-fullscreen-modal .cam-dialog").filter((r) => /(?<![-\w])padding:/.test(r.body));
+  assert(cam.length >= 2 && cam.every((r) => readsSides(r.body)), "the full-screen camera must pad by all four strips in every tier");
+  const camClose = rulesFor(css, ".cam-fullscreen-modal .close");
+  assert(camClose.length >= 2 && camClose.every((r) => readsSides(r.body, ["top", "right"])),
+    "the full-screen camera's cross sits in the corner of the screen, so it needs the room itself");
+  const beta = await betaSheet();
+  assert(readsSides(rulesFor(beta, ".orb-scrim")[0].body), "the feedback window must clear the strips");
+  assert(readsSides(rulesFor(beta, ".orb-fab")[0].body, ["bottom", "right"]), "the feedback button must clear the home bar");
+});
+
+test("a pinned bar stops under the clock strip, in every tier", async () => {
+  const css = await sheet();
+  const bars = [".notice.dirty-bar", ".settings-jump", ".settings-save", ".sticky-save-warning", ".maint-notice", ".tabs"];
+  const sticky = [...new Set(rules(css).filter((r) => /position:\s*sticky/.test(r.body)).flatMap((r) => r.selectors))].sort();
+  assertEqual(sticky.join(" "), [...bars].sort().join(" "), "a new pinned bar: add it here and give its top the strip");
+  for (const rule of rules(css)) {
+    if (!rule.selectors.some((selector) => bars.includes(selector))) continue;
+    const top = /(?<![-\w])top:\s*([^;}]+)/.exec(rule.body);
+    if (top) assert(top[1].includes("var(--or-safe-top)"), `${rule.selectors.join(", ")} pins at "${top[1].trim()}", which is behind the clock`);
+  }
+  // On a phone the nav rail is pinned too, 58px tall: a bar pins under it, not behind it.
+  for (const bar of [".notice.dirty-bar", ".settings-save", ".sticky-save-warning"]) {
+    const top = /(?<![-\w])top:\s*calc\((\d+)px \+ var\(--or-safe-top\)\)/.exec(lastPhoneRule(css, bar, "top")?.body || "");
+    assert(top && Number(top[1]) >= 58, `${bar} pins behind the nav rail on a phone`);
+  }
+  // The jump row does not pin on a phone, and what it jumps to lands below the strip and the rail.
+  assert(/position:\s*static/.test(lastPhoneRule(css, ".settings-jump", "position")?.body || ""), "the Settings jump row must scroll with the page on a phone");
+  for (const target of [".settings-group", ".settings-section"]) {
+    const margin = /scroll-margin-top:\s*calc\((\d+)px \+ var\(--or-safe-top\)\)/.exec(lastPhoneRule(css, target, "scroll-margin-top")?.body || "");
+    assert(margin && Number(margin[1]) >= 58, `${target} is scrolled to behind the strip and the rail on a phone`);
+  }
+});
+
+test("the page adds only the room its container has not kept", async () => {
+  const css = bare(await sheet());
+  for (const side of SIDES) {
+    assert(css.includes(`--or-gap-${side}: max(0px, var(--or-safe-${side}) - var(--or-held-${side}, 0px));`),
+      `--or-gap-${side} must be the strip less what the container holds`);
+  }
+  const page = rulesFor(css, ".page").find((r) => /min-height/.test(r.body)).body;
+  assert(SIDES.every((side) => page.includes(`var(--or-gap-${side})`)), "the page must add the missing room on all four sides");
+  const panel = await makePanel({});
+  const measure = (top, bottomGap, scrolled = 0) => {
+    const set = {};
+    panel.getBoundingClientRect = () => ({ top: top - scrolled, left: 0, right: 430, bottom: 2000 - scrolled });
+    panel.style = { getPropertyValue: (name) => set[name] || "", setProperty: (name, value) => { set[name] = value; } };
+    const realDocument = globalThis.document;
+    globalThis.document = { ...realDocument, documentElement: { clientWidth: 430, scrollHeight: 2000 + bottomGap } };
+    globalThis.scrollY = scrolled;
+    try { panel._measureHeldRoom(); } finally { globalThis.document = realDocument; delete globalThis.scrollY; }
+    return set;
+  };
+  // A Home Assistant that pads the panel by the strips: nothing left to add.
+  const padded = measure(59, 34);
+  assertEqual(padded["--or-held-top"], "59px", "the container's top room");
+  assertEqual(padded["--or-held-bottom"], "34px", "the container's bottom room");
+  // An older one that does not: the page has to leave all of it.
+  const bareHost = measure(0, 0);
+  assertEqual(bareHost["--or-held-top"], "0px", "no room held at the top");
+  assertEqual(bareHost["--or-held-bottom"], "0px", "no room held at the bottom");
+  // Measured with the page scrolled, the answer is the same.
+  const scrolled = measure(59, 34, 300);
+  assertEqual(scrolled["--or-held-top"], "59px", "the container's top room, measured while scrolled");
+  assertEqual(scrolled["--or-held-bottom"], "34px", "the container's bottom room, measured while scrolled");
+  // The container can change after the panel is drawn, so it is measured again when it does.
+  const seen = [];
+  const realObserver = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class { constructor(again) { this.again = again; } observe(el) { seen.push([el, this.again]); } disconnect() {} };
+  try {
+    const fresh = await makePanel({});
+    fresh._heldRoomObserver = null;
+    for (const name of ["_attachEvents", "_renderLoading", "_loadConfig", "_subscribeConfigEvents"]) fresh[name] = () => {};
+    let measured = 0;
+    fresh._measureHeldRoom = () => { measured += 1; };
+    const realWindow = globalThis.window;
+    globalThis.window = { ...(realWindow || {}), setInterval: () => 1, clearInterval() {}, addEventListener() {}, removeEventListener() {} };
+    try { fresh.connectedCallback(); } finally { globalThis.window = realWindow; }
+    assert(seen.some(([el]) => el === fresh), "the panel must watch its own box for changes");
+    const before = measured;
+    seen.find(([el]) => el === fresh)[1]();
+    assertEqual(measured, before + 1, "a change to the box must measure the room again");
+  } finally { globalThis.ResizeObserver = realObserver; }
+});
+
+// --- fingers and the keyboard ---------------------------------------------
+
+test("close buttons are 44px on a phone, and the Present cross can be seen", async () => {
+  const css = await sheet();
+  for (const selector of [".close", ".pulse-close", ".pulse-focus-close"]) {
+    const rule = lastPhoneRule(css, selector, "width");
+    assert(rule, `no phone tier sizes ${selector}`);
+    assert(px(rule.body, "width") >= 44 && px(rule.body, "height") >= 44, `${selector} is under 44px on a phone`);
+    assert(/max-height:\s*\d+px\)\s*and\s*\(pointer:\s*coarse\)/.test(rule.query),
+      `${selector}: a phone on its side is wider than the phone tiers, so the tier must also match by height`);
+  }
+  const faint = Number(/opacity:\s*([\d.]+)/.exec(rulesFor(css, ".pulse-close")[0].body)[1]);
+  const phone = Number(/opacity:\s*([\d.]+)/.exec(lastPhoneRule(css, ".pulse-close", "opacity").body)[1]);
+  assert(faint < 0.5, "the wall keeps its faint cross");
+  assert(phone >= 0.8, "on a phone the Present cross is the way out and has to be seen");
+  // Close, Share and Arrange are stacked in one corner: 44px each, and apart.
+  const tops = [".pulse-close", ".pulse-close.pulse-share", ".pulse-close.pulse-arrange"].map((s) => px(rulesFor(css, s)[0].body, "top"));
+  assert(tops[1] - tops[0] >= 50 && tops[2] - tops[1] >= 50, "Share and Arrange must stay clear of the 44px cross above them");
+  assert(px(rulesFor(css, ".diag-full-close")[0].body, "width") >= 44, "the full-screen diagram's cross is 44px everywhere");
+  const beta = await betaSheet();
+  const icon = rulesFor(beta, ".orb-icon");
+  assert(icon.length === 2 && px(icon[1].body, "width") >= 44 && px(icon[1].body, "height") >= 44,
+    "the feedback window's cross must be 44px in a phone rule that comes after the base rule, or the base rule wins");
+});
+
+test("no box is under 16px on a phone, so an iPhone does not zoom into it", async () => {
+  const css = await sheet();
+  const rule = phoneRules(css).find((r) => r.selectors.includes("select") && r.selectors.includes("textarea"));
+  assert(rule, "no phone tier sizes the words in input, select and textarea");
+  assert(/font-size:\s*16px\s*!important/.test(rule.body), "under 16px an iPhone zooms in and stays zoomed; !important beats the per-field sizes");
+  const input = rule.selectors.find((selector) => selector.startsWith("input"));
+  const left = (input || "x").replace(/:not\(\[type="(checkbox|radio|range|color)"\]\)/g, "");
+  assertEqual(left, "input", "only boxes with no words in them may be left out");
+  assert(/max-height:\s*\d+px\)\s*and\s*\(pointer:\s*coarse\)/.test(rule.query), "a phone on its side zooms too");
+  // The desktop keeps its own sizes: the base rule inherits and sets nothing.
+  assert(/button, input, select \{ font: inherit; \}/.test(css), "the base rule must stay as it is");
+  const box = rulesFor(await betaSheet(), ".orb-input");
+  assert(box.length === 2 && px(box[1].body, "font-size") >= 16, "the feedback window's boxes must be 16px on a phone");
+});
+
+test("a window's rows keep their own height on a phone", async () => {
+  // The window is a grid as tall as the phone. Stretched rows made giant
+  // buttons, and a row that scrolls sideways (a wide table) shrank to nothing.
+  const rule = lastPhoneRule(await sheet(), ".wizard", "align-content");
+  assert(rule && /align-content:\s*start/.test(rule.body), "rows must not stretch to fill a phone-tall window");
+  assert(/grid-auto-rows:\s*max-content/.test(rule.body), "a scrolling row must keep its content's height");
+});
+
+test("a finger drag stays on the layer it starts on, and a window is above the feedback button", async () => {
+  const css = await sheet();
+  const layers = [".modal", ".pulse-root", ".pulse-focus", ".panel.diagram-stage.is-full"];
+  for (const layer of layers) {
+    const rule = lastPhoneRule(css, layer, "touch-action");
+    assert(rule && /touch-action:\s*none/.test(rule.body) && /overscroll-behavior:\s*contain/.test(rule.body),
+      `a drag on ${layer} scrolls the page behind it on a phone`);
+  }
+  const beta = await betaSheet();
+  const scrim = rulesFor(beta, ".orb-scrim").pop().body;
+  assert(/touch-action:\s*none/.test(scrim) && /overscroll-behavior:\s*contain/.test(scrim), "a drag on the feedback window scrolls the page behind it");
+  // The round feedback button floats over every page; a window fills a phone and must cover it.
+  const fab = Number(/z-index:\s*(\d+)/.exec(rulesFor(beta, ".orb-fab")[0].body)[1]);
+  const modal = Number(/z-index:\s*(\d+)/.exec(lastPhoneRule(css, ".modal", "z-index")?.body || "")?.[1]);
+  assert(modal > fab, `a phone window (z-index ${modal}) must be above the feedback button (${fab}), which otherwise covers its buttons`);
+  const scrimZ = Number(/z-index:\s*(\d+)/.exec(rulesFor(beta, ".orb-scrim")[0].body)[1]);
+  assert(scrimZ > modal, "the feedback window itself must still open above a window");
+});
+
+test("Present's data wall follows its head on a phone", async () => {
+  // The head grows with a long tank name or an alert; at a fixed distance the wall slid over it.
+  const phone = phoneRules(await sheet());
+  const column = phone.find((r) => r.selectors.includes(".pulse-root:has(> .pulse-wall)") && /flex-direction:\s*column/.test(r.body));
+  assert(column, "no phone rule lays Present out as a column when it has a data wall");
+  const wall = phone.find((r) => r.selectors.includes(".pulse-root:has(> .pulse-wall) > .pulse-wall") && /position:\s*relative/.test(r.body));
+  assert(wall && /inset:\s*auto/.test(wall.body) && /min-height:\s*0/.test(wall.body), "the wall must take the room under the head and scroll inside it");
+  const head = phone.find((r) => r.selectors.includes(".pulse-root:has(> .pulse-wall) > .pulse-head") && /position:\s*relative/.test(r.body));
+  assert(head, "the head must be in the column, so the wall starts under it");
+});
+
+test("a long name on a Present tile is not broken inside a word", async () => {
+  // Two tiles across, the name shared its line with "in range" and lost: TEMPERATUR, E.
+  const css = await sheet();
+  assert(/flex-wrap:\s*wrap/.test(lastPhoneRule(css, ".pulse-tile-head", "flex-wrap")?.body || ""), "the state must be free to drop under the name");
+  assert(/white-space:\s*nowrap/.test(lastPhoneRule(css, ".pulse-tile-head .pill", "white-space")?.body || ""), "the state itself stays on one line");
+});
+
 await runTests();

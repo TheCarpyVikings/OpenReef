@@ -854,7 +854,7 @@ class OpenReefBetaFab extends HTMLElement {
           border: 1px solid var(--orb-accent); background: #121f2f; color: #e5edf5;
           box-shadow: 0 8px 28px rgba(0,0,0,.45);
           font-family: var(--ha-font-family-body, Arial, sans-serif); font-size: 14px; font-weight: 700;
-          margin-bottom: env(safe-area-inset-bottom);
+          margin: 0 var(--or-safe-right, env(safe-area-inset-right, 0px)) var(--or-safe-bottom, env(safe-area-inset-bottom, 0px)) 0;
         }
         .orb-fab:hover { background: #172536; }
         .orb-fab-icon { font-size: 16px; }
@@ -871,7 +871,8 @@ class OpenReefBetaFab extends HTMLElement {
 
         .orb-scrim {
           position: fixed; inset: 0; z-index: 950; background: rgba(3,10,17,.72);
-          display: flex; align-items: center; justify-content: center; padding: 16px;
+          display: flex; align-items: center; justify-content: center;
+          padding: calc(16px + var(--or-safe-top, env(safe-area-inset-top, 0px))) calc(16px + var(--or-safe-right, env(safe-area-inset-right, 0px))) calc(16px + var(--or-safe-bottom, env(safe-area-inset-bottom, 0px))) calc(16px + var(--or-safe-left, env(safe-area-inset-left, 0px)));
           font-family: var(--ha-font-family-body, Arial, sans-serif);
         }
         .orb-sheet {
@@ -880,7 +881,6 @@ class OpenReefBetaFab extends HTMLElement {
           background: #121f2f; color: #e5edf5;
           border: 1px solid #24364a; border-radius: 12px;
           box-shadow: 0 24px 60px rgba(0,0,0,.6);
-          padding-bottom: env(safe-area-inset-bottom);
         }
         .orb-head {
           display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
@@ -1003,6 +1003,15 @@ class OpenReefBetaFab extends HTMLElement {
         .orb-sent-icon { font-size: 30px; margin: 0; }
         .orb-sent-title { margin: 9px 0 0; font-size: 17px; font-weight: 700; }
         .orb-sent .orb-actions { justify-content: center; }
+        /* Phones, upright or sideways: the same rules as the panel's own.
+           Last in the sheet so that it outranks the rules above. */
+        @media (max-width: 700px), (max-width: 1000px) and (max-height: 450px) and (pointer: coarse) {
+          .orb-icon { width: 44px; height: 44px; }
+          .orb-actions .orb-primary, .orb-actions .orb-secondary:not(.small) { min-height: 44px; }
+          .orb-input { font-size: 16px; }
+          .orb-scrim { touch-action: none; overscroll-behavior: contain; }
+          .orb-body { overscroll-behavior: contain; }
+        }
       </style>
     `;
   }

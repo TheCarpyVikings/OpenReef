@@ -76,6 +76,23 @@ scripts/demo-ha/down.sh                    # remove containers, network, volume 
 - Its scripts refuse any target other than `127.0.0.1:<demo port>`. Never point agents, tests or
   scripts at any other Home Assistant. Buttons in the demo only flip fake helpers.
 
+### Phone run-through
+`scripts/demo-ha/phone-run` opens every page, Settings section, window and Present face on eight
+phones in the demo and measures each one. It prints what is hidden under the phone's strips, cut
+off, too small to press or stuck, and exits with an error if anything is. Run it before a release
+that changes the panel's layout.
+```bash
+scripts/demo-ha/up.sh
+scripts/demo-ha/phone-run                                 # the eight phones
+scripts/demo-ha/phone-run --phone iphone-15-pro-max       # one phone; --list names them all
+scripts/demo-ha/phone-run --page present --shots /tmp/p   # one page, with pictures
+scripts/demo-ha/phone-run --phone all                     # also sideways, Safari, keyboard up, larger text
+```
+- It gives the panel a made-up tank and answers the panel's requests in the browser. It refuses
+  any address but the demo's.
+- A new page, Settings section, setup step, window or Present face goes in
+  `scripts/demo-ha/phone-run-surfaces.mjs`; the run fails until it is listed.
+
 ## Agent skills
 
 ### Issue tracker
