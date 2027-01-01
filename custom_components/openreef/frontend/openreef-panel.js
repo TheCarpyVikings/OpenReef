@@ -39728,6 +39728,9 @@ ${parts.buttons}
           .pulse-close { opacity: .85; }
           /* The heading beside a window's cross stops short of it. */
           .close + .section-head, .close + div:not([class]) { padding-right: 40px; }
+          /* An iPhone zooms into any box whose words are under 16px, and
+             stays zoomed. */
+          input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]), select, textarea { font-size: 16px !important; }
           /* The nav rail is pinned on a phone, so a bar that pins has to stop
              under it, not behind it. */
           .notice.dirty-bar, .settings-jump { top: calc(58px + var(--or-safe-top)); }

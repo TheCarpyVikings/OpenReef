@@ -422,4 +422,19 @@ test("close buttons are 44px on a phone, and the Present cross can be seen", asy
     "the feedback window's cross must be 44px in a phone rule that comes after the base rule, or the base rule wins");
 });
 
+test("no box is under 16px on a phone, so an iPhone does not zoom into it", async () => {
+  const css = await sheet();
+  const rule = phoneRules(css).find((r) => r.selectors.includes("select") && r.selectors.includes("textarea"));
+  assert(rule, "no phone tier sizes the words in input, select and textarea");
+  assert(/font-size:\s*16px\s*!important/.test(rule.body), "under 16px an iPhone zooms in and stays zoomed; !important beats the per-field sizes");
+  const input = rule.selectors.find((selector) => selector.startsWith("input"));
+  const left = (input || "x").replace(/:not\(\[type="(checkbox|radio|range|color)"\]\)/g, "");
+  assertEqual(left, "input", "only boxes with no words in them may be left out");
+  assert(/max-height:\s*\d+px\)\s*and\s*\(pointer:\s*coarse\)/.test(rule.query), "a phone on its side zooms too");
+  // The desktop keeps its own sizes: the base rule inherits and sets nothing.
+  assert(/button, input, select \{ font: inherit; \}/.test(css), "the base rule must stay as it is");
+  const box = rulesFor(await betaSheet(), ".orb-input");
+  assert(box.length === 2 && px(box[1].body, "font-size") >= 16, "the feedback window's boxes must be 16px on a phone");
+});
+
 await runTests();
