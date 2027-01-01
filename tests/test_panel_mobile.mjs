@@ -356,4 +356,45 @@ test("every full-screen layer and window leaves room for the strips", async () =
   assert(readsSides(rulesFor(beta, ".orb-fab")[0].body, ["bottom", "right"]), "the feedback button must clear the home bar");
 });
 
+test("a pinned bar stops under the clock strip, in every tier", async () => {
+  const css = await sheet();
+  const bars = [".notice.dirty-bar", ".settings-jump", ".settings-save", ".sticky-save-warning", ".maint-notice", ".tabs"];
+  const sticky = [...new Set(rules(css).filter((r) => /position:\s*sticky/.test(r.body)).flatMap((r) => r.selectors))].sort();
+  assertEqual(sticky.join(" "), [...bars].sort().join(" "), "a new pinned bar: add it here and give its top the strip");
+  for (const rule of rules(css)) {
+    if (!rule.selectors.some((selector) => bars.includes(selector))) continue;
+    const top = /(?<![-\w])top:\s*([^;}]+)/.exec(rule.body);
+    if (top) assert(top[1].includes("var(--or-safe-top)"), `${rule.selectors.join(", ")} pins at "${top[1].trim()}", which is behind the clock`);
+  }
+});
+
+test("the page adds only the room its container has not kept", async () => {
+  const css = bare(await sheet());
+  for (const side of SIDES) {
+    assert(css.includes(`--or-gap-${side}: max(0px, var(--or-safe-${side}) - var(--or-held-${side}, 0px));`),
+      `--or-gap-${side} must be the strip less what the container holds`);
+  }
+  const page = rulesFor(css, ".page").find((r) => /min-height/.test(r.body)).body;
+  assert(SIDES.every((side) => page.includes(`var(--or-gap-${side})`)), "the page must add the missing room on all four sides");
+  const panel = await makePanel({});
+  const measure = (top, bottomGap) => {
+    const set = {};
+    panel.getBoundingClientRect = () => ({ top, left: 0, right: 430, bottom: 2000 });
+    panel.style = { getPropertyValue: (name) => set[name] || "", setProperty: (name, value) => { set[name] = value; } };
+    const realDocument = globalThis.document;
+    globalThis.document = { ...realDocument, documentElement: { clientWidth: 430, scrollHeight: 2000 + bottomGap } };
+    globalThis.scrollY = 0;
+    try { panel._measureHeldRoom(); } finally { globalThis.document = realDocument; delete globalThis.scrollY; }
+    return set;
+  };
+  // A Home Assistant that pads the panel by the strips: nothing left to add.
+  const padded = measure(59, 34);
+  assertEqual(padded["--or-held-top"], "59px", "the container's top room");
+  assertEqual(padded["--or-held-bottom"], "34px", "the container's bottom room");
+  // An older one that does not: the page has to leave all of it.
+  const bareHost = measure(0, 0);
+  assertEqual(bareHost["--or-held-top"], "0px", "no room held at the top");
+  assertEqual(bareHost["--or-held-bottom"], "0px", "no room held at the bottom");
+});
+
 await runTests();

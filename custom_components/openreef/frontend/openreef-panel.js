@@ -253,9 +253,33 @@ class OpenReefPanel extends HTMLElement {
     return true;
   }
 
+  // Newer Home Assistants pad a custom panel by the phone's strips and older
+  // ones do not. Measure the room the container already keeps on each side, so
+  // that the page adds only what is missing (--or-gap-* in the stylesheet).
+  _measureHeldRoom() {
+    if (typeof this.getBoundingClientRect !== "function") return;
+    const box = this.getBoundingClientRect();
+    const doc = document.documentElement;
+    const held = {
+      top: box.top + window.scrollY,
+      right: doc.clientWidth - box.right,
+      bottom: doc.scrollHeight - window.scrollY - box.bottom,
+      left: box.left,
+    };
+    for (const [side, px] of Object.entries(held)) {
+      const value = `${Math.max(0, Math.round(px))}px`;
+      if (this.style.getPropertyValue(`--or-held-${side}`) !== value) this.style.setProperty(`--or-held-${side}`, value);
+    }
+  }
+
   connectedCallback() {
     this._attachEvents();
     this._renderLoading();
+    this._measureHeldRoom();
+    if (!this._heldRoomObserver && typeof ResizeObserver === "function") {
+      this._heldRoomObserver = new ResizeObserver(() => this._measureHeldRoom());
+      this._heldRoomObserver.observe(this);
+    }
     this._loadConfig();
     this._subscribeConfigEvents();
     if (!this._modeCountdownTimer) {
@@ -300,6 +324,8 @@ class OpenReefPanel extends HTMLElement {
   }
 
   disconnectedCallback() {
+    this._heldRoomObserver?.disconnect();
+    this._heldRoomObserver = null;
     if (this._captureRefreshTimer) clearTimeout(this._captureRefreshTimer);
     this._captureRefreshTimer = null;
     this._stopCameraWebRTC();
@@ -37792,6 +37818,13 @@ ${parts.buttons}
           --or-safe-right: var(--safe-area-inset-right, env(safe-area-inset-right, 0px));
           --or-safe-bottom: var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px));
           --or-safe-left: var(--safe-area-inset-left, env(safe-area-inset-left, 0px));
+          /* What the page itself still has to leave: newer Home Assistants
+             pad a custom panel by the strips, older ones do not, and
+             _measureHeldRoom says how much room the container already keeps. */
+          --or-gap-top: max(0px, var(--or-safe-top) - var(--or-held-top, 0px));
+          --or-gap-right: max(0px, var(--or-safe-right) - var(--or-held-right, 0px));
+          --or-gap-bottom: max(0px, var(--or-safe-bottom) - var(--or-held-bottom, 0px));
+          --or-gap-left: max(0px, var(--or-safe-left) - var(--or-held-left, 0px));
           display: block;
           min-height: 100vh;
           background: #07111a;
@@ -37807,7 +37840,11 @@ ${parts.buttons}
         /* --or-page-pad is the page gutter, exposed as a variable so the phone
            nav rail can bleed to the screen edges at whatever the current
            breakpoint's padding happens to be. */
-        .page { --or-page-pad: 24px; min-height: 100vh; padding: var(--or-page-pad); background: radial-gradient(circle at 20% 0%, var(--openreef-accent-soft), transparent 28%), #07111a; }
+        .page { --or-page-pad: 24px; min-height: 100vh; padding: calc(var(--or-page-pad) + var(--or-gap-top)) calc(var(--or-page-pad) + var(--or-gap-right)) calc(var(--or-page-pad) + var(--or-gap-bottom)) calc(var(--or-page-pad) + var(--or-gap-left)); background: radial-gradient(circle at 20% 0%, var(--openreef-accent-soft), transparent 28%), #07111a; }
+        /* The page scrolls under the clock strip. This band, in the colour
+           Home Assistant gives the strip, keeps words out from behind the
+           clock; it has no height on a screen with no strip. */
+        .page::before { content: ""; position: fixed; top: 0; left: 0; right: 0; height: var(--or-safe-top); background: var(--primary-background-color, #07111a); z-index: 8; pointer-events: none; }
         .topbar, .hero, .panel, .stat, .wizard { border: 1px solid #24364a; background: #121f2f; border-radius: 8px; }
         .topbar { display: flex; justify-content: space-between; gap: 16px; align-items: center; padding: 22px; margin-bottom: 18px; }
         h1, h2, h3, h4, p { margin: 0; }
@@ -38025,7 +38062,7 @@ ${parts.buttons}
         .notice.warning-notice { color: #fde68a; border-color: #a16207; background: #2f2614; }
         .notice.danger-notice { color: #fecaca; border-color: #ef4444; background: #2b171c; }
         .notice.compact-notice { margin-bottom: 0; }
-        .notice.dirty-bar { position: sticky; top: 0; z-index: 30; display: flex;
+        .notice.dirty-bar { position: sticky; top: var(--or-safe-top); z-index: 30; display: flex;
           align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
           color: #fde68a; border-color: #a16207; background: #2f2614;
           box-shadow: 0 6px 16px rgba(0, 0, 0, 0.45); }
@@ -38063,7 +38100,7 @@ ${parts.buttons}
         .cooling-cell.thin { color: #facc15; font-weight: 600; }
         .cooling-cell.weak { color: #fb923c; font-weight: 600; }
         .cooling-cell.dead, .cooling-cell.reversed { color: #f87171; font-weight: 600; }
-        .settings-jump { display: flex; flex-wrap: wrap; gap: 6px; position: sticky; top: 0; z-index: 2; padding: 8px 0; background: var(--openreef-bg, #0a1420); }
+        .settings-jump { display: flex; flex-wrap: wrap; gap: 6px; position: sticky; top: var(--or-safe-top); z-index: 2; padding: 8px 0; background: var(--openreef-bg, #0a1420); }
         .settings-group { display: grid; gap: 12px; scroll-margin-top: 56px; }
         .settings-group-head { margin: 14px 0 0; font-size: 13px; letter-spacing: .08em; text-transform: uppercase; color: #8da2ba; display: flex; align-items: center; gap: 8px; }
         .settings-group-head span { font-size: 15px; }
@@ -38405,8 +38442,8 @@ ${parts.buttons}
         .log-list .activity-item { grid-template-columns: minmax(90px, .16fr) 1fr auto; }
         .log-controls { flex-wrap: wrap; }
         .settings-toolbar, .settings-save { display: flex; gap: 10px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
-        .settings-save { position: sticky; top: 10px; z-index: 2; }
-        .sticky-save-warning, .maint-notice { position: sticky; top: 10px; z-index: 3; box-shadow: 0 10px 30px rgba(0,0,0,.28); }
+        .settings-save { position: sticky; top: calc(10px + var(--or-safe-top)); z-index: 2; }
+        .sticky-save-warning, .maint-notice { position: sticky; top: calc(10px + var(--or-safe-top)); z-index: 3; box-shadow: 0 10px 30px rgba(0,0,0,.28); }
         .save-state { border: 1px solid #166534; border-radius: 999px; padding: 7px 11px; color: #bbf7d0; background: #0b2b24; font-size: 12px; font-weight: 800; }
         .save-state.dirty { border-color: #a16207; color: #fde68a; background: #2f2614; }
         .settings-section { display: grid; gap: 14px; position: relative; overflow: hidden; }
@@ -39566,14 +39603,14 @@ ${parts.buttons}
             overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain;
             scroll-snap-type: x proximity;
             scrollbar-width: none; -ms-overflow-style: none;
-            position: sticky; top: 0; z-index: 6;
+            position: sticky; top: var(--or-safe-top); z-index: 6;
             margin: 0 calc(-1 * var(--or-page-pad, 12px)) 12px;
             padding: 8px var(--or-page-pad, 12px) 10px;
             background: linear-gradient(180deg, #07111a 62%, rgba(7, 17, 26, .86));
             -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
           }
           .tabs::-webkit-scrollbar { display: none; }
-          .maint-notice { top: 70px; }
+          .maint-notice { top: calc(70px + var(--or-safe-top)); }
           .subnav { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin: 0 calc(-1 * var(--or-page-pad, 12px)) 12px; padding: 0 var(--or-page-pad, 12px); }
           .subnav::-webkit-scrollbar { display: none; }
           .subnav button { flex: 0 0 auto; white-space: nowrap; }
@@ -39683,6 +39720,15 @@ ${parts.buttons}
          * second leg is a phone on its side: too wide for the phone tiers,
          * but no taller than 450px and worked with a finger.
          * ---------------------------------------------------------------- */
+        @media (max-width: 700px), (max-height: 450px) and (pointer: coarse) {
+          /* The nav rail is pinned on a phone, so a bar that pins has to stop
+             under it, not behind it. */
+          .notice.dirty-bar, .settings-jump { top: calc(58px + var(--or-safe-top)); }
+          .settings-save, .sticky-save-warning { top: calc(68px + var(--or-safe-top)); }
+          /* Two bars cannot hold the same place: while the unsaved note is
+             pinned, the jump row scrolls with the page. */
+          .sticky-save-warning + .settings-jump { position: static; }
+        }
         @media (max-width: 700px) {
           .cam-fullscreen-modal .close { top: calc(8px + var(--or-safe-top)); right: calc(8px + var(--or-safe-right)); }
         }
