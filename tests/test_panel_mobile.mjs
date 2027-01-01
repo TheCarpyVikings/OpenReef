@@ -512,4 +512,11 @@ test("Present's data wall follows its head on a phone", async () => {
   assert(head, "the head must be in the column, so the wall starts under it");
 });
 
+test("a long name on a Present tile is not broken inside a word", async () => {
+  // Two tiles across, the name shared its line with "in range" and lost: TEMPERATUR, E.
+  const css = await sheet();
+  assert(/flex-wrap:\s*wrap/.test(lastPhoneRule(css, ".pulse-tile-head", "flex-wrap")?.body || ""), "the state must be free to drop under the name");
+  assert(/white-space:\s*nowrap/.test(lastPhoneRule(css, ".pulse-tile-head .pill", "white-space")?.body || ""), "the state itself stays on one line");
+});
+
 await runTests();

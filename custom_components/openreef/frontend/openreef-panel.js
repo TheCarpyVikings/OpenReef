@@ -39809,6 +39809,10 @@ ${parts.buttons}
              below the cross, Share and the tick that ends arranging. */
           .pulse-diag-note { top: 178px; width: max-content; max-width: calc(100% - 28px); white-space: normal; text-align: center; }
           .pulse-focus-card { max-height: min(88vh, 100%); }
+          /* A tile's state drops under a long name. Side by side it left the
+             name so little room that a word broke: TEMPERATUR, E. */
+          .pulse-tile-head { flex-wrap: wrap; gap: 6px 8px; }
+          .pulse-tile-head .pill { white-space: nowrap; }
         }
         @media (max-aspect-ratio: 1/1) and (max-width: 700px) {
           /* Command Centre on a phone: the same column as the data wall, so
