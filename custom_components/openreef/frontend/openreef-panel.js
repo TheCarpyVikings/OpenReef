@@ -37784,6 +37784,14 @@ ${parts.buttons}
           --openreef-accent: ${accent};
           --openreef-accent-soft: ${accent}24;
           --openreef-accent-border: ${accent}88;
+          /* A phone's clock strip, its home bar and, sideways, its cutout.
+             Home Assistant hands its pages the phone app's figures; env() is
+             behind them for a plain browser. Every full-screen layer, window
+             and pinned bar reads these four, and nothing else reads the phone. */
+          --or-safe-top: var(--safe-area-inset-top, env(safe-area-inset-top, 0px));
+          --or-safe-right: var(--safe-area-inset-right, env(safe-area-inset-right, 0px));
+          --or-safe-bottom: var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px));
+          --or-safe-left: var(--safe-area-inset-left, env(safe-area-inset-left, 0px));
           display: block;
           min-height: 100vh;
           background: #07111a;
@@ -38972,6 +38980,9 @@ ${parts.buttons}
         .cam-hero-actions { display: flex; gap: 10px; flex-wrap: wrap; }
         /* Reef Pulse — full-screen presentation / kiosk mode */
         .pulse-root { position: fixed; inset: 0; z-index: 9000; background: #04080d; overflow: hidden; color: #f4fbff; }
+        /* The strips' room is a transparent border: everything inside is placed
+           from the padding edge, so one rule keeps the whole face clear. */
+        .pulse-root { border: 0 solid transparent; border-width: var(--or-safe-top) var(--or-safe-right) var(--or-safe-bottom) var(--or-safe-left); }
         .pulse-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: #04080d; }
         .pulse-datawall { position: absolute; inset: 0; overflow: hidden; background: radial-gradient(circle at 22% 8%, var(--openreef-accent-soft), transparent 42%), radial-gradient(circle at 80% 88%, rgba(34, 197, 94, .12), transparent 46%), #060e17; }
         /* Ambient drift: two soft light pools wander like water-borne caustics,
@@ -39041,7 +39052,7 @@ ${parts.buttons}
            One below Pulse, so present mode always wins. */
         .panel.diagram-stage.is-full { position: fixed; inset: 0; z-index: 8999; margin: 0; padding: 0; border: 0; border-radius: 0; max-height: none; aspect-ratio: auto; background: #060e17; }
         .panel.diagram-stage.is-full svg { width: 100%; height: 100%; }
-        .diag-full-close { position: absolute; top: calc(10px + env(safe-area-inset-top)); right: calc(10px + env(safe-area-inset-right)); z-index: 2; width: 44px; height: 44px; border-radius: 50%; border: 1px solid rgba(255, 255, 255, .28); background: rgba(4, 10, 16, .62); color: #e5edf5; font-size: 18px; }
+        .diag-full-close { position: absolute; top: calc(10px + var(--or-safe-top)); right: calc(10px + var(--or-safe-right)); z-index: 2; width: 44px; height: 44px; border-radius: 50%; border: 1px solid rgba(255, 255, 255, .28); background: rgba(4, 10, 16, .62); color: #e5edf5; font-size: 18px; }
         .diag-full-hint { display: none; }
         @media (orientation: portrait) and (max-width: 700px) {
           .panel.diagram-stage.is-full svg {
@@ -39050,7 +39061,7 @@ ${parts.buttons}
             width: 100dvh; height: 100dvw;
             transform: translate(-50%, -50%) rotate(90deg);
           }
-          .diag-full-hint { display: block; position: absolute; left: 50%; bottom: calc(12px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 2; max-width: 84vw; padding: 7px 14px; border-radius: 999px; background: rgba(4, 10, 16, .66); color: #9fc7e0; font-size: 12px; text-align: center; }
+          .diag-full-hint { display: block; position: absolute; left: 50%; bottom: calc(12px + var(--or-safe-bottom)); transform: translateX(-50%); z-index: 2; max-width: 84vw; padding: 7px 14px; border-radius: 999px; background: rgba(4, 10, 16, .66); color: #9fc7e0; font-size: 12px; text-align: center; }
         }
         .pulse-diagram svg { width: 100%; height: 100%; touch-action: none; }
         .pulse-close.pulse-arrange { top: 126px; font-size: 16px; }
@@ -39389,12 +39400,13 @@ ${parts.buttons}
         .trend-summary span { color: #8da2ba; font-size: 12px; font-weight: 800; text-transform: uppercase; letter-spacing: .06em; }
         .trend-summary strong { color: #67e8f9; font-size: 22px; }
         .empty-chart { min-height: 220px; display: grid; place-items: center; color: #8da2ba; border: 1px dashed #294055; border-radius: 8px; }
-        .modal { position: fixed; inset: 0; display: grid; place-items: center; padding: 18px; background: rgba(0,0,0,.72); z-index: 10; overflow: hidden; }
+        .modal { position: fixed; inset: 0; display: grid; place-items: center; padding: calc(18px + var(--or-safe-top)) calc(18px + var(--or-safe-right)) calc(18px + var(--or-safe-bottom)) calc(18px + var(--or-safe-left)); background: rgba(0,0,0,.72); z-index: 10; overflow: hidden; }
         .wizard { position: relative; width: min(1100px, 100%); max-height: min(900px, 92vh); overflow: auto; overscroll-behavior: contain; padding: 28px; display: grid; gap: 18px; box-shadow: 0 24px 80px rgba(0,0,0,.45); }
         .setup-wizard { width: min(1180px, 100%); }
         .close { position: absolute; top: 14px; right: 14px; width: 38px; height: 38px; border-radius: 50%; border: 1px solid #294055; background: #172536; color: #dcecff; }
         .cam-fullscreen-modal { padding: 0; align-items: stretch; background: #02060a; overflow: hidden; }
-        .cam-fullscreen-modal .cam-dialog { width: 100%; min-height: 100dvh; max-height: none; border-radius: 0; box-shadow: none; grid-template-rows: auto minmax(0, 1fr) auto; padding: calc(14px + env(safe-area-inset-top)) calc(14px + env(safe-area-inset-right)) calc(14px + env(safe-area-inset-bottom)) calc(14px + env(safe-area-inset-left)); }
+        .cam-fullscreen-modal .close { top: calc(14px + var(--or-safe-top)); right: calc(14px + var(--or-safe-right)); }
+        .cam-fullscreen-modal .cam-dialog { width: 100%; min-height: 100dvh; max-height: none; border-radius: 0; box-shadow: none; grid-template-rows: auto minmax(0, 1fr) auto; padding: calc(14px + var(--or-safe-top)) calc(14px + var(--or-safe-right)) calc(14px + var(--or-safe-bottom)) calc(14px + var(--or-safe-left)); }
         .cam-dialog-fullscreen .section-head { padding-right: 46px; }
         .cam-dialog-fullscreen .cam-stage { aspect-ratio: auto; height: auto; min-height: 0; border-radius: 8px; }
         .cam-dialog-fullscreen .actions { justify-content: center; }
@@ -39500,10 +39512,10 @@ ${parts.buttons}
         }
         @media (max-width: 640px) {
           .page { --or-page-pad: 8px; }
-          .modal { padding: 8px; align-items: stretch; overflow: auto; }
-          .wizard { width: 100%; max-height: calc(100vh - 16px); padding: 18px; }
+          .modal { padding: calc(8px + var(--or-safe-top)) calc(8px + var(--or-safe-right)) calc(8px + var(--or-safe-bottom)) calc(8px + var(--or-safe-left)); align-items: stretch; overflow: auto; }
+          .wizard { width: 100%; max-height: calc(100vh - 16px - var(--or-safe-top) - var(--or-safe-bottom)); max-height: calc(100dvh - 16px - var(--or-safe-top) - var(--or-safe-bottom)); padding: 18px; }
           .cam-fullscreen-modal { padding: 0; overflow: hidden; }
-          .cam-fullscreen-modal .cam-dialog { max-height: none; min-height: 100dvh; padding: calc(12px + env(safe-area-inset-top)) calc(10px + env(safe-area-inset-right)) calc(12px + env(safe-area-inset-bottom)) calc(10px + env(safe-area-inset-left)); }
+          .cam-fullscreen-modal .cam-dialog { max-height: none; min-height: 100dvh; padding: calc(12px + var(--or-safe-top)) calc(10px + var(--or-safe-right)) calc(12px + var(--or-safe-bottom)) calc(10px + var(--or-safe-left)); }
           .close { top: 10px; right: 10px; width: 34px; height: 34px; }
           .setup-progress { padding-right: 40px; }
           .stepper { gap: 6px; flex-wrap: wrap; }
@@ -39666,6 +39678,14 @@ ${parts.buttons}
         .spawn-master { border-color: var(--openreef-accent-border); background: var(--openreef-accent-soft); }
         .spawn-channel-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 9px 12px; border: 1px solid #24364a; border-radius: 8px; background: #101d2c; }
         .spawn-channel-row strong { color: #e5edf5; }
+        /* --- Phones, upright or sideways -------------------------------- *
+         * Last in the sheet so that it outranks every rule above it. The
+         * second leg is a phone on its side: too wide for the phone tiers,
+         * but no taller than 450px and worked with a finger.
+         * ---------------------------------------------------------------- */
+        @media (max-width: 700px) {
+          .cam-fullscreen-modal .close { top: calc(8px + var(--or-safe-top)); right: calc(8px + var(--or-safe-right)); }
+        }
       </style>
     `;
   }

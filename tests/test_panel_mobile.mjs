@@ -269,4 +269,91 @@ test("a long entity id stays inside the energy total card", async () => {
     "the cost-source line must wrap an id that has no spaces");
 });
 
+// --- the strips: clock, home bar, cutout ----------------------------------
+//
+// The second phone pass. On an iPhone 15 Pro Max the clock strip is 59px and
+// the home bar 34px, and every full-screen layer started at the very top: the
+// cross that closes Present sat under the battery. These read the sheet the
+// same way as the cases above, so that a later edit which drops the room, or
+// adds a layer without it, fails here and not on somebody's phone.
+
+const SIDES = ["top", "right", "bottom", "left"];
+const bare = (css) => css.replace(/\/\*[\s\S]*?\*\//g, "");
+
+/** Every innermost rule in sheet order as { selectors, body }; tiers flattened. */
+function rules(css) {
+  const out = [];
+  const re = /([^{}]+)\{([^{}]*)\}/g;
+  let m;
+  while ((m = re.exec(bare(css)))) {
+    const selectors = m[1].split(",").map((part) => part.trim()).filter(Boolean);
+    if (selectors.length && !selectors[0].startsWith("@")) out.push({ selectors, body: m[2], at: m.index });
+  }
+  return out;
+}
+const rulesFor = (css, selector) => rules(css).filter((r) => r.selectors.includes(selector));
+/** Rules inside the phone tiers only, in sheet order. */
+const phoneRules = (css) => tiersUpTo(bare(css), 700).flatMap((b) => rules(b.body).map((r) => ({ ...r, query: b.query })));
+const lastPhoneRule = (css, selector, property) => phoneRules(css)
+  .filter((r) => r.selectors.includes(selector) && new RegExp(`(?<![-\\w])${property}:`).test(r.body)).pop();
+const px = (body, property) => {
+  const m = new RegExp(`(?<![-\\w])${property}:\\s*(\\d+(?:\\.\\d+)?)px`).exec(body);
+  return m ? Number(m[1]) : NaN;
+};
+const readsSides = (text, sides = SIDES) => sides.every((side) => text.includes(`var(--or-safe-${side}`));
+
+async function betaSheet() {
+  const { readFileSync } = await import("node:fs");
+  const source = readFileSync(new URL("../custom_components/openreef/frontend/openreef-beta.js", import.meta.url), "utf8");
+  return source.slice(source.indexOf("<style>", source.indexOf("_styles()")), source.lastIndexOf("</style>"));
+}
+
+test("the phone's strips are read in one place, Home Assistant's figure first", async () => {
+  const css = bare(await sheet());
+  for (const side of SIDES) {
+    const defined = css.split(`--or-safe-${side}: var(--safe-area-inset-${side}, env(safe-area-inset-${side}, 0px));`).length - 1;
+    assertEqual(defined, 1, `--or-safe-${side} must be Home Assistant's --safe-area-inset-${side} with env() behind it, defined once`);
+  }
+  assertEqual(css.split("env(").length - 1, SIDES.length,
+    "a rule that reads env() itself gets 0 inside the phone app; read --or-safe-* instead");
+  // The feedback button lives in its own sheet and inherits the four values.
+  const beta = bare(await betaSheet());
+  for (const m of beta.matchAll(/env\(safe-area-inset-(\w+)/g)) {
+    assert(beta.slice(0, m.index).endsWith(`var(--or-safe-${m[1]}, `),
+      `the feedback sheet reads env(safe-area-inset-${m[1]}) on its own; put --or-safe-${m[1]} in front of it`);
+  }
+});
+
+test("every full-screen layer and window leaves room for the strips", async () => {
+  const css = await sheet();
+  // Where each fixed layer keeps its room. A new fixed layer has to be added
+  // here, which is the point: it cannot ship without deciding.
+  const room = {
+    ".pulse-root": () => rulesFor(css, ".pulse-root").some((r) => /border-width:/.test(r.body) && readsSides(r.body)),
+    ".modal": () => rulesFor(css, ".modal").filter((r) => /(?<![-\w])padding:/.test(r.body)).every((r) => readsSides(r.body)),
+    ".panel.diagram-stage.is-full": () => readsSides(rulesFor(css, ".diag-full-close")[0].body, ["top", "right"])
+      && rulesFor(css, ".diag-full-hint").some((r) => readsSides(r.body, ["bottom"])),
+    ".page::before": () => /height:\s*var\(--or-safe-top\)/.test(rulesFor(css, ".page::before")[0].body),
+  };
+  const fixed = rules(css).filter((r) => /position:\s*fixed/.test(r.body)).flatMap((r) => r.selectors);
+  assert(fixed.includes(".pulse-root") && fixed.includes(".modal"), "Present and the windows are the fixed layers this is about");
+  for (const selector of fixed) {
+    assert(room[selector], `${selector} is a new fixed layer: say where it leaves room for the strips`);
+    assert(room[selector](), `${selector} does not leave room for all of the phone's strips`);
+  }
+  // The phone tier sets the window padding again; that override is where the room was lost.
+  assert(rulesFor(css, ".modal").filter((r) => /(?<![-\w])padding:/.test(r.body)).length >= 2, "the phone tier's .modal padding went missing");
+  const tall = lastPhoneRule(css, ".wizard", "max-height");
+  assert(tall && readsSides(tall.body, ["top", "bottom"]), "a phone window must stop short of the clock strip and the home bar");
+  // The full-screen camera is a window that pads itself.
+  const cam = rulesFor(css, ".cam-fullscreen-modal .cam-dialog").filter((r) => /(?<![-\w])padding:/.test(r.body));
+  assert(cam.length >= 2 && cam.every((r) => readsSides(r.body)), "the full-screen camera must pad by all four strips in every tier");
+  const camClose = rulesFor(css, ".cam-fullscreen-modal .close");
+  assert(camClose.length >= 2 && camClose.every((r) => readsSides(r.body, ["top", "right"])),
+    "the full-screen camera's cross sits in the corner of the screen, so it needs the room itself");
+  const beta = await betaSheet();
+  assert(readsSides(rulesFor(beta, ".orb-scrim")[0].body), "the feedback window must clear the strips");
+  assert(readsSides(rulesFor(beta, ".orb-fab")[0].body, ["bottom", "right"]), "the feedback button must clear the home bar");
+});
+
 await runTests();
