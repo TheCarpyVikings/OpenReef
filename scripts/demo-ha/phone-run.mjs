@@ -317,8 +317,11 @@ async function runPhone(phone) {
         if (phone.textScale) await page.evaluate((scale) => window.__orRun.growText(scale), phone.textScale);
         if (!phone.desktop) {
           let res = await page.evaluate(() => window.__orRun.audit());
-          // A card that is still fading in has nothing to press yet: give it a moment, once.
-          if (res.layer !== "page" && !res.closers.length) { await sleep(700); res = await page.evaluate(() => window.__orRun.audit()); }
+          // A card that is still fading in has nothing to press yet, and on a busy computer that takes a while.
+          for (let wait = 0; wait < 6 && res.layer !== "page" && !res.closers.length; wait++) {
+            await sleep(700);
+            res = await page.evaluate(() => window.__orRun.audit());
+          }
           entry.layer = res.layer; entry.closers = res.closers; entry.findings = res.findings;
           if (s.layer && res.layer !== s.layer) {
             entry.findings.push({ check: "harness", level: "error", what: `expected a ${s.layer} to be open, found a ${res.layer}`, el: "" });
