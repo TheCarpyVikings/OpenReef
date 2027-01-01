@@ -519,4 +519,22 @@ test("a long name on a Present tile is not broken inside a word", async () => {
   assert(/white-space:\s*nowrap/.test(lastPhoneRule(css, ".pulse-tile-head .pill", "white-space")?.body || ""), "the state itself stays on one line");
 });
 
+test("a settings card stacks what does not fit side by side on a phone", async () => {
+  // The card hides what sticks out of it, so the page never slides: the words just stop at its edge.
+  const css = await sheet();
+  for (const selector of [".alert-history .activity-item", ".grid.four:has(> .manual-schedule-card)"]) {
+    const rule = lastPhoneRule(css, selector, "grid-template-columns");
+    assert(/grid-template-columns:\s*minmax\(0, 1fr\)/.test(rule?.body || ""), `${selector} is not one column on a phone`);
+  }
+  assert(/overflow-wrap:\s*anywhere/.test(lastPhoneRule(css, "code", "overflow-wrap")?.body || ""), "a long file name cannot wrap, and pushes its card wide");
+});
+
+test("two mode editors share a row only when both fit", async () => {
+  // A tablet with Home Assistant's menu open is over 900px wide and has no room for two.
+  const panel = await makePanel({});
+  const rule = baseRule(panel._styles(), ".grid.mode-editors");
+  assert(/auto-fit, minmax\(min\(100%,/.test(rule || ""), "the mode editors run off their card when it is narrow");
+  assert(panel._modePreviewSettings.toString().includes("grid mode-editors"), "the mode editors are not in that grid");
+});
+
 await runTests();
