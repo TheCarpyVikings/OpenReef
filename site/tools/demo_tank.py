@@ -233,6 +233,7 @@ class Tank:
         self.timers = install_scheduler(integration)
         self.loop = asyncio.new_event_loop()
         integration._report_recorder_readings = self._recorder
+        self.run(integration.small_screens.async_start(self.hass))  # setting up the integration starts these
 
     # -- time ------------------------------------------------------------- #
 

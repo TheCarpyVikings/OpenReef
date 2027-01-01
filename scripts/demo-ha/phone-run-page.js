@@ -313,17 +313,18 @@
       return r.width >= (W - px("left") - px("right")) * 0.9 && r.height >= (H - px("top") - px("bottom")) * 0.9;
     };
     const candidates = () => all(scope, `${INTERACTIVE}, ${HEADING}`).filter((el) => shown(el) && inLayer(el) && !backdrop(el));
-    /** The words of a heading, not the full-width box it sits in. */
-    const inkBox = (el) => {
-      if (!el.matches(HEADING)) return el.getBoundingClientRect();
+    /** The words of something, not the box they sit in. Null when it has none. */
+    const wordsBox = (el) => {
       const range = document.createRange();
       range.selectNodeContents(el);
       const rects = [...range.getClientRects()].filter((r) => r.width > 1);
-      if (!rects.length) return el.getBoundingClientRect();
+      if (!rects.length) return null;
       const left = Math.min(...rects.map((r) => r.left)); const top = Math.min(...rects.map((r) => r.top));
       const right = Math.max(...rects.map((r) => r.right)); const bottom = Math.max(...rects.map((r) => r.bottom));
       return { left, top, right, bottom, width: right - left, height: bottom - top };
     };
+    /** The words of a heading, not the full-width box it sits in. */
+    const inkBox = (el) => (el.matches(HEADING) && wordsBox(el)) || el.getBoundingClientRect();
     const sc = scrollers(lay);
     const saved = sc.map((s) => [s, s.scrollTop, s.scrollLeft]);
     const setAll = (frac) => { for (const s of sc) s.scrollTop = Math.round((s.scrollHeight - s.clientHeight) * frac); };
@@ -466,6 +467,24 @@
       }
       if (el.localName === "button" && textLines(el) > 2) add("cutoff", "note", "button label on three or more lines", el);
     }
+    // A card that hides what sticks out of it keeps the page from sliding, so neither check above
+    // sees it: its words and buttons just stop at its edge.
+    const lost = new Map();
+    for (const el of new Set([...texty, ...candidates()])) {
+      if (inDrawing(el)) continue;
+      const r = el.matches("input, select, textarea") ? el.getBoundingClientRect() : wordsBox(el);
+      if (!r) continue;
+      for (let n = parentOf(el); n && n !== panel(); n = parentOf(n)) {
+        const cs = getComputedStyle(n);
+        // A finger can bring it into view, or it fades out at the edge on purpose.
+        if (/(auto|scroll)/.test(cs.overflowX) || (cs.maskImage || "none") !== "none") break;
+        if (!/(hidden|clip)/.test(cs.overflowX)) continue;
+        const edge = n.getBoundingClientRect();
+        const over = Math.round(Math.max(r.right - edge.right, edge.left - r.left));
+        if (over > 2 && over > (lost.get(n)?.over || 0)) lost.set(n, { over, el });
+      }
+    }
+    for (const [box, { over, el }] of lost) add("cutoff", "error", `runs off the edge of ${describe(box)}`, el, `${over}px lost`);
     // Only the part that is drawn counts: a tile half scrolled out of its list does not touch what lies past the list's edge.
     const clip = (r, d) => ({ left: Math.max(r.left, d.left), top: Math.max(r.top, d.top), right: Math.min(r.right, d.right), bottom: Math.min(r.bottom, d.bottom) });
     const boxes = candidates().map((el) => ({ el, d: drawn(el) })).filter((b) => b.d.share >= 0.5).map((b) => ({ el: b.el, r: clip(inkBox(b.el), b.d) }))

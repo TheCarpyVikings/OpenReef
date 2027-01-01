@@ -36414,7 +36414,7 @@ const rigSteps = [
           </div>
           <button class="primary compact-button" data-action="add-custom-mode">+ Custom mode</button>
         </div>
-        <div class="grid two">
+        <div class="grid mode-editors">
           ${modeIds.map((modeId) => this._modePreviewEditor(modeId, equipment)).join("")}
         </div>
         ${this._modeScheduleSettings()}
@@ -38413,6 +38413,9 @@ ${parts.buttons}
         .mode-mini-row.missing { border-color: #a16207; }
         .mode-mini-row span { color: #67e8f9; font-weight: 800; text-transform: uppercase; }
         .mode-mini-row small { color: #8da2ba; }
+        /* Two side by side, where each has the 490px its timer row needs: with Home Assistant's
+           menu open a tablet has not, and the second one ran off the card. */
+        .grid.mode-editors { grid-template-columns: repeat(auto-fit, minmax(min(100%, max(490px, 50% - 8px)), 1fr)); }
         .mode-name-grid { display: grid; grid-template-columns: minmax(160px, .35fr) minmax(240px, 1fr); gap: 12px; }
         .mode-timer-card { display: grid; grid-template-columns: minmax(160px, .45fr) minmax(260px, 1fr); gap: 12px; align-items: stretch; border: 1px solid #24364a; border-radius: 8px; padding: 12px; background: rgba(11, 23, 36, .72); }
         .mode-equip-row { display: grid; gap: 8px; border-top: 1px solid #1b2a3c; padding-top: 8px; }
@@ -39797,6 +39800,13 @@ ${parts.buttons}
           /* Sensor and equipment cards need about 225px; two-up on a phone
              they ran over each other and pushed the setup window sideways. */
           .mapping-section .grid.three { grid-template-columns: minmax(0, 1fr); }
+          /* The same for a manual test's schedule: its limits need the width. */
+          .grid.four:has(> .manual-schedule-card) { grid-template-columns: minmax(0, 1fr); }
+          /* When, what and the message one under the other. Side by side they
+             left the message a few letters' width. */
+          .alert-history .activity-item { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+          /* A file's name is one long word, and a card cuts off what sticks out of it. */
+          code { overflow-wrap: anywhere; }
           /* A window's heading and its buttons part onto two rows when they
              do not fit side by side. */
           .live-trend-head { flex-wrap: wrap; }

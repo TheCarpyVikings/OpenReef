@@ -106,6 +106,8 @@ class OpenReefPanel extends HTMLElement {
     this._cultures = { summary: null, at: 0, loading: false, error: "", loadError: "", message: "", demo: false, timelineDays: 14 };
     this._cooling = { status: null, at: 0, loading: false, error: "" };
     this._heaterHealth = { status: null, at: 0, loading: false, error: "" };
+    // Small screens' keys. Never in _config: that is saved, backed up and sent on.
+    this._smallScreens = { list: null, max: 8, at: 0, busy: false, name: "", made: null, copied: false, error: "" };
     this._npsDemoStash = null;
     this._icp = { subview: "dashboard", view: "import", pending: null, drift: [], selectedReportId: "", sampleType: "tank", lab: "auto", busy: false, error: "", message: "", lastText: null, lastFileName: "", lastKind: "" };
     this._icpDashboard = { payload: null, loading: false, error: "", requestId: 0 };
@@ -144,8 +146,6 @@ class OpenReefPanel extends HTMLElement {
     this._maintenanceExpanded = "";       // the one row open to its full card
     this._maintenanceLaterOpen = false;   // "Later this week" folded by default
     this._maintLog = { days: 30, task: "", source: "", limit: 80 };   // 0.7.196 log filters
-    this._reportStampedDate = "";         // 0.7.197: the local day the Reef Health stamp went up
-    this._reportStampedAt = 0;
     // The Reef Report viewer (Stage C, 0.7.199): a dialog off Home.
     this._report = { open: false, loading: false, error: "", data: null, at: 0, period: "week", which: "previous", anchor: "", items: [] };
     // Per-task completion-form drafts (done-at / volume / unit). Echoed back into
@@ -253,9 +253,33 @@ class OpenReefPanel extends HTMLElement {
     return true;
   }
 
+  // Newer Home Assistants pad a custom panel by the phone's strips and older
+  // ones do not. Measure the room the container already keeps on each side, so
+  // that the page adds only what is missing (--or-gap-* in the stylesheet).
+  _measureHeldRoom() {
+    if (typeof this.getBoundingClientRect !== "function") return;
+    const box = this.getBoundingClientRect();
+    const doc = document.documentElement;
+    const held = {
+      top: box.top + window.scrollY,
+      right: doc.clientWidth - box.right,
+      bottom: doc.scrollHeight - window.scrollY - box.bottom,
+      left: box.left,
+    };
+    for (const [side, px] of Object.entries(held)) {
+      const value = `${Math.max(0, Math.round(px))}px`;
+      if (this.style.getPropertyValue(`--or-held-${side}`) !== value) this.style.setProperty(`--or-held-${side}`, value);
+    }
+  }
+
   connectedCallback() {
     this._attachEvents();
     this._renderLoading();
+    this._measureHeldRoom();
+    if (!this._heldRoomObserver && typeof ResizeObserver === "function") {
+      this._heldRoomObserver = new ResizeObserver(() => this._measureHeldRoom());
+      this._heldRoomObserver.observe(this);
+    }
     this._loadConfig();
     this._subscribeConfigEvents();
     if (!this._modeCountdownTimer) {
@@ -300,6 +324,8 @@ class OpenReefPanel extends HTMLElement {
   }
 
   disconnectedCallback() {
+    this._heldRoomObserver?.disconnect();
+    this._heldRoomObserver = null;
     if (this._captureRefreshTimer) clearTimeout(this._captureRefreshTimer);
     this._captureRefreshTimer = null;
     this._stopCameraWebRTC();
@@ -318,6 +344,7 @@ class OpenReefPanel extends HTMLElement {
       try { this._configEventUnsub(); } catch {}
       this._configEventUnsub = null;
     }
+    this._smallScreens.made = null;
     this._configEventSubscribing = false;
     if (this._pulseKeyHandler) {
       window.removeEventListener("keydown", this._pulseKeyHandler);
@@ -417,27 +444,42 @@ class OpenReefPanel extends HTMLElement {
     throw new Error("Home Assistant WebSocket helper is unavailable");
   }
 
+  // Home Assistant refuses a command with a plain {code, message}, not an Error,
+  // and a dropped connection wraps that once more. "Unknown error" is all it says
+  // when it has no reason to give, so the page's own words are used instead.
+  _errorText(err, fallback = "Home Assistant gave no reason.") {
+    const text = typeof err === "string" ? err : err?.message || err?.error?.message;
+    return typeof text === "string" && text.trim() && text !== "Unknown error" ? text : fallback;
+  }
+
   async _subscribeConfigEvents() {
     const conn = this._hass?.connection;
     if (!this.isConnected || this._configEventUnsub || this._configEventSubscribing || !conn?.subscribeMessage) return;
     this._configEventSubscribing = true;
+    const unsubs = [];
     try {
-      this._configEventUnsub = await conn.subscribeMessage(
-        (msg) => this._handleConfigUpdatedEvent(msg),
-        { type: "subscribe_events", event_type: "openreef_config_updated" },
-      );
+      for (const [eventType, quiet] of [["openreef_config_updated", false], ["openreef_records_updated", true]]) {
+        unsubs.push(await conn.subscribeMessage(
+          (msg) => this._handleConfigUpdatedEvent(msg, quiet),
+          { type: "subscribe_events", event_type: eventType },
+        ));
+      }
+      this._configEventUnsub = () => unsubs.forEach((unsub) => unsub());
     } catch {
+      unsubs.forEach((unsub) => unsub());
       this._configEventUnsub = null;
     } finally {
       this._configEventSubscribing = false;
     }
   }
 
-  _handleConfigUpdatedEvent(msg) {
+  // quiet: a small screen logged something. Its key must not set off the alert
+  // sync a full get_config does, so the panel only reads.
+  _handleConfigUpdatedEvent(msg, quiet = false) {
     const event = msg?.event || msg || {};
     const data = event.data || msg?.data || {};
     if (data.entry_id && this._entryId && data.entry_id !== this._entryId) return;
-    this._queueExternalConfigRefresh();
+    this._queueExternalConfigRefresh(quiet);
   }
 
   _canRefreshFromConfigEvent() {
@@ -448,12 +490,15 @@ class OpenReefPanel extends HTMLElement {
     return true;
   }
 
-  _queueExternalConfigRefresh() {
+  _queueExternalConfigRefresh(quiet = false) {
     if (this._configEventRefreshTimer) window.clearTimeout(this._configEventRefreshTimer);
+    else this._configEventQuiet = true;
+    this._configEventQuiet = this._configEventQuiet && quiet;
     this._configEventRefreshTimer = window.setTimeout(() => {
       this._configEventRefreshTimer = null;
       if (!this._canRefreshFromConfigEvent()) return;
-      this._refreshConfigSilently();
+      this._refreshConfigSilently("", this._configEventQuiet);
+      if (this._configEventQuiet) return;
       // An external save invalidates the backend-compiled NPS summaries too.
       // ...and the coral diary is where NPS animals are registered now (0.7.194):
       // a save from the Corals tab or the Reef layer dialog recompiles coverage.
@@ -480,7 +525,7 @@ class OpenReefPanel extends HTMLElement {
       this._configDirty = false;
       this._error = "";
     } catch (err) {
-      this._error = err instanceof Error ? err.message : "Could not load OpenReef";
+      this._error = this._errorText(err, "Could not load OpenReef");
     } finally {
       this._busy = false;
       this._render();
@@ -488,11 +533,11 @@ class OpenReefPanel extends HTMLElement {
     }
   }
 
-  async _refreshConfigSilently(message = "") {
+  async _refreshConfigSilently(message = "", quiet = false) {
     if (!this._hass || this._busy) return false;
     this._busy = true;
     try {
-      const result = await this._callWS({ type: "openreef/get_config" });
+      const result = await this._callWS({ type: "openreef/get_config", ...(quiet ? { quiet: true } : {}) });
       this._entryId = result.entry_id || this._entryId;
       this._config = result.config || result.settings || this._config;
       this._integrationVersion = result.version || this._integrationVersion;
@@ -506,7 +551,7 @@ class OpenReefPanel extends HTMLElement {
       this._error = "";
       return true;
     } catch (err) {
-      this._error = err instanceof Error ? err.message : "Could not refresh OpenReef";
+      this._error = this._errorText(err, "Could not refresh OpenReef");
       return false;
     } finally {
       this._busy = false;
@@ -559,7 +604,8 @@ class OpenReefPanel extends HTMLElement {
       if (this._coolingEnabled()) this._loadCoolingStatus(true);
       this._loadHeaterHealth(true);
     } catch (err) {
-      this._error = err instanceof Error ? err.message : "Could not save OpenReef";
+      const reason = this._errorText(err, "");
+      this._error = reason ? `Not saved. ${reason}` : "Could not save OpenReef";
     } finally {
       this._busy = false;
       this._render();
@@ -584,6 +630,7 @@ class OpenReefPanel extends HTMLElement {
 
   _setDirty(dirty = true) {
     this._configDirty = dirty;
+    if (!dirty) this._culturesSpeciesTries = {};
     const saveButton = this.shadowRoot.querySelector("[data-action='save']");
     if (saveButton) saveButton.textContent = dirty ? "Save changes" : "Saved";
     const saveState = this.shadowRoot.querySelector(".save-state");
@@ -603,7 +650,7 @@ class OpenReefPanel extends HTMLElement {
       await this._refreshHealthTrends();
       this._message = "Checks refreshed";
     } catch (err) {
-      this._error = err instanceof Error ? err.message : "Could not validate OpenReef";
+      this._error = this._errorText(err, "Could not validate OpenReef");
     } finally {
       this._busy = false;
     }
@@ -632,7 +679,7 @@ class OpenReefPanel extends HTMLElement {
             consumptionItems[id] = this._analyseConsumption(id, sensor, trendData, healthItem);
           }
         } catch (err) {
-          const detail = err instanceof Error ? err.message : "Trend history unavailable.";
+          const detail = this._errorText(err, "Trend history unavailable.");
           items[id] = {
             status: "learning",
             group: "learning",
@@ -685,7 +732,7 @@ class OpenReefPanel extends HTMLElement {
     } catch (err) {
       this._searchResults[key] = {
         loading: false,
-        error: err instanceof Error ? err.message : "Search failed",
+        error: this._errorText(err, "Search failed"),
         candidates: [],
       };
     }
@@ -711,7 +758,7 @@ class OpenReefPanel extends HTMLElement {
       this._message = `${label} turned ${desired}${safetyActions.length ? `; ${safetyActions.length} safety action${safetyActions.length === 1 ? "" : "s"} applied` : ""}`;
       this._controlConfirm = null;
     } catch (err) {
-      const reason = err instanceof Error ? err.message : "Could not toggle equipment";
+      const reason = this._errorText(err, "Could not toggle equipment");
       this._recordActivity(`${label} toggle blocked: ${reason}`, "warning");
       try {
         await this._persistConfigSilently();
@@ -752,10 +799,14 @@ class OpenReefPanel extends HTMLElement {
       const wavemakerBlocked = (result.skipped_locked || []).filter(
         (item) => item?.reason === "Display wavemaker automatic restart blocked",
       ).length;
-      this._message = `Mode applied: ${applied} changed${delayed ? `, ${delayed} delayed restart` : ""}, ${locked} locked, ${unavailable} unavailable${wavemakerBlocked ? `, ${wavemakerBlocked} display wavemaker restart blocked` : ""}`;
+      // The backend's own words (LEAK_HOLD_RETURN_PUMP in const.py).
+      const leakHeld = (result.skipped_locked || []).some(
+        (item) => String(item?.reason || "").startsWith("Return pump held after a leak"),
+      );
+      this._message = `Mode applied: ${applied} changed${delayed ? `, ${delayed} delayed restart` : ""}, ${locked} locked, ${unavailable} unavailable${wavemakerBlocked ? `, ${wavemakerBlocked} display wavemaker restart blocked` : ""}${leakHeld ? ". The return pump stays off until you clear the leak fault" : ""}`;
       this._modeConfirm = null;
     } catch (err) {
-      this._error = err instanceof Error ? err.message : "Could not apply mode";
+      this._error = this._errorText(err, "Could not apply mode");
     } finally {
       this._busy = false;
       this._render();
@@ -778,7 +829,7 @@ class OpenReefPanel extends HTMLElement {
       this._validation = result.validation || this._validation;
       this._message = durationMinutes > 0 ? "Alert muted" : "Alert unmuted";
     } catch (err) {
-      this._error = err instanceof Error ? err.message : "Could not update alert mute";
+      this._error = this._errorText(err, "Could not update alert mute");
     } finally {
       this._busy = false;
       this._render();
@@ -797,7 +848,7 @@ class OpenReefPanel extends HTMLElement {
       this._validation = result.validation || this._validation;
       this._message = "Alert history cleared";
     } catch (err) {
-      this._error = err instanceof Error ? err.message : "Could not clear alert history";
+      this._error = this._errorText(err, "Could not clear alert history");
     } finally {
       this._busy = false;
       this._render();
@@ -822,7 +873,7 @@ class OpenReefPanel extends HTMLElement {
       this._reefReplay = Array.isArray(result.reef_replay) ? result.reef_replay : this._reefReplay;
       this._message = "Alert acknowledged";
     } catch (err) {
-      this._error = err instanceof Error ? err.message : "Could not acknowledge alert";
+      this._error = this._errorText(err, "Could not acknowledge alert");
     } finally {
       this._busy = false;
       this._render();
@@ -847,7 +898,7 @@ class OpenReefPanel extends HTMLElement {
       this._reefReplay = Array.isArray(result.reef_replay) ? result.reef_replay : this._reefReplay;
       this._message = "Notification test sent";
     } catch (err) {
-      this._error = err instanceof Error ? err.message : "Could not send notification test";
+      this._error = this._errorText(err, "Could not send notification test");
     } finally {
       this._busy = false;
       this._render();
@@ -869,7 +920,7 @@ class OpenReefPanel extends HTMLElement {
       this._reefReplay = Array.isArray(result.reef_replay) ? result.reef_replay : this._reefReplay;
       this._message = "Trust Check refreshed";
     } catch (err) {
-      this._error = err instanceof Error ? err.message : "Could not refresh Trust Check";
+      this._error = this._errorText(err, "Could not refresh Trust Check");
     } finally {
       this._busy = false;
       this._render();
@@ -927,7 +978,7 @@ class OpenReefPanel extends HTMLElement {
         range,
         loading: false,
         points: [],
-        error: err instanceof Error ? err.message : "Could not load trend history.",
+        error: this._errorText(err, "Could not load trend history."),
       };
     }
     this._render();
@@ -1335,6 +1386,10 @@ class OpenReefPanel extends HTMLElement {
       if (action === "spawn-exec-refresh") this._loadSpawnExecStatus(true);
       if (action === "cooling-refresh") this._loadCoolingStatus(true);
       if (action === "heater-refresh") this._loadHeaterHealth(true);
+      if (action === "small-screen-make") this._smallScreenMake();
+      if (action === "small-screen-copy") this._smallScreenCopy();
+      if (action === "small-screen-done") { this._smallScreens.made = null; this._render(); }
+      if (action === "small-screen-remove") this._smallScreenRemove(id);
       if (action === "heater-respond") this._heaterRespond(id, target.dataset.response, target.dataset.load, target.dataset.role);
       if (action === "heater-reset") { this._heaterReset = { id, action: target.dataset.response }; this._render(); }
       if (action === "heater-reset-cancel") { this._heaterReset = null; this._render(); }
@@ -1726,7 +1781,8 @@ class OpenReefPanel extends HTMLElement {
       if (action === "toggle-task-history") { this._maintenanceHistoryOpen[id] = !this._maintenanceHistoryOpen[id]; this._render(); }
       if (action === "maint-chart-range") { this._maintChart.weeks = Number(target.dataset.weeks) || 12; this._render(); }
       if (action === "maint-chart-unit") { this._maintChart.unit = target.dataset.unit === "L" ? "L" : "pct"; this._render(); }
-      if (action === "delete-completion") this._deleteCompletion(id, target.dataset.entry);
+      if (action === "take-back-completion") this._takeBackCompletion(target.dataset.entry);
+      if (action === "maintenance-notice-dismiss") this._maintenanceNotify("");
       if (action === "add-maintenance-task") { const input = this.shadowRoot.getElementById("or-add-task-name"); this._addMaintenanceTask((input?.value || "").trim()); }
       if (action === "remove-maintenance-task") this._removeMaintenanceTask(id);
       if (action === "load-suggested-tasks") this._loadSuggestedTasks();
@@ -2125,6 +2181,8 @@ class OpenReefPanel extends HTMLElement {
       if (action === "cultures-add-phyto") this._culturesAddJar("nanno");
       if (action === "nps-product-shaken") this._npsCall({ type: "openreef/consumable_mark_shaken", product_id: id },
         "Shaken — the bottle's stir clock restarted.");
+      if (action === "cultures-colony-harvest") this._culturesColonyHarvest(id, target.dataset.size);
+      if (action === "nps-resolve-guide") this._brineResolveUseGuide();
       if (action === "cultures-fed") this._culturesLog(id, true, false);
       if (action === "cultures-looked") this._culturesLog(id, false, false);
       if (action === "cultures-skip-feed") this._culturesLog(id, false, false, "", true);
@@ -2149,16 +2207,16 @@ class OpenReefPanel extends HTMLElement {
       if (action === "cultures-add-jar") this._culturesAddJar();
       if (action === "cultures-remove-jar") this._culturesRemoveJar(id);
       if (action === "cultures-add-reminders") this._culturesSeedReminders();
-      if (action === "nps-discard-brine") this._npsCall({ type: "openreef/nps_reservoir_discard" },
-        "Old brine discarded — the container is empty and ready for the fresh batch.");
+      if (action === "nps-brine-resolve") this._brineResolveOpen(id);
+      if (action === "nps-resolve-close") { this._brineResolve = null; this._render(); }
+      if (action === "nps-resolve-all") this._brineResolveAll(target.dataset.to);
+      if (action === "nps-resolve-log") this._brineResolveSubmit();
       if (action === "nps-fridge-in") this._npsCall({ type: "openreef/nps_fridge_bottle", action: "fill" },
         "Drained into the feeding bottle — its clock runs at the 48 h rate from now.");
       if (action === "nps-fridge-feed") this._npsCall({ type: "openreef/nps_fridge_bottle", action: "feed", ...(target.dataset.slot ? { slot: target.dataset.slot } : {}) },
         target.dataset.slot ? `Fed from the bottle — filed as the ${target.dataset.slot} feed.` : "Fed from the bottle — logged.");
       if (action === "nps-fridge-return") this._npsCall({ type: "openreef/nps_fridge_bottle", action: "return" },
         "Bottle poured back into the container — the cold hours stay banked.");
-      if (action === "nps-fridge-empty") this._npsCall({ type: "openreef/nps_fridge_bottle", action: "empty" },
-        "Feeding bottle emptied.");
       if (action === "nps-enrich") this._npsCall({ type: "openreef/nps_hatch_enrich" },
         "Enrichment engaged on the loaded brine — the dose reminder is anchored to this batch's age. The running hatch is untouched.");
       if (action === "nps-enrich-loaded") this._npsCall({ type: "openreef/nps_enrich_loaded" },
@@ -2260,6 +2318,24 @@ class OpenReefPanel extends HTMLElement {
       const id = target.dataset.id;
       const field = target.dataset.field;
       const value = target.type === "checkbox" ? target.checked : target.type === "number" ? Number(target.value) : target.value;
+
+      if (target.dataset.smallScreenName !== undefined) {
+        this._smallScreens.name = target.value;
+        return;
+      }
+      if (target.dataset.brineEggs && this._brineResolve) {
+        // One event each. A grams box taken off the page by a redraw still
+        // sends a late "change", which must not undo the spoon just picked.
+        if (event.type === (target.dataset.brineEggs === "pick" ? "change" : "input")) this._brineResolveEggsPick(target.dataset.brineEggs, target.value);
+        return;
+      }
+      if (target.dataset.brineResolve && this._brineResolve) {
+        this._brineResolve[target.dataset.brineResolve] = target.value;
+        if (target.dataset.brineResolve === "discard") this._brineResolve.discardTyped = true;
+        if (target.dataset.brineResolve === "colony") this._brineResolve.guided = false;
+        this._brineResolveRefresh();
+        return;
+      }
 
       if (target.dataset.culturesCareField) {
         const jarId = target.dataset.culturesCareJar, kind = target.dataset.culturesCareKind;
@@ -3074,6 +3150,24 @@ class OpenReefPanel extends HTMLElement {
           jar.cadence = jar.cadence || {};
           jar.cadence[field] = Math.max(0, Number(value) || 0);
         } else if (field === "species") {
+          const kinds = [jar.species, value].map((sid) => (this._culturesPresetFallback(sid) || {}).kind);
+          if (kinds.includes("brine") && kinds[0] !== kinds[1]) {
+            // A vessel changed to or from the colony starts with no reminders:
+            // the old species' chores and their history are not the new one's.
+            // Trying the other species and changing back before a save
+            // puts back the name and the reminders the try took.
+            const tries = this._culturesSpeciesTries || (this._culturesSpeciesTries = {});
+            const tried = tries[id];
+            const dropped = this._culturesDropReminders(id);
+            if (tried && tried.species === value) {
+              for (const bucket of ["tasks", "completions"]) Object.assign(this._config.maintenance[bucket] || (this._config.maintenance[bucket] = {}), tried[bucket]);
+              if (jar.name === "Brine colony") jar.name = tried.name;
+              delete tries[id];
+            } else {
+              tries[id] = { species: jar.species, name: jar.name, ...dropped };
+              if (kinds[1] === "brine" && /^(Rotifers [A-Z]|Culture( \d+)?)$/.test(jar.name || "")) jar.name = "Brine colony";
+            }
+          }
           jar.species = value;
           // A new species means its own cadence — overrides from the old one
           // would silently run a copepod jar on rotifer clocks.
@@ -3941,6 +4035,11 @@ class OpenReefPanel extends HTMLElement {
     if (!Number.isFinite(v)) return "--";
     if (v > 0 && v < 1) return `${Math.round(v * 1000)} ml`;
     return `${v.toFixed(digits)} L`;
+  }
+
+  // For a level beside its limit: 4.96 and 5 must not both read "5.0".
+  _litresToTheHundredth(value) {
+    return String(Math.round((Number(value) || 0) * 100) / 100);
   }
 
   _sensorDigits(sensorId) {
@@ -6984,39 +7083,6 @@ class OpenReefPanel extends HTMLElement {
     }).join("");
   }
 
-  // Reef Report, Stage A (0.7.197): the panel is the one that can say today's
-  // Reef Health (it is panel maths over live HA state), so it stamps the
-  // day's score into the backend's ledger — once per local day, refreshed
-  // every six hours the panel is open, never from a demo. A day the panel
-  // never opened is an honest gap in the report, by design.
-  _reportLocalDate(date = new Date()) {
-    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
-  }
-
-  _reportMaybeStamp(health) {
-    if (!health || !Number.isFinite(Number(health.score)) || !this._hass || this._nps?.demo || this._cultures?.demo) return false;
-    const today = this._reportLocalDate();
-    const stampedAt = Number(this._reportStampedAt) || 0;
-    const stampedDate = this._reportStampedDate || "";
-    if (stampedDate === today && Date.now() - stampedAt < 6 * 3600000) return false;
-    // A stamp already on the ledger for today (another device, an earlier
-    // open) counts as ours until it ages out.
-    const latest = (this._config?.reports?.scoreLog || [])[0];
-    if (stampedDate !== today && latest?.date === today && Date.now() - Date.parse(latest.at || "") < 6 * 3600000) {
-      this._reportStampedDate = today;
-      this._reportStampedAt = Date.parse(latest.at) || Date.now();
-      return false;
-    }
-    this._reportStampedDate = today;
-    this._reportStampedAt = Date.now();
-    const parts = Object.fromEntries(Object.entries(health.categories || {})
-      .map(([id, cat]) => [id, Math.round(Number(cat?.score))])
-      .filter(([, v]) => Number.isFinite(v)));
-    Promise.resolve(this._callWS({ type: "openreef/report_score_stamp", date: today, total: Math.round(Number(health.score)), parts }))
-      .catch(() => { this._reportStampedAt = 0; });   // try again on the next render
-    return true;
-  }
-
   // ---------------------------------------------------------------------------
   // The Reef Report viewer (Stage C, 0.7.199 — docs/reef-report-brainstorm.md).
   // The backend compiles (report.py); this renders every section, links the
@@ -7103,7 +7169,7 @@ class OpenReefPanel extends HTMLElement {
       st.data = data;
       st.at = Date.now();
     } catch (err) {
-      st.error = (err && err.message) || "Could not compile the report.";
+      st.error = this._errorText(err, "Could not compile the report.");
     } finally {
       st.loading = false;
       this._render();
@@ -7282,7 +7348,7 @@ class OpenReefPanel extends HTMLElement {
       setTimeout(() => URL.revokeObjectURL(link.href), 10000);
       this._reportNote(`Saved ${link.download}.`);
     } catch (err) {
-      this._reportNote((err && err.message) || "Could not save the PNG.");
+      this._reportNote(this._errorText(err, "Could not save the PNG."));
     }
   }
 
@@ -7295,7 +7361,7 @@ class OpenReefPanel extends HTMLElement {
       await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
       this._reportNote("Card copied — paste it anywhere.");
     } catch (err) {
-      this._reportNote((err && err.message) || "Could not copy the card.");
+      this._reportNote(this._errorText(err, "Could not copy the card."));
     }
   }
 
@@ -7316,7 +7382,7 @@ class OpenReefPanel extends HTMLElement {
       }
       this._reportNote("Copied as text (Markdown).");
     } catch (err) {
-      this._reportNote(`Could not copy: ${(err && err.message) || "clipboard refused"}.`);
+      this._reportNote(`Could not copy: ${this._errorText(err, "clipboard refused")}.`);
     }
   }
 
@@ -7398,7 +7464,7 @@ class OpenReefPanel extends HTMLElement {
       this._reportNote(`Sent to ${res?.target || target}${res?.chunks > 1 ? ` in ${res.chunks} messages` : ""}.`);
     } catch (err) {
       st.sharing = false;
-      this._reportNote(`Could not send: ${(err && err.message) || "the notify call failed"}.`);
+      this._reportNote(`Could not send: ${this._errorText(err, "the notify call failed")}.`);
     }
   }
 
@@ -7408,7 +7474,7 @@ class OpenReefPanel extends HTMLElement {
       await this._callWS({ type: "openreef/report_generate", period: st.period, which: st.which === "current" ? "current" : "previous" });
       await this._reportLoad(true);
     } catch (err) {
-      st.error = (err && err.message) || "Could not store the report.";
+      st.error = this._errorText(err, "Could not store the report.");
       this._render();
     }
   }
@@ -7471,7 +7537,7 @@ class OpenReefPanel extends HTMLElement {
       await this._callWS({ type: "openreef/report_rec_snooze", rec_id: recId, days });
       await this._reportLoad(true);
     } catch (err) {
-      this._report.error = (err && err.message) || "Could not snooze that.";
+      this._report.error = this._errorText(err, "Could not snooze that.");
       this._render();
     }
   }
@@ -7567,7 +7633,7 @@ class OpenReefPanel extends HTMLElement {
         </div>
         <div class="report-verdict">
           <p class="report-verdict-line">${this._escape(r.headline?.verdict || "")}</p>
-          ${sc.stamps ? `<small class="muted">Stamped on ${sc.stamps} of ${r.period?.days || 7} days${sc.gaps ? ` — ${sc.gaps} day${sc.gaps === 1 ? "" : "s"} the panel stayed closed` : ""}.</small>` : `<small class="muted">No Reef Health stamps this period.</small>`}
+          ${sc.stamps ? `<small class="muted">Stamped on ${sc.stamps} of ${r.period?.days || 7} days${sc.gaps ? ` — no score for ${sc.gaps} day${sc.gaps === 1 ? "" : "s"}` : ""}.</small>` : `<small class="muted">No Reef Health stamps this period.</small>`}
         </div>
         ${r.period?.kind === "month" ? (this._reportPhotoPair(r) || this._reportPhoto(r)) : this._reportPhoto(r)}
       </div>`;
@@ -7920,7 +7986,6 @@ class OpenReefPanel extends HTMLElement {
       ? this._config.activity[0].message || "Recorded"
       : "None yet";
     const health = this._reefHealthScore(enabledSensors, equipment, sensorAlerts, interlocks);
-    this._reportMaybeStamp(health);
     const sensorSummary = this._sensorSummaryState(sensorAlerts, !enabledSensors.length);
     const manualTracked = this._manualTestParameterIds().filter((id) => this._manualTestConfig(id).enabled);
     const manualDue = this._manualTestFreshnessItems().filter((item) => item.status === "warning" || item.status === "critical");
@@ -8541,6 +8606,7 @@ class OpenReefPanel extends HTMLElement {
         ${this._coralDiaryOpen ? this._coralDiaryDialog() : ""}
         ${this._coralCheckinOpen ? this._coralCheckinDialog() : ""}
         ${this._cultureIndexOpen ? this._cultureIndexDialog() : ""}
+        ${this._brineResolve ? this._brineResolveDialog() : ""}
         ${this._coralFeedOpen ? this._coralFeedDialog() : ""}
         ${this._npsLibraryDialogOpen ? this._npsLibraryDialog() : ""}
         ${this._maintenanceTasksDialogOpen ? this._maintenanceTasksDialog() : ""}
@@ -8665,7 +8731,7 @@ class OpenReefPanel extends HTMLElement {
       this._spawning.presets = Array.isArray(res?.presets) ? res.presets : [];
     } catch (err) {
       this._spawning.presets = [];
-      this._spawning.error = err?.message || "Could not load reef presets";
+      this._spawning.error = this._errorText(err, "Could not load reef presets");
     } finally {
       this._spawning.loading = false;
       this._render();
@@ -8702,7 +8768,7 @@ class OpenReefPanel extends HTMLElement {
       });
       this._spawning.program = res?.program || null;
     } catch (err) {
-      this._spawning.error = err?.message || "Could not generate the spawning program";
+      this._spawning.error = this._errorText(err, "Could not generate the spawning program");
     } finally {
       this._spawning.generating = false;
       this._render();
@@ -8739,7 +8805,7 @@ class OpenReefPanel extends HTMLElement {
     try {
       st.execStatus = await this._callWS({ type: "openreef/spawning_execution_status" });
     } catch (err) {
-      st.execStatus = { error: err?.message || "Could not load execution status" };
+      st.execStatus = { error: this._errorText(err, "Could not load execution status") };
     } finally {
       st.execAt = Date.now();
       st.execLoading = false;
@@ -8752,7 +8818,7 @@ class OpenReefPanel extends HTMLElement {
       await this._callWS({ type: "openreef/spawning_execution_resume" });
       this._message = "Override cleared — the program has the plugs again.";
     } catch (err) {
-      this._error = err?.message || "Could not resume the program";
+      this._error = this._errorText(err, "Could not resume the program");
     }
     this._loadSpawnExecStatus(true);
   }
@@ -10160,7 +10226,7 @@ class OpenReefPanel extends HTMLElement {
     try {
       input.click();
     } catch (err) {
-      this._icp.error = err && err.message ? err.message : "Could not open the file picker";
+      this._icp.error = this._errorText(err, "Could not open the file picker");
       this._icpRemoveFileInput();
       this._render();
     }
@@ -10186,7 +10252,7 @@ class OpenReefPanel extends HTMLElement {
         this._icpSetPending(this._icpParseFromText(text, name, kind));
       }
     } catch (err) {
-      this._icp.error = err && err.message ? err.message : "Could not read that file";
+      this._icp.error = this._errorText(err, "Could not read that file");
     } finally {
       this._icp.busy = false;
       this._render();
@@ -10237,7 +10303,7 @@ class OpenReefPanel extends HTMLElement {
       this._icpDashboard.payload = null;
       this._icp.message = `Imported ${(res && res.report && res.report.lab) || "ICP"} report — ${((res && res.report && res.report.elements) || []).length} elements stored.`;
     } catch (err) {
-      this._icp.error = err && err.message ? err.message : "Could not import the report";
+      this._icp.error = this._errorText(err, "Could not import the report");
     } finally {
       this._icp.busy = false;
       this._render();
@@ -10278,7 +10344,7 @@ class OpenReefPanel extends HTMLElement {
       this._icpDashboard.payload = null;
       this._icp.message = "Sample date updated.";
     } catch (err) {
-      this._icp.error = err && err.message ? err.message : "Could not update the sample date";
+      this._icp.error = this._errorText(err, "Could not update the sample date");
     } finally {
       this._icp.busy = false;
       this._render();
@@ -10299,7 +10365,7 @@ class OpenReefPanel extends HTMLElement {
       this._icpDashboard.payload = null;
       this._icp.message = "Report deleted.";
     } catch (err) {
-      this._icp.error = err && err.message ? err.message : "Could not delete the report";
+      this._icp.error = this._errorText(err, "Could not delete the report");
     } finally {
       this._icp.busy = false;
       this._render();
@@ -10342,7 +10408,7 @@ class OpenReefPanel extends HTMLElement {
       }
     } catch (err) {
       if (requestId !== this._icpDashboard.requestId) return;
-      this._icpDashboard.error = err && err.message ? err.message : "Could not load ICP dashboard";
+      this._icpDashboard.error = this._errorText(err, "Could not load ICP dashboard");
     } finally {
       if (requestId !== this._icpDashboard.requestId) return;
       this._icpDashboard.loading = false;
@@ -10352,7 +10418,7 @@ class OpenReefPanel extends HTMLElement {
 
   _icpDashboardPersist() {
     this._persistConfigSilently(this._config).catch((err) => {
-      this._icpDashboard.error = err && err.message ? err.message : "Could not save ICP dashboard filters";
+      this._icpDashboard.error = this._errorText(err, "Could not save ICP dashboard filters");
       this._render();
     });
   }
@@ -10806,7 +10872,7 @@ class OpenReefPanel extends HTMLElement {
       this._vision = await this._callWS({ type: "openreef/vision_summary" });
       this._visionError = "";
     } catch (err) {
-      this._visionError = (err && err.message) || "Vision summary unavailable";
+      this._visionError = this._errorText(err, "Vision summary unavailable");
     } finally {
       // Always stamp the time — even on failure — so the refresh-threshold gate
       // prevents a render→reload→render hot loop (the AWC summary discipline).
@@ -10933,7 +10999,7 @@ class OpenReefPanel extends HTMLElement {
         </section>
       `;
     } catch (err) {
-      return `<section class="panel"><p class="muted">Vision view failed to render: ${this._escape(err instanceof Error ? err.message : String(err))}</p></section>`;
+      return `<section class="panel"><p class="muted">Vision view failed to render: ${this._escape(this._errorText(err))}</p></section>`;
     }
   }
 
@@ -10967,7 +11033,7 @@ class OpenReefPanel extends HTMLElement {
       if (st.error === st.loadError) st.error = "";
       st.loadError = "";
     } catch (err) {
-      st.error = st.loadError = err?.message || "Could not load feeding records.";
+      st.error = st.loadError = this._errorText(err, "Could not load feeding records.");
     } finally {
       st.loading = false;
       st.at = st.days === days ? Date.now() : 0;
@@ -11006,6 +11072,13 @@ class OpenReefPanel extends HTMLElement {
 
   _feedingNumber(value) {
     return Number(value).toLocaleString(undefined, { maximumFractionDigits: 2 });
+  }
+
+  // A colony harvest is logged by a size word, never an amount.
+  _feedingRowQuantity(row) {
+    const size = String(row?.size || "");
+    if (row?.amount == null && size) return `${size[0].toUpperCase()}${size.slice(1)} harvest`;
+    return this._feedingQuantity(row?.amount, row?.unit);
   }
 
   _feedingQuantity(amount, unit) {
@@ -11174,7 +11247,7 @@ class OpenReefPanel extends HTMLElement {
       st.noticeUndo = noticeUndo;
       if (close) st.draft = null;
       ok = true;
-    } catch (err) { st.error = err?.message || "Could not save that feeding record. Your changes are still here."; }
+    } catch (err) { st.error = this._errorText(err, "Could not save that feeding record. Your changes are still here."); }
     finally { st.busy = false; st.at = 0; this._render(); }
     if (ok) {
       await this._feedingLoad(true);
@@ -11413,7 +11486,7 @@ class OpenReefPanel extends HTMLElement {
     return `<article class="panel stack feed-overview-log"><div class="feed-overview-head"><h3>Feeding log</h3><small>Actual feeding times</small></div>
       ${shown.length ? shown.map((row) => `<div class="feed-overview-log-row ${row.undone ? "undone" : ""}">
         <small>${esc(row.date === st.data?.date ? "Today" : row.date)}<br>${esc(row.time || "")}</small>
-        <div><strong>${esc(row.name)} · ${esc(this._feedingQuantity(row.amount, row.unit))}</strong><small>${esc(row.sourceLabel || row.from || row.source || "")}${row.slot && row.slot !== "extra" ? ` · ${esc(row.slot === "anytime" ? "Any-time" : row.slot)} slot${row.plannedAmount != null ? ` · ${esc(this._feedingQuantity(row.plannedAmount, row.unit))} planned` : ""}` : row.how === "pump" || row.drip ? " · Automatic feed" : row.extra === true ? " · Extra feed" : " · Recorded feed"}${row.undone ? " · Undone" : ""}</small></div>
+        <div><strong>${esc(row.name)} · ${esc(this._feedingRowQuantity(row))}</strong><small>${esc(row.sourceLabel || row.from || row.source || "")}${row.pastBest ? " · past its best" : ""}${row.slot && row.slot !== "extra" ? ` · ${esc(row.slot === "anytime" ? "Any-time" : row.slot)} slot${row.plannedAmount != null ? ` · ${esc(this._feedingQuantity(row.plannedAmount, row.unit))} planned` : ""}` : row.how === "pump" || row.drip ? " · Automatic feed" : row.extra === true ? " · Extra feed" : " · Recorded feed"}${row.undone ? " · Undone" : ""}</small></div>
         <div class="button-row">${row.editable && !row.undone ? `<button class="secondary compact-button" data-action="feeding-overview-edit" data-id="${esc(row.id)}" ${st.busy ? "disabled" : ""}>Edit</button>` : ""}${row.undoable && !row.undone ? `<button class="secondary compact-button" data-action="feeding-overview-undo" data-id="${esc(row.id)}" ${st.busy ? "disabled" : ""}>Undo</button>` : ""}</div></div>`).join("") : `<p class="hint">No feeding records in this period.</p>`}
       ${rows.length > shown.length ? `<button class="secondary compact-button" data-action="feeding-overview-more">Show more (${rows.length - shown.length})</button>` : ""}
       ${st.data?.truncated ? `<small>The newest entries are shown here; totals include all retained records in this period.</small>` : ""}</article>`;
@@ -11458,7 +11531,7 @@ class OpenReefPanel extends HTMLElement {
     const selected = this._feedingState().timelineSelected === event.key;
     const suggested = named && (this._feedingState().data?.rotation?.suggestedFoodIds || []).includes(event.foodId);
     const method = event.how === "pump" ? "Pump" : event.how === "system" ? "Equipment" : "By hand";
-    const quantity = event.kind === "context" && event.amount == null ? "" : this._feedingQuantity(event.amount, event.unit);
+    const quantity = event.kind === "context" && event.amount == null ? "" : this._feedingRowQuantity(event);
     return `<button class="feed-timeline-event ${esc(event.status)}" data-action="feeding-overview-timeline-event" data-id="${esc(event.key)}" aria-pressed="${selected}" aria-label="${esc(`${event.name} · ${event.clock} · ${quantity} · ${this._feedingTimelineStatus(event)} · ${method}`)}"${style ? ` style="${style}"` : ""}>
       ${named ? `<strong>${esc(event.name)}</strong>` : ""}<span>${esc(event.clock)}${quantity ? ` · ${esc(quantity)}` : ""}</span>
       <small>${esc(this._feedingTimelineStatus(event))} · ${method}</small>${suggested ? `<small class="feed-rotation-suggested">Suggested today</small>` : ""}</button>`;
@@ -11514,7 +11587,7 @@ class OpenReefPanel extends HTMLElement {
     const slot = event.slot && event.slot !== "extra" ? `${event.slot === "anytime" ? "Any-time" : event.slot} slot${event.plannedAmount != null ? ` · ${this._feedingQuantity(event.plannedAmount, event.unit)} planned` : ""}` : event.extra ? "Extra feed · does not complete a planned slot" : "";
     return `<div class="feed-timeline-card stack" data-feeding-timeline-card tabindex="-1" role="region" aria-label="Feed details">
       <div class="feed-overview-head"><strong>${esc(event.name)} · ${esc(event.clock)}</strong><button class="secondary compact-button" data-action="feeding-overview-timeline-event" data-id="${esc(event.key)}" aria-label="Close feed details">Close</button></div>
-      <span>${esc(this._feedingTimelineStatus(event))}${event.kind !== "context" || event.amount != null ? ` · ${esc(this._feedingQuantity(event.amount, event.unit))}${event.kind === "context" && event.how === "pump" ? " scheduled" : ""}` : ""}</span>
+      <span>${esc(this._feedingTimelineStatus(event))}${event.kind !== "context" || event.amount != null ? ` · ${esc(this._feedingRowQuantity(event))}${event.kind === "context" && event.how === "pump" ? " scheduled" : ""}` : ""}</span>
       <small>${esc(event.sourceLabel || event.from || event.source || "By hand")}${slot ? ` · ${esc(slot)}` : ""}</small>
       ${event.drip ? `<small>Running daily pump total; the individual delivery times are not recorded here.</small>` : ""}
       ${event.note ? `<small>${esc(event.note)}</small>` : ""}${event.truce ? `<small>Equipment pause after this dose: ${esc(event.truce)}</small>` : ""}
@@ -11556,7 +11629,7 @@ class OpenReefPanel extends HTMLElement {
     if (!data) return `<section class="stack feed-overview">${head}${notice}${this._feedingEditor()}<article class="panel"><p class="hint">${st.loading ? "Loading feeding records…" : "Feeding records will appear here."}</p></article></section>`;
     const foods = this._feedingFoods(), totals = data.totals || [];
     const cards = totals.map((total) => `<button class="feed-overview-total" data-action="feeding-overview-detail" data-id="${esc(total.foodId)}" aria-pressed="${st.selected === total.foodId}">
-      <span>${esc(total.name)}</span><strong>${esc(this._feedingQuantity(total.amount, total.unit))}</strong><small>${Number(total.feeds) || 0} recorded feeds${total.unknownAmount ? ` · ${Number(total.unknownAmount)} unquantified` : ""}</small>
+      <span>${esc(total.name)}</span><strong>${esc(total.amount == null && total.sized && !total.unknownAmount ? "Logged by size" : this._feedingQuantity(total.amount, total.unit))}</strong><small>${Number(total.feeds) || 0} recorded feeds${total.unknownAmount ? ` · ${Number(total.unknownAmount)} unquantified` : ""}</small>
       ${total.live && total.unit === "ml" && total.tankVolumePct != null ? `<small class="feed-overview-percent">${esc(this._feedingPercent(total.tankVolumePct))} of tank volume added</small>` : ""}</button>`).join("");
     const selected = totals.find((total) => total.foodId === st.selected);
     const selectedFood = this._feedingFood(st.selected);
@@ -11588,7 +11661,7 @@ class OpenReefPanel extends HTMLElement {
       if (st.error && st.error === st.loadError) st.error = "";
       st.loadError = "";
     } catch (err) {
-      st.error = st.loadError = (err && err.message) || "Could not load the food shelf.";
+      st.error = st.loadError = this._errorText(err, "Could not load the food shelf.");
     } finally {
       st.at = Date.now();
       st.loading = false;
@@ -11721,7 +11794,7 @@ class OpenReefPanel extends HTMLElement {
         : `Hatch clock set to ${landed} h — reminders re-timed with it.${movedNote}${keptNote}`;
       this._nps.error = "";
     } catch (err) {
-      this._nps.error = (err && err.message) || "Could not set the hatch clock — try again.";
+      this._nps.error = this._errorText(err, "Could not set the hatch clock — try again.");
     }
     this._render();
     this._npsLoadSummary(true);
@@ -11760,7 +11833,7 @@ class OpenReefPanel extends HTMLElement {
       this._nps.message = `Hatch logged — started ${started.toLocaleString()}. The countdown uses that time.`;
       this._nps.error = "";
     } catch (err) {
-      this._nps.error = (err && err.message) || "Could not log the hatch start — try again.";
+      this._nps.error = this._errorText(err, "Could not log the hatch start — try again.");
     } finally {
       this._npsHatchStartPending[vesselId] = false;
     }
@@ -11788,7 +11861,7 @@ class OpenReefPanel extends HTMLElement {
     const confirmation = review && available ? `
       <p>${empty
         ? `Confirm that you physically emptied the old brine before harvesting ${this._escape(name)}. The handling clock will start from ${this._escape(at)}, when that harvest was logged. Recorded volume and water use stay unchanged.`
-        : `Undo the harvest from ${this._escape(name)} at ${this._escape(at)}? This restores its previous batch, container contents and water accounting. You can then log a discard and harvest again.`}</p>
+        : `Undo the harvest from ${this._escape(name)} at ${this._escape(at)}? This restores its previous batch, container contents and water accounting. You can then log where the old brine went and harvest again.`}</p>
       <div class="button-row"><button class="secondary compact-button" data-action="nps-hatch-repair-save" data-id="${empty ? "emptied" : "undo"}"${pending ? " disabled" : ""}>${pending ? "Saving…" : empty ? "Yes, I emptied it — correct the clock" : "Yes, undo this harvest"}</button>
       <button class="secondary compact-button" data-action="nps-hatch-repair-cancel"${pending ? " disabled" : ""}>Cancel</button></div>` : `
       <p>Latest harvest: ${this._escape(name)} · ${this._escape(at)}.</p>
@@ -11821,12 +11894,12 @@ class OpenReefPanel extends HTMLElement {
       if (result?.config) this._config = result.config;
       this._nps.message = action === "emptied"
         ? "Corrected — the container clock now starts at the logged harvest time."
-        : "Harvest undone — the previous batch and container records are restored. Log the discard before harvesting again.";
+        : "Harvest undone — the previous batch and container records are restored. Log where the old brine went before harvesting again.";
       this._nps.error = "";
       this._npsHarvestRepairReview = "";
       if (this._feedingUi) { this._feedingUi.at = 0; this._feedingLoad(true); }
     } catch (err) {
-      this._nps.error = err?.message || "Could not correct the harvest. Refresh and try again.";
+      this._nps.error = this._errorText(err, "Could not correct the harvest. Refresh and try again.");
     } finally {
       this._npsHarvestRepairPending = false;
     }
@@ -11879,7 +11952,7 @@ class OpenReefPanel extends HTMLElement {
       this._nps.message = `Corrected: ${source.name}'s previous batch is restored; the latest harvest and replacement hatch belong to ${target.name}.`;
       this._nps.error = "";
     } catch (err) {
-      this._nps.error = err?.message || "Could not correct the hatchery records. Refresh and try again.";
+      this._nps.error = this._errorText(err, "Could not correct the hatchery records. Refresh and try again.");
     } finally {
       this._npsHatchCorrectionPending = false;
     }
@@ -11898,7 +11971,7 @@ class OpenReefPanel extends HTMLElement {
       this._nps.error = "";
       if (this._feedingUi) { this._feedingUi.at = 0; this._feedingLoad(true); }
     } catch (err) {
-      this._nps.error = (err && err.message) || "That didn't work — try again.";
+      this._nps.error = this._errorText(err, "That didn't work — try again.");
     }
     this._npsLoadSummary(true);
   }
@@ -12311,7 +12384,8 @@ class OpenReefPanel extends HTMLElement {
             : es.hoursLeft == null
               ? "SOAKING — holding in clean water until instar II (or dose now)"
               : `ENRICHING — ${es.hoursLeft} h of soak left`)
-          : "ENRICHMENT DONE — mesh cycle to rinse, then load" };
+          : this._enrichGuide(this._nps?.summary?.hatchery?.enrichment).rinse
+            ? "ENRICHMENT DONE — mesh cycle to rinse, then load" : "ENRICHMENT DONE — feed without rinsing" };
     }
     if (hs.status === "ready" || hs.status === "overdue") {
       return { ...base, stage: "ready", hatchPct: 100,
@@ -12531,7 +12605,7 @@ class OpenReefPanel extends HTMLElement {
 
   // The enrichment vessel: a beaker mid-soak — oily swirl, bubbles, % of the
   // soak done. Only drawn while a batch is actually enriching.
-  _npsEnrichVesselSvg(state) {
+  _npsEnrichVesselSvg(state, guide) {
     const pct = Math.max(0, Math.min(100, Number(state?.percent) || 0));
     const fillH = Math.round(58 * 0.8);
     const doneish = state?.status === "done" || state?.status === "overdue";
@@ -12546,7 +12620,7 @@ class OpenReefPanel extends HTMLElement {
         <circle cx="58" cy="78" r="1.8" fill="#ffcc80" opacity="0.7" class="nps-bub"></circle>
         <circle cx="52" cy="96" r="2" fill="#ffe0b2" opacity="0.6" class="nps-bub"></circle>
         <text x="52" y="60" text-anchor="middle" font-size="14">🧪</text>
-        <text x="52" y="120" text-anchor="middle" font-size="10" fill="#90a4ae">${this._escape(doneish ? "rinse & load" : `${Math.round(pct)}%`)}</text>
+        <text x="52" y="120" text-anchor="middle" font-size="10" fill="#90a4ae">${this._escape(doneish ? (guide.rinse ? "rinse & load" : "ready to feed") : `${Math.round(pct)}%`)}</text>
       </svg>`;
   }
 
@@ -12621,7 +12695,7 @@ class OpenReefPanel extends HTMLElement {
           : "Hatch loaded — the freshness clock is running; hand-dose from the container and it keeps count.";
       this._nps.error = "";
     } catch (err) {
-      this._nps.error = (err && err.message) || "That didn't work — try again.";
+      this._nps.error = this._errorText(err, "That didn't work — try again.");
     }
     this._npsLoadSummary(true);
   }
@@ -13058,8 +13132,7 @@ class OpenReefPanel extends HTMLElement {
     const foodIds = this._npsFoodChannelIds();
     const hasProduct = Object.keys(products).length > 0;
     const hasPump = foodIds.length > 0;
-    const calibrated = foodIds.some((id) =>
-      ((channels[id]?.calibration?.mlPerS || 0) > 0) || ((channels[id]?.calibration?.stepsPerMl || 0) > 0));
+    const calibrated = foodIds.some((id) => this._doserCalibrationRate(channels[id]) > 0);
     const linked = foodIds.some((id) => channels[id]?.reservoir?.productId);
     const awcOn = !!this._config?.automaticWaterChange?.enabled;
     return [
@@ -14036,6 +14109,305 @@ class OpenReefPanel extends HTMLElement {
       available: Number(batch.remainingMl) > 0 && ["fresh", "aging"].includes(freshness?.status) && !soaking };
   }
 
+  // Soak advice follows the linked bottle's own page. Running soaks read the
+  // summary's guide; the settings form reads the shelf library for whatever
+  // bottle is picked, saved or not, by the backend's rule (name and brand).
+  // A bottle with no page figures keeps the cautious rinse.
+  _enrichGuide(block) {
+    return block?.guide && typeof block.guide === "object" ? block.guide : { known: false, rinse: true };
+  }
+
+  _enrichGuideFor(productId, animal) {
+    const product = (this._config?.consumables?.products || {})[productId];
+    const key = (v) => String(v || "").toLowerCase();
+    const item = product && (this._nps?.summary?.library || []).find((p) => p.enrichGuide?.soakH?.[animal]
+      && key(p.name) === key(product.name) && key(p.brand) === key(product.brand));
+    if (!item) return { known: false, rinse: true };
+    const [minH, maxH] = item.enrichGuide.soakH[animal];
+    return { known: true, product: item.name, brand: item.brand, minH, maxH, rinse: !!item.enrichGuide.rinse, dose: item.enrichGuide.dose };
+  }
+
+  // The settings line under a soak field: the page's dose, range and rinse
+  // rule, and the saved time when it sits outside that range. The saved time
+  // itself is the owner's and is never changed here.
+  _enrichGuideHint(guide, animalWord, hours) {
+    if (!guide.known) return "";
+    const outside = Number(hours) < guide.minH || Number(hours) > guide.maxH;
+    return `<small class="awc-hint" data-enrich-guide>${this._escape(guide.brand)}'s page for ${this._escape(guide.product)}: ${this._escape(guide.dose)}. Allow ${this._escape(String(guide.minH))}–${this._escape(String(guide.maxH))} h for ${animalWord}, then ${guide.rinse ? "rinse before feeding" : "feed without rinsing"}.${outside ? ` <strong>This soak is set to ${this._escape(String(hours))} h.</strong> Change it above if you use this bottle.` : ""}</small>`;
+  }
+
+  // "Where did it go?" (the container or the fridge bottle): fed to the tank
+  // by hand, grown on in the colony, thrown away — one batch, split in one go.
+  // The backend decides whether the batch is past its window and holds the
+  // ledgers; this only adds up what the owner typed.
+  _brineResolveBatch(source) {
+    const hatch = this._nps?.summary?.hatchery || {};
+    const served = hatch.resolve?.[source];
+    if (served) return { ...served, colony: (!served.soaking && hatch.resolve.colony) || null, hasColony: !!hatch.resolve.colony };
+    const batch = (source === "bottle" ? hatch.fridgeBottle : hatch.reservoir) || {};
+    return { remainingMl: Number(batch.remainingMl) || 0, pastWindow: batch.freshness?.status === "stale",
+      soaking: false, enriched: !!batch.lastLoadEnriched, colony: null };
+  }
+
+  _brineResolveSums(draft, batch) {
+    const ml = (value) => {
+      const n = Number(value);
+      return Number.isFinite(n) && n > 0 ? Math.round(n * 10) / 10 : 0;
+    };
+    const there = Math.round((Number(batch.remainingMl) || 0) * 10) / 10;
+    const fed = ml(draft.fed), colony = batch.colony ? ml(draft.colony) : 0;
+    const typed = Math.round((fed + colony) * 10) / 10;
+    // A batch past its time has to be placed in full: what is not fed or
+    // grown on is thrown away unless the owner typed their own figure.
+    const discard = batch.pastWindow && !draft.discardTyped
+      ? Math.max(0, Math.round((there - typed) * 10) / 10) : ml(draft.discard);
+    const total = Math.round((typed + discard) * 10) / 10;
+    const left = Math.round((there - total) * 10) / 10;
+    // What a timed pump leaves behind: too little to type, but old brine all the same.
+    const trace = !!batch.pastWindow && there === 0 && Number(batch.remainingMl) > 0;
+    if (trace) return { fed: 0, colony: 0, discard: 0, total: 0, left: 0, ok: true, line: "", there, trace };
+    const ok = total > 0 && (batch.pastWindow ? left === 0 : left >= 0);
+    const line = left < 0 ? `That is ${-left} ml more than is there.`
+      : batch.pastWindow ? (left > 0 ? `${left} ml still to place.` : `Adds up to ${there} ml.`)
+        : total > 0 ? `${left} ml stays, on the clock it has.` : "Enter how much went where.";
+    return { fed, colony, discard, total, left, ok, line, there };
+  }
+
+  async _brineResolveOpen(source) {
+    // The Cultures page opens this too, and may not have read the hatchery yet.
+    if (this._activeTab === "cultures") {
+      await this._npsLoadSummary(true);
+      if (!this._nps.summary?.hatchery?.resolve) {
+        this._cultures.error = "Could not read the brine container. Try again.";
+        this._render();
+        return;
+      }
+      this._cultures.error = "";
+    }
+    this._brineResolve = { source: source === "bottle" ? "bottle" : "container", fed: "", colony: "", discard: "", discardTyped: false,
+      eggs: "", eggsInGrams: false, guided: false, error: "", busy: false };
+    this._render();
+  }
+
+  // Level teaspoons a keeper can scoop or judge by eye.
+  _cystSpoons() {
+    return [[1 / 8, "⅛"], [1 / 4, "¼"], [1 / 3, "⅓"], [1 / 2, "½"], [2 / 3, "⅔"], [3 / 4, "¾"], [1, "1"], [1.5, "1½"], [2, "2"], [3, "3"], [4, "4"]];
+  }
+
+  _cystSpoonWord(teaspoons) {
+    const n = Number(teaspoons) || 0;
+    if (n > 4.5) return String(Math.round(n));
+    return this._cystSpoons().reduce((best, spoon) => (Math.abs(spoon[0] - n) < Math.abs(best[0] - n) ? spoon : best))[1];
+  }
+
+  // The eggs this batch was hatched from: what the owner picked in this
+  // dialog, else what the server remembers or its guide for the hatchery.
+  _brineResolveEggs(draft, batch) {
+    const served = batch.guide?.eggs;
+    if (!batch.colony || !served) return null;
+    const typed = Number(draft.eggs);
+    const told = Number.isFinite(typed) && typed > 0;
+    const grams = told ? typed : Number(served.grams) || 0;
+    const spoons = this._cystSpoons().map(([tsp, word]) => ({ word, grams: Math.round(tsp * Number(served.gPerTsp) * 1000) / 1000 }));
+    const spoon = draft.eggsInGrams ? null : spoons.find((s) => Math.abs(s.grams - grams) < 0.006) || null;
+    return { grams, told, spoon, spoons, kept: !!served.kept, batchMl: Number(served.batchMl) || 0, naupliiPerG: Number(served.naupliiPerG) || 0 };
+  }
+
+  // LOCKSTEP with colony_stock_guide: the room left in the colony over this
+  // batch's estimated nauplii per ml, less anything already in uncounted.
+  _brineResolveGuide(draft, batch) {
+    const guide = batch.guide || {};
+    const eggs = this._brineResolveEggs(draft, batch);
+    const there = Math.round((Number(batch.remainingMl) || 0) * 10) / 10;
+    if (!guide.available || !eggs || !(eggs.grams > 0) || !(eggs.batchMl > 0)) {
+      return { available: !!guide.available, ml: Math.min(Number(guide.ml) || 0, there), perMl: guide.naupliiPerMl };
+    }
+    const density = Math.round(eggs.grams * eggs.naupliiPerG) / eggs.batchMl;
+    const room = Math.max(0, Number(guide.roomNauplii) / density - (Number(guide.uncountedMl) || 0));
+    const ml = room >= 1 ? Math.floor(room) : Math.floor(room * 10) / 10;
+    return { available: true, ml: Math.min(ml, there), perMl: Math.round(density) };
+  }
+
+  _brineResolveEggsPick(kind, value) {
+    const draft = this._brineResolve;
+    const batch = this._brineResolveBatch(draft.source);
+    if (kind === "pick") {
+      if (value === "g") Object.assign(draft, { eggs: String(this._brineResolveEggs(draft, batch)?.grams || ""), eggsInGrams: true });
+      else Object.assign(draft, { eggs: value, eggsInGrams: false });
+    } else Object.assign(draft, { eggs: value, eggsInGrams: true });
+    // An amount taken from the guide follows the guide; a typed one stays.
+    if (draft.guided) draft.colony = String(this._brineResolveGuide(draft, batch).ml);
+    if (kind === "pick") this._render();
+    else this._brineResolveRefresh();
+  }
+
+  _brineResolveAll(to) {
+    const draft = this._brineResolve;
+    if (!draft) return;
+    const there = this._brineResolveSums(draft, this._brineResolveBatch(draft.source)).there;
+    Object.assign(draft, { fed: "", colony: "", discard: "", discardTyped: true, guided: false, error: "" }, { [to === "fed" ? "fed" : "discard"]: String(there) });
+    this._render();
+  }
+
+  _brineResolveUseGuide() {
+    const draft = this._brineResolve;
+    if (!draft) return;
+    const batch = this._brineResolveBatch(draft.source);
+    const guide = this._brineResolveGuide(draft, batch);
+    if (!batch.colony || !guide.available) return;
+    draft.colony = String(guide.ml);
+    draft.guided = true;
+    draft.error = "";
+    this._render();
+  }
+
+  _brineResolveRefresh() {
+    const draft = this._brineResolve;
+    const root = this.shadowRoot;
+    if (!draft || !root) return;
+    const batch = this._brineResolveBatch(draft.source);
+    const sums = this._brineResolveSums(draft, batch);
+    const guide = root.querySelector("[data-brine-resolve-guide]");
+    if (guide) guide.innerHTML = this._brineResolveGuideLine(draft, batch);
+    const colony = root.querySelector('[data-brine-resolve="colony"]');
+    if (colony && draft.guided && root.activeElement !== colony) colony.value = draft.colony;
+    const line = root.querySelector("[data-brine-resolve-line]");
+    if (line) { line.textContent = sums.line; line.dataset.ok = sums.ok ? "1" : "0"; }
+    const discard = root.querySelector('[data-brine-resolve="discard"]');
+    if (discard && !draft.discardTyped && root.activeElement !== discard) discard.value = sums.discard ? String(sums.discard) : "";
+    const log = root.querySelector('[data-action="nps-resolve-log"]');
+    if (log) log.disabled = !sums.ok;
+  }
+
+  async _brineResolveSubmit() {
+    const draft = this._brineResolve;
+    if (!draft || draft.busy) return;
+    const batch = this._brineResolveBatch(draft.source);
+    const sums = this._brineResolveSums(draft, batch);
+    if (!sums.ok) { draft.error = sums.line; this._render(); return; }
+    // Only eggs the owner gave here are sent: a guide left alone is not theirs to remember.
+    const eggs = sums.colony > 0 ? this._brineResolveEggs(draft, batch) : null;
+    // The answer lands on the hatchery card, where the tap was, not in the
+    // tab's top banner a phone has scrolled past.
+    this._nps.noticeScope = "hatchery";
+    if (this._nps.demo) {
+      this._brineResolve = null;
+      this._nps.message = "Demo view — the buttons are for show. Exit the demo to run the real thing.";
+      this._render();
+      return;
+    }
+    draft.busy = true;
+    try {
+      await this._callWS({ type: "openreef/nps_brine_resolve", source: draft.source,
+        fed_ml: sums.fed, colony_ml: sums.colony, discard_ml: sums.discard, ...(eggs?.told ? { eggs_g: eggs.grams } : {}) });
+      this._brineResolve = null;
+      this._nps.error = "";
+      this._nps.message = sums.trace ? "The trace of old brine is cleared."
+        : [sums.fed ? `${sums.fed} ml fed to the tank` : "", sums.colony ? `${sums.colony} ml grown on` : "",
+          sums.discard ? `${sums.discard} ml thrown away` : ""].filter(Boolean).join(", ") + " — logged.";
+      if (this._activeTab === "cultures") Object.assign(this._cultures, { message: this._nps.message, error: "" });
+      if (this._feedingUi) { this._feedingUi.at = 0; this._feedingLoad(true); }
+      if (this._cultures) { this._cultures.at = 0; if (this._culturesEnabled()) this._culturesLoadSummary(true); }
+      this._npsLoadSummary(true);
+    } catch (err) {
+      draft.busy = false;
+      draft.error = this._errorText(err, "That didn't work — try again.");
+      this._render();
+    }
+  }
+
+  _brineResolveGuideLine(draft, batch) {
+    const esc = (v) => this._escape(v == null ? "" : String(v));
+    const guide = this._brineResolveGuide(draft, batch);
+    const eggs = this._brineResolveEggs(draft, batch);
+    if (!guide.available) return `<small class="muted">No guide for this batch. Type an amount.</small>`;
+    const uncounted = Number(batch.guide?.uncountedMl) || 0;
+    const already = uncounted > 0 ? ` The ${esc(uncounted)} ml already in is counted as if it came from this batch.` : "";
+    if (!(guide.ml > 0)) return `<small class="muted">By the guide the colony has all the nauplii it can raise for now. You can still add some.${already}</small>`;
+    const from = eggs ? `: ${eggs.spoon ? `${esc(eggs.spoon.word)} teaspoon` : `${esc(Math.round(eggs.grams * 100) / 100)} g`} of eggs in ${esc(eggs.batchMl)} ml` : " by the cyst guide";
+    return `<button class="secondary compact-button" data-action="nps-resolve-guide">Use the guide: ${esc(guide.ml)} ml</button><small class="muted">About ${esc(guide.perMl)} nauplii per ml${from}.${already} A guide only: change it if you like.</small>`;
+  }
+
+  // How much egg went in, in the owner's own measure. Every batch asks: a
+  // hatchery is rarely loaded by the 2 g per litre guide.
+  _brineResolveEggsRow(draft, batch) {
+    const eggs = this._brineResolveEggs(draft, batch);
+    if (!eggs) return "";
+    const esc = (v) => this._escape(v == null ? "" : String(v));
+    const grams = Math.round(eggs.grams * 100) / 100;
+    const hint = eggs.told ? "Remembered for next time." : eggs.kept ? "The same as last time. Change it if this hatch was different."
+      : "The hatchery's 2 g per litre guide. Change it to what you used.";
+    return `
+      <div class="brine-resolve-row brine-resolve-eggs"><span>Eggs hatched</span>
+        <select data-brine-eggs="pick" aria-label="Eggs hatched, in level teaspoons or grams">
+          ${eggs.spoons.map((s) => `<option value="${esc(s.grams)}" ${s === eggs.spoon ? "selected" : ""}>${esc(s.word)} teaspoon (${esc(Math.round(s.grams * 10) / 10)} g)</option>`).join("")}
+          <option value="g" ${eggs.spoon ? "" : "selected"}>In grams</option>
+        </select>
+        ${eggs.spoon ? "" : `<label class="unit"><input type="number" inputmode="decimal" min="0" max="100" step="0.1" value="${esc(draft.eggsInGrams ? draft.eggs : grams)}" data-brine-eggs="grams" aria-label="Eggs hatched, in grams"><small class="muted">g</small></label>`}
+        <small class="muted">${esc(hint)}</small></div>`;
+  }
+
+  _brineResolveDialog() {
+    const draft = this._brineResolve;
+    const esc = (v) => this._escape(v == null ? "" : String(v));
+    const batch = this._brineResolveBatch(draft.source);
+    const sums = this._brineResolveSums(draft, batch);
+    const where = draft.source === "bottle" ? "the fridge bottle" : "the container";
+    if (sums.trace) {
+      return `
+      <div class="modal">
+        <section class="wizard brine-resolve-dialog">
+          <button class="close" data-action="nps-resolve-close" aria-label="Close">×</button>
+          <div>
+            <p class="eyebrow" style="margin:0;">Where did it go?</p>
+            <h3 style="margin:2px 0;">A trace of old brine in ${esc(where)}</h3>
+            <small class="muted">Under 0.1 ml, past its time. Clear it so the next batch can go in.</small>
+          </div>
+          ${draft.error ? `<small style="color:var(--error-color,#e5484d)">${esc(draft.error)}</small>` : ""}
+          <div class="button-row">
+            <button class="primary compact-button" data-action="nps-resolve-log">Clear it</button>
+            <button class="secondary compact-button" data-action="nps-resolve-close">Cancel</button>
+          </div>
+        </section>
+      </div>`;
+    }
+    const row = (key, label, hint, value) => `
+      <label class="brine-resolve-row">${esc(label)}<span class="unit"><input type="number" inputmode="decimal" min="0" max="${esc(sums.there)}" step="1" placeholder="0" value="${esc(value)}" data-brine-resolve="${key}"><small class="muted">ml</small></span>${hint ? `<small class="muted">${esc(hint)}</small>` : ""}</label>`;
+    const guideLine = !batch.colony ? ""
+      : `${this._brineResolveEggsRow(draft, batch)}<p class="brine-resolve-guide" data-brine-resolve-guide>${this._brineResolveGuideLine(draft, batch)}</p>`;
+    const colonyRow = batch.colony
+      ? row("colony", "Grown on", `into ${batch.colony.name}${batch.colony.running ? "" : ". This starts the colony."}${batch.enriched ? " Net and rinse it first: enrichment stays out of the colony." : ""}`, draft.colony) + guideLine
+      : batch.hasColony ? `<p class="brine-resolve-row muted">Grown on <small>Not while a soak is running. Enrichment never goes in the colony.</small></p>`
+        : `<p class="brine-resolve-row muted" data-brine-resolve-no-colony>Grown on <small>No colony yet. Add a brine shrimp vessel in Culture settings.</small></p>`;
+    return `
+      <div class="modal">
+        <section class="wizard brine-resolve-dialog">
+          <button class="close" data-action="nps-resolve-close" aria-label="Close">×</button>
+          <div>
+            <p class="eyebrow" style="margin:0;">Where did it go?</p>
+            <h3 style="margin:2px 0;">${esc(sums.there)} ml in ${esc(where)}</h3>
+            <small class="muted">${batch.pastWindow ? "This brine is past its time. Say where all of it went." : "Move some. The rest stays where it is."}</small>
+          </div>
+          ${batch.soaking ? `<small class="awc-hint">A soak is running. ${batch.pastWindow ? "Logging this batch ends it." : "Finish or cancel it first, or throw it all away."}</small>` : ""}
+          <div class="button-row">
+            <button class="secondary compact-button" data-action="nps-resolve-all" data-to="fed">Fed it all</button>
+            <button class="secondary compact-button" data-action="nps-resolve-all" data-to="discard">Threw it all away</button>
+          </div>
+          <div class="brine-resolve-form">
+            ${row("fed", "Fed to the tank", batch.pastWindow ? "logged as a feed, past its best" : "logged as a feed", draft.fed)}
+            ${colonyRow}
+            ${row("discard", "Thrown away", "", draft.discardTyped ? draft.discard : (sums.discard || ""))}
+          </div>
+          <small data-brine-resolve-line data-ok="${sums.ok ? "1" : "0"}" aria-live="polite">${esc(sums.line)}</small>
+          ${draft.error ? `<small style="color:var(--error-color,#e5484d)">${esc(draft.error)}</small>` : ""}
+          <div class="button-row">
+            <button class="primary compact-button" data-action="nps-resolve-log" ${sums.ok ? "" : "disabled"}>Log it</button>
+            <button class="secondary compact-button" data-action="nps-resolve-close">Cancel</button>
+          </div>
+        </section>
+      </div>`;
+  }
+
   _npsLiveBrineCard(pid, product, state) {
     const esc = (v) => this._escape(v == null ? "" : String(v));
     const eid = esc(pid);
@@ -14306,7 +14678,7 @@ class OpenReefPanel extends HTMLElement {
         : prime.status === "prime"
           ? `🦐 About ${this._escape(String(prime.primeLeftHours))} h remain in the post-load handling window. Unfed nauplii lose energy from hatch onward; the load time does not establish their biological age.`
           : prime.status === "fading"
-            ? `🦐 This unenriched load was recorded ${this._escape(String(prime.ageHours))} h ago and is outside its planned handling window. Discard it and prepare a fresh batch.`
+            ? `🦐 This unenriched load was recorded ${this._escape(String(prime.ageHours))} h ago and is outside its planned handling window. Log where it went and prepare a fresh batch.`
             : bottleSumMl > 0
               ? `🦐 Container is empty — the feeding bottle holds the live food (${this._escape(String(Math.round(bottleSumMl)))} ml${bottleSum.lastLoadEnriched ? ", enriched" : ""}${bottleSum.freshness?.hoursLeft != null ? `, ~${this._escape(String(bottleSum.freshness.hoursLeft))} h left` : ""}). The next harvest reloads the container.`
               : `🦐 No hatch loaded yet — tap "Hatched &amp; loaded" once the reservoir is filled.`;
@@ -14344,6 +14716,9 @@ class OpenReefPanel extends HTMLElement {
       && Number(reservoirSum.remainingMl) > 0;
     const enrichSum = hatch.enrichment || {};
     const enrichState = enrichSum.state || {};
+    const enrichGuide = this._enrichGuide(enrichSum);
+    const enrichRange = enrichGuide.known
+      ? `${this._escape(enrichGuide.brand)}'s page allows ${this._escape(String(enrichGuide.minH))}–${this._escape(String(enrichGuide.maxH))} h for Artemia` : "";
     const enrichIdle = !enrichState.status || enrichState.status === "none";
     // May a ripe harvest join the soak? The backend's verdict (0.7.169) —
     // the tile draws it, never its own arithmetic, so what it says is what
@@ -14372,7 +14747,7 @@ class OpenReefPanel extends HTMLElement {
            <button class="secondary compact-button" data-action="nps-align-clock" data-id="${this._escape(v.id)}" title="Move this running batch onto ${this._escape(v.name)}'s ${this._escape(String(vClock))} h clock — its countdown, its ready push and its harvest reminder all follow.">Move to ${this._escape(String(vClock))} h</button>`
         : "";
       const guide = v.guide && v.guide.available
-        ? `<small class="muted" title="2 g/L is a conservative starting density; actual hatch yield depends on cysts, oxygen and water conditions">~${this._escape(String(v.guide.grams))} g cysts</small>` : "";
+        ? `<small class="muted" title="2 g/L is a conservative starting density; actual hatch yield depends on cysts, oxygen and water conditions">~${this._escape(String(v.guide.grams))} g cysts${Number(v.guide.teaspoons) > 0 ? ` · about ${this._escape(this._cystSpoonWord(v.guide.teaspoons))} tsp` : ""}</small>` : "";
       // A soak in the container (0.7.169): the harvest JOINS it while enough
       // soak remains, and the tile says so before the tap; under the floor
       // the harvest waits and the tile says why.
@@ -14386,7 +14761,7 @@ class OpenReefPanel extends HTMLElement {
             ? `<small style="color:var(--warning-color,#f5a524)" title="A harvest needs at least ${this._escape(String(join.minHours))} h of soak to load; this soak has ~${joinLeft} h left. Let it finish, tap Soak done, feed or refrigerate the enriched batch, then harvest — or cancel the soak.">soak too far along to join (~${joinLeft} h left) — wait for Soak done</small>`
             : `<small style="color:var(--warning-color,#f5a524)" title="The soak has finished. Tap Soak done, then feed or refrigerate the enriched batch before harvesting — or cancel the soak.">soak finished — tap Soak done first</small>`;
       const joinTitle = hasBatch && join.active && join.ok
-        ? ` The container is soaking: this harvest joins the soak and the newest nauplii get ${join.holding ? "the whole soak once the dose goes in" : `~${joinLeft} h of it`} (a live-algae enrichment needs 6–12 h; an oil emulsion still waits for their molt).`
+        ? ` The container is soaking: this harvest joins the soak and the newest nauplii get ${join.holding ? "the whole soak once the dose goes in" : `~${joinLeft} h of it`} (${enrichRange || "an oil emulsion still waits for their molt"}).`
         : "";
       const buttons = [
         vs.status === "none" || !vs.status
@@ -14490,7 +14865,7 @@ class OpenReefPanel extends HTMLElement {
         : "";
     }).filter(Boolean).join("<br>");
     const staleGateLine = containerStale
-      ? `<span style="color:var(--error-color,#e5484d)">🛑 The container still holds brine past its shelf life — discard it before loading a fresh batch.</span> <button class="danger-text compact-button" data-action="nps-discard-brine">Discard old brine</button>`
+      ? `<span style="color:var(--error-color,#e5484d)">🛑 This brine is past its time. Say where it went before loading a fresh batch.</span> <button class="primary compact-button" data-action="nps-brine-resolve" data-id="container">Where did it go?</button>`
       : "";
     const containerFeed = this._npsBrineFeedSource("container");
     const handFeedBtn = containerFeed.available
@@ -14518,14 +14893,14 @@ class OpenReefPanel extends HTMLElement {
           : " The soak has finished — tap Soak done, then feed or refrigerate the enriched batch before the next harvest."
       : "";
     const soakAvailability = !enrichIdle
-      ? `The container is in an enrichment cycle${enrichState.hoursLeft != null && Number(enrichState.hoursLeft) > 0 ? ` with ~${this._escape(String(enrichState.hoursLeft))} h left` : ""}. Finish and rinse before feeding; use another food source meanwhile.${joinCopy} The rack forecast assumes plain harvests and does not schedule this soak.`
+      ? `The container is in an enrichment cycle${enrichState.hoursLeft != null && Number(enrichState.hoursLeft) > 0 ? ` with ~${this._escape(String(enrichState.hoursLeft))} h left` : ""}. ${enrichGuide.rinse ? "Finish and rinse before feeding" : "Finish the soak before feeding"}; use another food source meanwhile.${joinCopy} The rack forecast assumes plain harvests and does not schedule this soak.`
       : "";
     const hatchReservoirLine = `${soakAvailability || primeLine}${!soakAvailability && freshLine ? ` · ${freshLine}` : ""}${fxCfg.channelId
       ? "" : ` · Hand-dosing mode — link a live-food pump in Settings to automate the dosing.`}`;
     // The enrichment vessel tile — only while a batch is soaking.
     const enrichTile = !enrichIdle ? `
       <div class="feeding-tile" data-enrich-vessel>
-        ${this._npsEnrichVesselSvg(enrichState)}
+        ${this._npsEnrichVesselSvg(enrichState, enrichGuide)}
         <small><strong>Enrichment</strong> · ${enrichSum.productName ? this._escape(enrichSum.productName) : "no bottle linked — pick one in Settings"}</small>
         <small>${enrichState.status === "enriching"
           ? (enrichState.firstDoseDue
@@ -14535,7 +14910,7 @@ class OpenReefPanel extends HTMLElement {
               : `~${this._escape(String(enrichState.hoursLeft))} h of soak left${Number(enrichState.moltInHours) > 0 ? ` · dosed early — feeding stage (instar II) in ~${this._escape(String(enrichState.moltInHours))} h` : ""}`)
           : enrichState.status === "overdue"
             ? `<span style="color:var(--warning-color,#f5a524)">load now — the boost is draining</span>`
-            : "<strong>done</strong> — rinse &amp; load"}</small>
+            : `<strong>done</strong> — ${enrichGuide.rinse ? "rinse &amp; load" : "feed without rinsing"}`}</small>
         ${enrichState.secondDoseDue ? `<small><span style="color:var(--warning-color,#f5a524)">Top-up due</span></small>` : ""}
         ${enrichSum.pauseReason ? `<small class="awc-hint">${this._escape(enrichSum.pauseReason)}</small>` : ""}
         <div class="button-row" style="flex-wrap:wrap;justify-content:center;">
@@ -14544,10 +14919,10 @@ class OpenReefPanel extends HTMLElement {
             // goes in with freshly hatched nauplii. Same core as "Add dose";
             // the soak clock runs from the dose.
             : !enrichSum.pauseReason && enrichState.status === "enriching" && enrichState.hoursLeft == null
-              ? `<button class="secondary compact-button" data-action="nps-enrich-dose" title="Start the soak before the planned +${this._escape(String(enrichSum.batchDoseDelayH ?? enrichSum.doseDelayH ?? 8))} h. ReefPhyto's Rotifer &amp; Artemia Enrichment is live algae: their page says to add it to freshly hatched nauplii and allow 6–12 h (12 h loads the most DHA). An oil emulsion such as Selcon should wait for instar II — dosed before the molt it only fouls the water. The soak clock runs from the dose.">Dose now</button>`
+              ? `<button class="secondary compact-button" data-action="nps-enrich-dose" title="Start the soak before the planned +${this._escape(String(enrichSum.batchDoseDelayH ?? enrichSum.doseDelayH ?? 8))} h. Products differ${enrichRange ? `: ${enrichRange}` : ", so check your bottle's own page"}. An oil emulsion such as Selcon should wait for instar II — dosed before the molt it only fouls the water. The soak clock runs from the dose.">Dose now</button>`
               : ""}
           ${!enrichSum.pauseReason && enrichState.secondDoseDue ? `<button class="secondary compact-button" data-action="nps-enrich-second-dose">Log top-up</button>` : ""}
-          <button class="secondary compact-button" data-action="nps-enrich-loaded" ${enrichState.status === "enriching" ? "disabled" : ""} title="Confirm the completed soak. The boost window starts at the planned soak end. Rinse before feeding.">Soak done</button>
+          <button class="secondary compact-button" data-action="nps-enrich-loaded" ${enrichState.status === "enriching" ? "disabled" : ""} title="Confirm the completed soak. The boost window starts at the planned soak end. ${enrichGuide.rinse ? "Rinse before feeding." : "Feed without rinsing."}">Soak done</button>
           <button class="danger-text compact-button" data-action="nps-enrich-cancel">Cancel</button>
         </div>
       </div>` : "";
@@ -14558,7 +14933,7 @@ class OpenReefPanel extends HTMLElement {
     const bottle = hatch.fridgeBottle || {};
     const bottleMl = Math.max(0, Number(bottle.remainingMl) || 0);
     const bottleLife = bottle.freshness?.status === "stale"
-      ? `<span style="color:var(--error-color,#e5484d)">past its shelf life — empty it</span>`
+      ? `<span style="color:var(--error-color,#e5484d)">past its time — say where it went</span>`
       : bottle.freshness?.hoursLeft != null
         ? `~${this._escape(String(bottle.freshness.hoursLeft))} h of life left`
         : "clock at the 48 h rate";
@@ -14570,7 +14945,7 @@ class OpenReefPanel extends HTMLElement {
         <div class="button-row" style="flex-wrap:wrap;justify-content:center;">
           ${this._npsBrineFeedSource("bottle").available ? `<button class="secondary compact-button" data-action="nps-fridge-feed" title="Debits the bottle, stamps the feed on the strip, and logs the hand-feed reminder done if you have one">Fed ${this._escape(String(Math.min(hatch.handFeed?.defaultDoseMl ?? 30, bottleMl)))} ml</button>` : ""}
           <button class="secondary compact-button" data-action="nps-fridge-return" title="Pour the bottle back into the container — the cold hours stay banked, the clock returns to the room rate from now.">Back in container</button>
-          <button class="danger-text compact-button" data-action="nps-fridge-empty">Empty</button>
+          <button class="${bottle.freshness?.status === "stale" ? "primary" : "secondary"} compact-button" data-action="nps-brine-resolve" data-id="bottle" title="Fed to the tank, grown on or thrown away">Where did it go?</button>
         </div>
       </div>` : "";
     const enrichedShelfLine = reservoirSum.lastLoadEnriched && Number(reservoirSum.remainingMl) > 0
@@ -14581,12 +14956,12 @@ class OpenReefPanel extends HTMLElement {
     const containerCard = `<article class="feeding-tile" data-brine-container>
       <div class="feeding-card-head">${this._npsBrineContainerSvg(reservoirSum, true)}<div class="culture-head"><strong>Brine container</strong><small>${containerFeed.available ? "Available to feed" : !enrichIdle ? "Enrichment in progress" : Number(reservoirSum.remainingMl) > 0 ? "Food unavailable" : "Empty"}</small></div></div>
       ${this._feedingFacts([[containerFeed.available ? "Available / capacity" : "Stored / capacity", `${Math.round(Number(reservoirSum.remainingMl) || 0)} / ${Math.round(Number(reservoirSum.volumeMl) || 0)} ml`], ["Handling window left", reservoirSum.freshness?.hoursLeft != null ? `About ${reservoirSum.freshness.hoursLeft} h` : "Check batch details"]])}
-      <div class="feeding-next"><p class="eyebrow">Next action</p><strong>${containerFeed.available ? "Feed from the container" : !enrichIdle ? "Finish the enrichment cycle" : containerStale ? "Discard the old batch" : "Wait for a usable harvest"}</strong>
+      <div class="feeding-next"><p class="eyebrow">Next action</p><strong>${containerFeed.available ? "Feed from the container" : !enrichIdle ? "Finish the enrichment cycle" : containerStale ? "Log where the old batch went" : "Wait for a usable harvest"}</strong>
         <small>${this._escape(containerFeed.pauseReason || (containerFeed.available ? "Check activity before use. Log the amount actually fed." : "Feed only after loading a fresh, usable batch."))}</small></div>
       ${staleGateLine ? `<div class="feeding-alerts"><small>${staleGateLine}</small></div>` : ""}
       ${this._feedingActions(hatchButtons, ["nps-hand-feed"])}
       ${this._feedingDetails("hatchery-container-care", "Refrigerate, enrich & batch details", `<small>${hatchReservoirLine}</small>${enrichedShelfLine ? `<small>${enrichedShelfLine}</small>` : ""}<div class="button-row">${fridgeButton}</div>${this._feedingActions(hatchButtons, ["nps-enrich"])}`)}
-      ${!containerStale && Number(reservoirSum.remainingMl) > 0 ? this._feedingDetails("hatchery-discard", "Discard remaining brine", '<p>Only log this after physically emptying the container. This clears its recorded contents and handling clock.</p><button class="secondary compact-button" data-action="nps-discard-brine">I emptied it — discard remaining brine</button>') : ""}
+      ${!containerStale && Number(reservoirSum.remainingMl) >= 0.05 ? this._feedingDetails("hatchery-discard", "Move or throw away brine", `<p>${hatch.resolve?.colony ? "Grow some on in the colony, or log brine you threw away." : "Log brine you threw away."} What you leave keeps its clock.</p>` + '<button class="secondary compact-button" data-action="nps-brine-resolve" data-id="container">Where did it go?</button>') : ""}
       ${this._npsHarvestRepairForm(hatch)}
     </article>`;
     return `
@@ -14674,6 +15049,11 @@ const rigSteps = [
                firstHarvestDays: 7, splitPct: 60, splitIntervalDays: 8, restartCycles: 4, lightHours: 16,
                nutrientMlPerL: 1.5, starterMl: 250, volumeL: 4, seedWorkingL: 1.25, kitWorkingL: 3.5, bottleShelfDays: 21,
                tintTarget: "dense, dark green — the harvest colour; grey, yellow or cloudy is a sign" },
+      // The standing brine shrimp colony: no harvest percentage, no restart.
+      brine_adult: { id: "brine_adult", name: "Brine shrimp colony", kind: "brine", vesselKind: "cylinder", salinityPpt: 35,
+                     feedIntervalH: 24, harvestIntervalDays: 7, restartIntervalDays: 0,
+                     waterChangeIntervalDays: 7, waterChangePct: 25, sieveUm: 0, adultSieveUm: 0, purgeMl: 0,
+                     firstHarvestDays: 14, tintTarget: "lightly coloured, never dense" },
     })[speciesId] || null;
   }
 
@@ -14909,8 +15289,9 @@ const rigSteps = [
       bottle: { status: "fresh", remainingMl: 480, hoursLeft: 88, filledAt: iso(26), volumeMl: 1000, doseMl: 20, shelfDays: 5,
         enriched: true, boost: { status: "gutloaded", hoursLeft: 19.5 }, usageMlDay: 160,
         history: [{ event: "fed_tank", at: iso(15), ml: 40, slot: "dusk" }, { event: "enriched", at: iso(5), ml: 625 }, { event: "filled", at: iso(26), ml: 625 }] },
-      enrichment: { productId: "demo_enrich", productName: "Rotifer & Artemia Enrichment", drops: 3, soakH: 6, boostWarmH: 8, boostColdH: 24,
-        soak: { status: "soaking", percent: 55, hoursLeft: 2.7, hoursElapsed: 3.3 }, portionMl: 300, jarId: "a", jarName: "Rotifers A" },
+      enrichment: { productId: "demo_enrich", productName: "Rotifer & Artemia Enrichment", drops: 3, soakH: 4, boostWarmH: 8, boostColdH: 24,
+        guide: { known: true, product: "Rotifer & Artemia Enrichment", brand: "Reefphyto", minH: 2, maxH: 4, rinse: false, dose: "1–5 drops per 3 litres, enough to turn the water a light brown" },
+        soak: { status: "soaking", percent: 55, hoursLeft: 1.8, hoursElapsed: 2.2 }, portionMl: 300, jarId: "a", jarName: "Rotifers A" },
       nextHarvest: { status: "wait", hoursUntil: 14, driver: "depletion" },
       backup: [
         { species: "rotifer_L", speciesName: rot.name || "Rotifers (L-type)", running: 2, backedUp: true, continuityDays: 23 },
@@ -14941,7 +15322,7 @@ const rigSteps = [
       if (st.error && st.error === st.loadError) st.error = "";
       st.loadError = "";
     } catch (err) {
-      st.error = st.loadError = (err && err.message) || "Could not load the cultures.";
+      st.error = st.loadError = this._errorText(err, "Could not load the cultures.");
     } finally {
       st.at = Date.now();
       st.loading = false;
@@ -14976,7 +15357,16 @@ const rigSteps = [
       succeeded = true;
       if ((msg.harvested || msg.type === "openreef/cultures_undo") && this._hass && this._mixingEnabled()) this._mixingLoadSummary(true);
     } catch (err) {
-      this._cultures.error = (err && err.message) || "That didn't work — try again.";
+      this._cultures.error = this._errorText(err, "That didn't work — try again.");
+      // The last success is not this press's answer.
+      this._cultures.message = "";
+    }
+    // A press on the NPS page's shelf or strip is answered on that page; the
+    // Cultures tab's own notice is somewhere the keeper is not looking.
+    if (this._activeTab === "nps" && this._nps) {
+      this._nps.error = this._cultures.error;
+      this._nps.message = this._cultures.message;
+      this._nps.noticeScope = "";
     }
     this._culturesLoadSummary(true);
     return succeeded;
@@ -15002,7 +15392,7 @@ const rigSteps = [
       if (this._feedingUi) this._feedingUi.at = 0;
       await Promise.all([this._culturesLoadSummary(true), this._npsLoadSummary(true)]);
     } catch (err) {
-      notice(err?.message || "Could not combine the stock entries.", true);
+      notice(this._errorText(err, "Could not combine the stock entries."), true);
     } finally {
       this._busy = false;
       this._render();
@@ -15053,10 +15443,18 @@ const rigSteps = [
       const phytoMl = phytoBox && phytoBox.value !== "" ? Number(phytoBox.value) : NaN;
       if (Number.isFinite(phytoMl) && phytoMl > 0) msg.phyto_ml = phytoMl;
     }
-    const phyto = ((this._cultures?.summary?.jars || []).find((j) => j.id === jarId) || {}).kind === "phyto";
+    const kind = ((this._cultures?.summary?.jars || []).find((j) => j.id === jarId) || {}).kind;
+    const phyto = kind === "phyto";
     if (!fed && !harvested && !msg.skip_feed && !tint && !("egg_ratio" in msg) && !("secchi_cm" in msg)) {
-      this._cultures.message = phyto ? "Pick the colour you saw first — pale, green, dark or off." : "Pick the water you saw first — green, clearing or clear.";
+      this._cultures.message = phyto ? "Pick the colour you saw first — pale, green, dark or off."
+        : kind === "brine" ? "Pick the colour you saw first." : "Pick the water you saw first — green, clearing or clear.";
       this._render();
+      return;
+    }
+    if (kind === "brine") {
+      this._culturesCall(msg, fed ? "Feed logged. Wrong tap? Undo it from the journal for a day."
+        : msg.skip_feed ? "Feed skipped. The reminder holds until the next look."
+          : "Colour logged. Nothing else moved.", ["culturesTint"]);
       return;
     }
     if (phyto) {
@@ -15299,7 +15697,7 @@ const rigSteps = [
       notice(stop ? "RODI draw stopped. Check the amount collected before completing the refill."
         : `${recipe.rodiMl} ml RODI draw started to T-off; it stops automatically. The harvest has not been logged.`);
     } catch (err) {
-      notice(err?.message || "Could not run the RODI action.", true);
+      notice(this._errorText(err, "Could not run the RODI action."), true);
     } finally {
       this._busy = false;
       this._render();
@@ -15500,7 +15898,7 @@ const rigSteps = [
       const bmp = await createImageBitmap(file);
       this._culturesIndexUseSource(bmp, bmp.width, bmp.height);
     } catch (err) {
-      d.error = err?.message || "That photo could not be read — try a JPEG";
+      d.error = this._errorText(err, "That photo could not be read — try a JPEG");
       this._render();
     }
   }
@@ -15543,7 +15941,7 @@ const rigSteps = [
       Object.assign(d, { imageUrl: canvas.toDataURL("image/jpeg", 0.85), width: canvas.width, height: canvas.height,
         culture: null, card: null, sample: null, ref: null, preview: null, error: "", loading: false });
     } catch (err) {
-      Object.assign(d, { loading: false, error: err?.message || "The frame could not be read" });
+      Object.assign(d, { loading: false, error: this._errorText(err, "The frame could not be read") });
     }
     this._render();
   }
@@ -15907,7 +16305,7 @@ const rigSteps = [
       const name = vesselId ? (this._config?.nps?.hatchery?.vessels?.[vesselId]?.name || vesselId) : "every hatchery";
       this._nps.message = `New cysts pouch stamped for ${name} — keep it sealed, dry and cold.`;
     } catch (err) {
-      this._nps.error = (err && err.message) || "That didn't work — try again.";
+      this._nps.error = this._errorText(err, "That didn't work — try again.");
     }
     this._npsLoadSummary(true);
   }
@@ -15950,17 +16348,23 @@ const rigSteps = [
       return;
     }
     delete jars[jarId];
-    // The jar's reminders go with it (the v1 orphan): every culture_<id>_*
-    // task and its completions, in the same save.
+    this._culturesDropReminders(jarId);
+    this._setDirty(true);
+    this._render();
+  }
+
+  // A jar's reminders (the v1 orphan): every culture_<id>_* task and its
+  // completions, in the same save.
+  _culturesDropReminders(jarId) {
     const maintenance = this._config.maintenance || {};
     const prefix = `culture_${jarId}_`;
+    const dropped = { tasks: {}, completions: {} };
     for (const bucket of ["tasks", "completions"]) {
       const map = maintenance[bucket];
       if (!map || typeof map !== "object") continue;
-      Object.keys(map).filter((k) => k.startsWith(prefix)).forEach((k) => { delete map[k]; });
+      Object.keys(map).filter((k) => k.startsWith(prefix)).forEach((k) => { dropped[bucket][k] = map[k]; delete map[k]; });
     }
-    this._setDirty(true);
-    this._render();
+    return dropped;
   }
 
   // Custom maintenance tasks per jar (evaluation, snooze, notify, history all
@@ -16051,8 +16455,11 @@ const rigSteps = [
       const feedH = Math.max(1, Number(cad.feedIntervalH) || preset.feedIntervalH);
       const feedId = `culture_${jid}_feed`;
       tasks[feedId] = {
-        ...(tasks[feedId] || { label: `Feed ${name}`, enabled: true, notify: true,
-          notes: "Look at the water first: green = skip, clearing = feed, clear = feed now. Tap Fed on the Cultures tab to log it." }),
+        ...(tasks[feedId] || (preset.kind === "brine"
+          ? { label: `Look at ${name} and feed`, enabled: true, notify: true,
+              notes: "Lightly coloured is the target. If it is densely coloured, let it clear before you feed again. Tap Fed on the Cultures tab." }
+          : { label: `Feed ${name}`, enabled: true, notify: true,
+              notes: "Look at the water first: green = skip, clearing = feed, clear = feed now. Tap Fed on the Cultures tab to log it." })),
         cadenceDays: Math.max(1, Math.round(feedH / 24)), criticalAfterDays: Math.max(2, Math.round(feedH / 12)),
         cadenceHours: feedH, criticalAfterHours: feedH * 2,
       };
@@ -16061,7 +16468,9 @@ const rigSteps = [
       const harvestId = `culture_${jid}_harvest`;
       tasks[harvestId] = {
         ...(tasks[harvestId] || { label: `Harvest ${name}`, enabled: true, notify: true,
-          notes: `${cad.harvestPct || preset.harvestPct}% through ${preset.sieveUm} µm, culture water to waste (never the tank), refill with fresh saltwater. Tap Harvested on the Cultures tab.` }),
+          notes: preset.kind === "brine"
+            ? "Net what the tank will eat and feed it straight in. Tap Small, Medium or Large on the Cultures tab."
+            : `${cad.harvestPct || preset.harvestPct}% through ${preset.sieveUm} µm, culture water to waste (never the tank), refill with fresh saltwater. Tap Harvested on the Cultures tab.` }),
         cadenceDays: harvestDays, criticalAfterDays: harvestDays * 2,
         cadenceHours: harvestDays * 24, criticalAfterHours: harvestDays * 48,
       };
@@ -16084,7 +16493,9 @@ const rigSteps = [
       if (wcDays > 0) {
         tasks[wcId] = {
           ...(tasks[wcId] || { label: `Water change ${name}`, enabled: true, notify: true,
-            notes: `${cad.waterChangePct || preset.waterChangePct}% — siphon while harvesting, top up with matched saltwater. Tap Water change on the Cultures tab.` }),
+            notes: preset.kind === "brine"
+            ? `${cad.waterChangePct || preset.waterChangePct}% out, the same in as matched saltwater. Tap Water change on the Cultures tab.`
+            : `${cad.waterChangePct || preset.waterChangePct}% — siphon while harvesting, top up with matched saltwater. Tap Water change on the Cultures tab.` }),
           cadenceDays: wcDays, criticalAfterDays: wcDays + 7,
           cadenceHours: wcDays * 24, criticalAfterHours: (wcDays + 7) * 24,
         };
@@ -16354,7 +16765,8 @@ const rigSteps = [
     const since = now - days * 86400000;
     const W = 1000; const PAD = 10; const LANE_H = 76;
     const x = (ms) => Math.round(10 * (PAD + (W - 2 * PAD) * Math.max(0, Math.min(1, (ms - since) / (now - since))))) / 10;
-    const tintColor = { green: "#43a047", clearing: "#9ccc65", clear: "#4fc3f7", pale: "#c5e1a5", dark: "#1b5e20", off: "#8d6e63" };
+    const tintColor = { green: "#43a047", clearing: "#9ccc65", clear: "#4fc3f7", pale: "#c5e1a5", dark: "#1b5e20", off: "#8d6e63",
+      dense: "#43a047", light: "#9ccc65" };
     const esc = (v) => this._escape(String(v ?? ""));
     const when = (iso) => this._formatActivityTime(iso);
     const hoursWord = (h) => `${Number(h) < 10 ? Math.round(Number(h) * 10) / 10 : Math.round(Number(h))} h`;
@@ -16376,6 +16788,7 @@ const rigSteps = [
         ${ticks.filter((t) => t.label).map((t) => `<text x="${x(t.ms)}" y="13" text-anchor="${t.ms === ticks[0].ms ? "end" : "middle"}" font-size="11" fill="#90a4ae">${esc(t.label)}</text>`).join("")}
       </svg>`;
     const glyph = { restart: "↻", seeded: "●", split: "⑂", crashed: "✕", sign: "!", water_change: "≈" };
+    const tintWords = jars.every((j) => j.kind === "brine") ? ["densely coloured", "lightly coloured"] : ["green", "clearing"];
     const lanes = jars.map((j) => {
       const tl = j.timeline || {};
       const marks = (tl.marks || []).filter((m) => Date.parse(m.at) >= since && Date.parse(m.at) <= now);
@@ -16429,7 +16842,7 @@ const rigSteps = [
           <div class="button-row">${rangeButtons}</div>
         </div>
         <div class="culture-tl">${axis}${lanes}</div>
-        <small class="culture-tl-legend">band = the water as last reported (<span style="color:#43a047">green</span> · <span style="color:#9ccc65">clearing</span> · <span style="color:#4fc3f7">clear</span>) · ▲ fed · ▽ looked, feed skipped · ◆ harvested · ↻ restart · ! sign · ✕ crash · blue bar = feed → clear, in hours (dashed = still clearing) · hover a mark for its story</small>
+        <small class="culture-tl-legend">band = the water as last reported (<span style="color:#43a047">${tintWords[0]}</span> · <span style="color:#9ccc65">${tintWords[1]}</span> · <span style="color:#4fc3f7">clear</span>) · ▲ fed · ▽ looked, feed skipped · ◆ harvested · ↻ restart · ! sign · ✕ crash · blue bar = feed → clear, in hours (dashed = still clearing) · hover a mark for its story</small>
       </article>`;
   }
 
@@ -16440,7 +16853,7 @@ const rigSteps = [
       ["Settle", "air OFF for 15–30 min — crud and dead rotifers sink to the cone tip, the live ones stay up."],
       ["Purge: crack ①", "mesh half OFF — the first ~50 ml of tip crud runs straight to waste. Mesh half back ON."],
       ["Harvest: ① part-open", "25 % of the cone through the 50 µm net — the water to waste (never the tank), every rotifer stays on the net."],
-      ["Bottle (or enrich)", "rinse the net into the fridge bottle; its 5-day clock starts. A crop for the corals can take 1–5 drops of enrichment for 6 h first."],
+      ["Bottle (or enrich)", "rinse the net into the fridge bottle; its 5-day clock starts. A crop for the corals can soak in the enrichment first: Reefphyto's page says 1–5 drops per 3 litres and 2–4 h for rotifers."],
       ["Refill", "the same volume back in as fresh 1.020 — mix + RODI per the jug, from the mixing vessel."],
       ["Feed", "air ON · concentrate to leafy green, little and often. Tap \"Harvested + fed\" with the tint."],
       ["Fortnightly restart", "settle, purge, then the WHOLE cone through the net into a clean one — the split into B rides this step."],
@@ -16471,9 +16884,9 @@ const rigSteps = [
     const status = jar?.state?.status || "none";
     const tint = jar?.tint || "";
     const stroke = ({ producing: "#66bb6a", establishing: "#f5a524", crashed: "#e5484d" })[status] || "#455a64";
-    const level = status === "none" ? 0 : ({ green: 78, clearing: 52, clear: 30 })[tint] || 60;
-    const fill = ({ green: "#43a047", clearing: "#9ccc65", clear: "#b0bec5" })[tint] || "#66bb6a";
-    const opacity = tint === "clear" ? 0.18 : tint === "clearing" ? 0.28 : 0.38;
+    const level = status === "none" ? 0 : ({ green: 78, clearing: 52, clear: 30, dense: 78, light: 52 })[tint] || 60;
+    const fill = ({ green: "#43a047", clearing: "#9ccc65", clear: "#b0bec5", dense: "#43a047", light: "#9ccc65" })[tint] || "#66bb6a";
+    const opacity = tint === "clear" ? 0.18 : tint === "clearing" || tint === "light" ? 0.28 : 0.38;
     const liquidH = Math.round(84 * level / 100);
     const liquid = level > 0 ? `
       <clipPath id="culJar-${this._escape(jar.id)}"><rect x="27" y="17" width="50" height="88" rx="7"></rect></clipPath>
@@ -16482,9 +16895,10 @@ const rigSteps = [
     const bubbles = status === "producing" || status === "establishing" ? `
       <circle class="nps-bub" cx="50" cy="98" r="2.2" fill="#e0f2f1"></circle>
       <circle class="nps-bub" cx="58" cy="100" r="1.6" fill="#e0f2f1" style="animation-delay:.7s"></circle>` : "";
-    const glyph = status === "crashed" ? "☠" : jar?.kind === "copepod" ? "🦐" : status === "none" ? "" : "•";
+    const glyph = status === "crashed" ? "☠" : jar?.kind === "copepod" || jar?.kind === "brine" ? "🦐" : status === "none" ? "" : "•";
     const caption = status === "none" ? "empty"
       : status === "crashed" ? "crashed"
+        : jar?.kind === "brine" ? "colony"      // mixed ages: never a day count
         : jar?.state?.percent != null ? `day ${Math.round(jar.state.daysSinceCare ?? jar.state.daysSinceRestart ?? 0)} / ${Math.round(jar.state.cadence?.restartIntervalDays || jar.cadence?.restartIntervalDays || 14)}`
           : `day ${Math.round(jar.state?.ageDays || 0)}`;
     return `
@@ -16509,7 +16923,7 @@ const rigSteps = [
   // The vessel's own word (0.7.211): the hatchery's cone, a column reactor
   // with a drain tap (the Clear Tides P360), a tub, a jar.
   _culturesVesselWord(jar) {
-    return ({ cone: "cone", reactor: "reactor", tub: "tub", bottle: "vessel" })[jar?.vesselKind] || "jar";
+    return ({ cone: "cone", reactor: "reactor", tub: "tub", bottle: "vessel", cylinder: "cylinder" })[jar?.vesselKind] || "jar";
   }
 
   _culturesChoreWord(jar, key) {
@@ -16550,6 +16964,14 @@ const rigSteps = [
   }
 
   _cultureNextTitle(jar) {
+    if (jar.kind === "brine") {
+      if (!["producing", "establishing"].includes(jar.state?.status)) return jar.state?.status === "crashed" ? "Clean the vessel and start again" : "Start the colony";
+      if (jar.state?.waterChange?.reason === "sign") return "Change some water";
+      if (jar.feedAdvice?.action === "skip" || jar.tint === "dense") return "Let it clear before you feed again";
+      if ((jar.due || []).includes("waterChange")) return "Change some water";
+      if ((jar.due || []).includes("harvest")) return "Net a harvest for the tank";
+      return "Look at the colour, then feed";
+    }
     if (!["producing", "establishing"].includes(jar.state?.status)) return "Prepare a clean vessel to seed";
     if (jar.kind === "phyto" && jar.refillAfterSeed && !jar.state?.harvestBlocked)
       return `Refill after seeding ${jar.refillAfterSeed.seededName}`;
@@ -16577,12 +16999,14 @@ const rigSteps = [
     const bottle = sum.bottle || {};
     const anyPhyto = jars.some((j) => j.kind === "phyto");
     const onlyPhyto = jars.length > 0 && jars.every((j) => j.kind === "phyto");
+    // A rack that is only the brine colony has no rotifer bottle and no cone rig.
+    const onlyColony = jars.length > 0 && jars.every((j) => j.kind === "brine");
 
     const head = `
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
         <div style="flex:1;min-width:260px;">
           <p class="eyebrow" style="margin:0 0 2px;">Cultures</p>
-          <h2 style="margin:0 0 4px;">${onlyPhyto ? "Phyto, on its own clock" : anyPhyto ? "Rotifers, pods and phyto, on their own clocks" : "Rotifers and pods, on their own clocks"}</h2>
+          <h2 style="margin:0 0 4px;">${onlyColony ? "The brine shrimp colony, on its own clock" : onlyPhyto ? "Phyto, on its own clock" : anyPhyto ? "Rotifers, pods and phyto, on their own clocks" : "Rotifers and pods, on their own clocks"}</h2>
           <p class="muted" style="margin:0;">${onlyPhyto
             ? "Check the colour before splitting. Recipes, light and measurements are below each vessel."
             : "Observe each culture, then choose its next action. Recipes and care details are below each vessel."}</p>
@@ -16668,7 +17092,7 @@ const rigSteps = [
     const phytoCard = anyPhyto ? this._missionSummaryCard("Phyto available", `${Math.round(phytoAvailable)} ml`,
       phytoAvailable > 0 ? "Harvested food in usable fridge bottles" : "No harvested phyto available — check the cultures below",
       phytoAvailable > 0 ? "ok" : "warning", "nps") : dueCard;
-    const summaryCards = `<div class="summary-grid feeding-summary">${bottleCard}${phytoCard}${tempCard}</div>`;
+    const summaryCards = `<div class="summary-grid feeding-summary">${onlyColony ? "" : bottleCard}${phytoCard}${tempCard}</div>`;
     const careOverview = this._feedingDetails("cultures-care-overview", "Care schedule & species backups", `<div class="summary-grid">${dueCard}${jarsCard}</div>`);
     const alerts = [
       ...actJars.map((j) => `${j.name}: ${j.risk.reason}`),
@@ -16682,6 +17106,7 @@ const rigSteps = [
     // --- The jar strip -------------------------------------------------------
     const tiles = jars.map((j) => {
       if (j.kind === "phyto") return this._culturesPhytoTile(j, sum, jars);
+      if (j.kind === "brine") return this._culturesColonyTile(j, sum);
       const s = j.state || {};
       const status = s.status || "none";
       const running = status === "producing" || status === "establishing";
@@ -16708,7 +17133,7 @@ const rigSteps = [
             <option value="bottle" ${(j.harvestTo || "bottle") !== "tank" ? "selected" : ""}>the fridge bottle</option>
             <option value="tank" ${j.harvestTo === "tank" ? "selected" : ""}>straight into the tank</option>
           </select></label>
-        <div class="culture-field"><span></span><label class="culture-tick" title="The DHA step: this crop goes into the soak (${this._escape(String(sum.enrichment?.drops ?? 3))} drops, ${this._escape(String(sum.enrichment?.soakH ?? 6))} h) instead of straight into the bottle. Rinse and bottle when the soak is done."><input type="checkbox" data-cultures-enrich="${this._escape(j.id)}" ${sum.enrichment?.pauseReason || (sum.enrichment?.soak?.status && sum.enrichment.soak.status !== "none") ? "disabled" : ""}> enrich this crop</label></div>
+        <div class="culture-field"><span></span><label class="culture-tick" title="The DHA step: this crop goes into the soak (${this._escape(String(sum.enrichment?.drops ?? 3))} drops, ${this._escape(String(sum.enrichment?.soakH ?? 4))} h) instead of straight into the bottle. ${this._enrichGuide(sum.enrichment).rinse ? "Rinse and bottle" : "Bottle it, no rinse,"} when the soak is done."><input type="checkbox" data-cultures-enrich="${this._escape(j.id)}" ${sum.enrichment?.pauseReason || (sum.enrichment?.soak?.status && sum.enrichment.soak.status !== "none") ? "disabled" : ""}> enrich this crop</label></div>
         ${sum.enrichment?.pauseReason ? `<small class="awc-hint">${this._escape(sum.enrichment.pauseReason)}</small>` : ""}
         <label class="culture-field" title="Fresh water used to rinse the retained crop into its bottle, soak or tank. Discard the sieved culture water. Enter the measured amount when drawing it from the saltwater vessel.">Rinsed in<span class="unit"><input type="number" min="1" max="20000" step="1" placeholder="fresh saltwater ml" data-cultures-bottle-ml="${this._escape(j.id)}"><small class="muted">ml</small></span></label>
         <label class="culture-tick"><input type="checkbox" data-cultures-rinse-from-vessel="${this._escape(j.id)}" ${this._culturesWaterFromVessel() ? "checked" : ""}> Rinse water from saltwater vessel</label>` : "";
@@ -16860,10 +17285,10 @@ const rigSteps = [
         </svg>
         <small><strong>Soak</strong> · ${this._escape(sum.enrichment?.jarName || "rotifers")}</small>
         <small>${soak.status === "soaking" ? `${this._escape(String(sum.enrichment?.drops ?? 3))} drops in · ~${this._escape(String(soak.hoursLeft))} h to go`
-          : soak.status === "done" ? `<span style="color:#7e57c2">done — rinse on the net and bottle · ~${this._escape(String(soak.hoursLeft))} h of warm boost left</span>`
+          : soak.status === "done" ? `<span style="color:#7e57c2">done — ${this._enrichGuide(sum.enrichment).rinse ? "rinse on the net and bottle" : "net and bottle, no rinse"} · ~${this._escape(String(soak.hoursLeft))} h of warm boost left</span>`
             : `<span style="color:var(--warning-color,#f5a524)">warm window spent — viability and enrichment are unverified</span>`}</small>
         <div class="button-row" style="flex-wrap:wrap;justify-content:center;">
-          <button class="${soak.status === "soaking" ? "secondary" : "primary"} compact-button" data-action="cultures-enrich-done" title="Rinse after the configured soak; the enrichment clock retains its original completion time" ${soak.status !== "done" ? "disabled" : ""}>Rinsed &amp; bottled</button>
+          <button class="${soak.status === "soaking" ? "secondary" : "primary"} compact-button" data-action="cultures-enrich-done" title="Bottle after the configured soak; the enrichment clock retains its original completion time" ${soak.status !== "done" ? "disabled" : ""}>${this._enrichGuide(sum.enrichment).rinse ? "Rinsed &amp; bottled" : "Bottled"}</button>
           <button class="secondary compact-button" data-action="cultures-enrich-plain" title="Give up on the soak: the portion goes into the bottle unenriched">Bottle it plain</button>
         </div>
       </div>` : "";
@@ -16917,7 +17342,7 @@ const rigSteps = [
             <tbody>${events.map((h) => `<tr${h.undoneAt ? ` class="culture-journal-undone" style="opacity:0.45;text-decoration:line-through;"` : ""}>
               <td style="padding:6px 10px;white-space:nowrap;">${this._escape(this._formatActivityTime(h.at))}</td>
               <td style="padding:6px 10px;">${this._escape(h.jar)}</td>
-              <td style="padding:6px 10px;">${this._escape(this._culturesJournalWhat(h, jars))}${h.from && h.from !== "bottle" ? ` (${this._escape((jars.find((x) => x.id === h.from) || {}).name || h.from)})` : h.from === "bottle" ? " (the fridge bottle)" : ""}${h.purgeMl ? ` · bled ${this._escape(String(Math.round(h.purgeMl)))} ml` : ""}${h.undoneAt ? ` · taken back` : ""}</td>
+              <td style="padding:6px 10px;">${this._escape(this._culturesJournalWhat(h, jars))}${h.from === "container" ? " (the container)" : h.from && h.from !== "bottle" ? ` (${this._escape((jars.find((x) => x.id === h.from) || {}).name || h.from)})` : h.from === "bottle" ? " (the fridge bottle)" : ""}${h.purgeMl ? ` · bled ${this._escape(String(Math.round(h.purgeMl)))} ml` : ""}${h.undoneAt ? ` · taken back` : ""}</td>
               <td style="padding:6px 10px;text-align:right;">${h.ml ? this._escape(String(Math.round(h.ml))) : ""}</td>
               <td style="padding:6px 10px;">${this._escape(h.tint || "")}</td>
               <td style="padding:6px 10px;color:var(--error-color,#e5484d);">${this._escape(h.sign ? (signWord[h.sign] || h.sign) : "")}</td>
@@ -16953,7 +17378,7 @@ const rigSteps = [
     const step = (title, body) => { stepNo += 1; return `<small><strong>${stepNo}. ${title}</strong> ${body}</small>`; };
     const phytoStep = phytoJar ? step("Phyto into the vessel.",
       `Look at the starter under a light first — rich green and clean seeds; grey, brown, cloudy or smelling does not (contact the supplier). Then the starter page's recipe: <strong>${this._escape(String(sg.starterMl || 250))} ml into ${this._escape(String(sg.freshMl || 1000))} ml of ${this._escape(String(phytoJar.salinityPpt || 35))} ppt water + ${this._escape(String(sg.nutrientMl ?? 1.5))} ml f/2</strong> in the ${this._escape(String(phytoJar.volumeL || 4))} L container (${this._escape(String(sg.workingL || 1.25))} L working — small volumes green faster under window light; the kit's ${this._escape(String(kitG.workingL || 3.5))} L is the other button). Gentle air, the lamp 10–15 cm away for 16 h — or the window while the days are long. <em>Hygiene, said once:</em> ${this._escape(phytoJar.hygiene || "its own airline, syringe and jug — never the rotifer kit")}. Tap <em>Seed from a starter</em>: look once a day, it reads dark in about a week, and the fridge bottle joins the food shelf with the tank's daily dose.`) : "";
-    const welcome = virgin ? `
+    const welcome = virgin && !onlyColony ? `
       <article class="panel stack" style="border-color:rgba(38,166,154,0.4);">
         <p class="eyebrow" style="margin:0;">The day the parcel lands</p>
         ${phytoStep}
@@ -16962,7 +17387,7 @@ const rigSteps = [
         <small><strong>${++stepNo}. The shelf.</strong> ${phytoJar ? "Add Reefphyto's Phytoplankton Nutrient (f/2) from the presets and link it to the vessel below — every seed and split debits it by the fresh litres. " : ""}${anyRot || anyPod ? "Add the concentrate, the Copepod Feed and the enrichment from the Reefphyto presets in NPS settings, then link each jar's feed bottle below. " : ""}Reef Juice is a tank dose, nothing to do with the jars — it lives on the NPS food shelf with its own dose and reminder. Follow the supplier’s storage directions for unused starter; five days is an upper estimate for refrigerated rotifers, not a viability guarantee${phytoJar ? "; a phyto starter is best used within four weeks" : ""}.</small>
         <small><strong>${++stepNo}. Reminders.</strong> Once seeded, <em>Sync culture reminders</em> puts every chore on the phone, anchored on the real stamps.</small>
       </article>` : "";
-    const rigPanel = st.summary && jars.length ? this._culturesRigPanel() : "";
+    const rigPanel = st.summary && jars.length && !onlyColony ? this._culturesRigPanel() : "";
     const timelinePanel = st.summary && jars.length ? this._culturesTimelinePanel() : "";
 
     return `
@@ -16978,6 +17403,98 @@ const rigSteps = [
         ${this._feedingDetails("cultures-journal", "Culture timeline & journal", timelinePanel + journal)}
         ${this._feedingDetails("cultures-rig", "Rack diagram & care guides", rigPanel + notes)}
       </section>`;
+  }
+
+  // A colony harvest is a size word, never an amount.
+  _culturesColonyHarvest(jarId, size) {
+    return this._culturesCall({ type: "openreef/cultures_log", jar_id: jarId, harvested: true, size },
+      `A ${size} harvest logged. It counts as a feed.`);
+  }
+
+  // The standing brine shrimp colony's tile: three dates and no single age,
+  // the colour and a feed, a harvest by size word, the water change, signs.
+  // Top-ups come from a batch on the Brine hatchery page, so the tile only
+  // points there. Every clock and word shown is the backend's.
+  _culturesColonyTile(j, sum) {
+    const esc = (v) => this._escape(v == null ? "" : String(v));
+    const s = j.state || {};
+    const status = s.status || "none";
+    const running = status === "producing" || status === "establishing";
+    const due = j.due || [];
+    const c = j.colony || {};
+    const words = c.tintWords || {};
+    const day = (iso) => (iso ? new Date(iso).toLocaleDateString([], { day: "numeric", month: "short" }) : "");
+    const chips = due.map((d) => `<span class="pill warning" style="font-size:11px;">${esc(this._culturesChoreWord(j, d))} due${d === "waterChange" && s.waterChange?.reason === "sign" ? " · a warning sign" : ""}</span>`).join(" ");
+    const statusLine = status === "crashed" ? `<span style="color:var(--error-color,#e5484d)">crashed</span>`
+      : status === "establishing" ? `growing on · ${c.lastHarvestAt ? "harvest reminders start" : "first harvest"} in ~${esc(Math.round((s.harvest?.hoursUntil || 0) / 24))} d`
+        : status === "producing" ? "<strong>standing</strong>" : "not started";
+    const facts = running || status === "crashed" ? this._feedingFacts([
+      ["Started", day(c.startedAt) || "—"],
+      ["Last top-up", day(c.lastTopUpAt) || "none yet"],
+      ["Last harvest", c.lastHarvestAt ? `${day(c.lastHarvestAt)}${c.lastHarvestSize ? ` · ${c.lastHarvestSize}` : ""}` : "none yet"],
+      ["Colour", words[j.tint] || "not checked"]]) : this._feedingFacts([["Vessel", `${j.volumeL} L`]]);
+    const advice = running ? `<small class="muted">${esc(j.feedAdvice?.reason || "")}</small>` : "";
+    const skippedLine = running && s.feed?.skipped && !due.includes("feed")
+      ? `<small class="muted" data-culture-skipped="${esc(j.id)}">feed skipped · next look in ~${esc(Math.round(Number(s.feed.hoursUntil) || 0))} h</small>` : "";
+    const risk = running && j.risk && j.risk.level !== "ok"
+      ? `<small style="color:${j.risk.level === "act" ? "var(--error-color,#e5484d)" : "var(--warning-color,#f5a524)"}" data-culture-risk="${esc(j.risk.level)}">${esc(j.risk.reason || "")}</small>` : "";
+    const tempLine = running && j.temp?.available && j.temp.status !== "ok"
+      ? `<small style="color:var(--warning-color,#f5a524)" data-colony-temp>🌡️ ${esc(j.temp.tempC)} °C — ${j.temp.status === "cool" ? "cooler" : "warmer"} than the ${esc(j.temp.minC)} to ${esc(j.temp.maxC)} °C it grows best at.</small>` : "";
+    const colour = running ? `
+      <label class="culture-field" title="Aim for ${esc(j.tintTarget || "lightly coloured")}">Colour<select data-cultures-tint="${esc(j.id)}"><option value="" ${!j.tint ? "selected" : ""}>Not checked</option>
+        ${(j.tints || []).map((t) => `<option value="${esc(t)}" ${t === (j.tint || "") ? "selected" : ""}>${esc(words[t] || t)}</option>`).join("")}
+      </select></label>` : "";
+    const harvest = running ? `
+      <div class="culture-field" title="Net what the tank will eat and feed it straight in. It counts as a feed."><span>Harvest</span>
+        <div class="culture-signs">${(c.sizes || []).map((size) => `<button class="${due.includes("harvest") ? "primary" : "secondary"} compact-button" data-action="cultures-colony-harvest" data-id="${esc(j.id)}" data-size="${esc(size)}">${esc(size[0].toUpperCase() + size.slice(1))}</button>`).join("")}</div>
+      </div>` : "";
+    const signs = running ? `
+      <div class="culture-field" title="A warning sign brings the water change forward. Tap the one you see."><span>Signs</span>
+        <div class="culture-signs">${(j.signs || []).map((sg) => `<button class="secondary compact-button"${j.lastSign === sg.id ? ' style="border-color:var(--error-color,#e5484d);"' : ""} data-action="cultures-sign" data-id="${esc(j.id)}" data-sign="${esc(sg.id)}">${esc(sg.id)}</button>`).join("")}</div>
+      </div>` : "";
+    const fg = j.fillGuide || {};
+    const fillLine = running ? "" : fg.available === false ? `<small class="muted">${esc(fg.reason)}</small>`
+      : Number(fg.totalMl) > 0 ? `<small class="muted">Fill ${esc(fg.totalMl)} ml: ${esc(fg.mixMl)} ml of ${esc(fg.mixPpt ?? 35)} ppt mix${Number(fg.rodiMl) > 0 ? ` + ${esc(fg.rodiMl)} ml RODI` : ""}.</small>` : "";
+    // Brine is waiting: the start goes through the step that asks how much
+    // and suggests an amount. Starting with none stays one tap away.
+    const startFrom = running ? [] : c.startFrom || [];
+    const again = status === "crashed" ? "Start again" : "Start";
+    const topUp = `<small class="muted" data-colony-topup>${startFrom.length ? "The next step asks how much to put in and suggests an amount."
+      : `${running ? "Top up from a batch any time" : "Or start it from a batch"}: on the Brine hatchery page tap “Where did it go?”, then Grown on.`}</small>`;
+    const buttons = [
+      ...startFrom.map((from, i) => `<button class="${i ? "secondary" : "primary"} compact-button" data-action="nps-brine-resolve" data-id="${esc(from.source)}">${again} from the ${from.source === "bottle" ? "fridge bottle" : "container"} (${esc(from.ml)} ml)</button>`),
+      !running ? `<button class="${startFrom.length ? "secondary" : "primary"} compact-button" data-action="cultures-seed" data-id="${esc(j.id)}">${startFrom.length ? `${again} without an amount` : status === "crashed" ? "Start again" : "Start the colony"}</button>` : "",
+      running ? `<button class="primary compact-button" data-action="cultures-looked" data-id="${esc(j.id)}" title="Logs the colour you saw. Nothing else moves.">Log colour</button>` : "",
+      running ? `<button class="secondary compact-button" data-action="cultures-fed" data-id="${esc(j.id)}" title="Logs the colour and a feed">Fed</button>` : "",
+      running && due.includes("feed") ? `<button class="secondary compact-button" data-action="cultures-skip-feed" data-id="${esc(j.id)}" title="Looked, not feeding: the reminder holds until the next look">Skip feed</button>` : "",
+      running ? `<button class="secondary compact-button" data-action="cultures-water-change" data-id="${esc(j.id)}">Water change</button>` : "",
+      `<button class="secondary compact-button" data-action="tab" data-id="hatchery">Brine hatchery</button>`,
+      running ? `<button class="danger-text compact-button" data-action="cultures-crash" data-id="${esc(j.id)}">Crashed</button>` : "",
+    ].filter(Boolean);
+    return `
+      <article class="culture-tile" data-culture="${esc(j.id)}" data-colony>
+        <div class="feeding-card-head">
+          <div class="culture-jar">${this._culturesJarSvg(j)}</div>
+          <div class="culture-head">
+            <strong>${esc(j.name)}</strong>
+            <small>${esc(j.speciesName)}</small>
+            <small>${statusLine}</small>
+            ${chips ? `<div class="pill-row">${chips}</div>` : ""}
+          </div>
+        </div>
+        ${facts}
+        <div class="feeding-next"><p class="eyebrow">Next action</p><strong>${esc(this._cultureNextTitle(j))}</strong>${advice}${skippedLine}</div>
+        <div class="feeding-alerts">${risk}${tempLine}</div>
+        ${running ? `<div class="culture-form">${colour}</div>` : `<div class="culture-notes">${fillLine}</div>`}
+        ${this._feedingActions(buttons, ["nps-brine-resolve", "cultures-seed", "cultures-looked", "cultures-fed", "cultures-skip-feed"])}
+        ${running ? `<div class="culture-form">${harvest}</div>` : ""}
+        <div class="culture-notes">${topUp}</div>
+        ${this._feedingActions(buttons, ["tab", "cultures-water-change"])}
+        ${running ? this._feedingDetails(`culture-${j.id}-water-change`, "Water change",
+          this._culturesWaterCareForm(j, "water-change"), due.includes("waterChange")) : ""}
+        ${running ? this._feedingDetails(`culture-${j.id}-care`, "Signs & crash",
+          `<div class="culture-form">${signs}</div>${this._feedingActions(buttons, ["cultures-crash"])}`, s.waterChange?.reason === "sign") : ""}
+      </article>`;
   }
 
   // The journal's "what" for one row (0.7.207): the animal words for a jar,
@@ -16997,6 +17514,14 @@ const rigSteps = [
     }
     const eventLabel = { seeded: "seeded", feed: "fed", tint: "looked", skip: "feed skipped", harvest: "harvested", restart: "restarted", water_change: "water change", split: "split", crashed: "crashed", sign: "sign",
       enriched: "enriched & bottled", bottled: "bottled plain", filled: "filled", fed_tank: "fed to the tank", emptied: "emptied" };
+    if (kind === "brine") {
+      // The colony's own words: started, topped up (and from which batch), a
+      // harvest by its size word. An old batch says so.
+      const word = h.event === "seeded" ? "started" : h.event === "topup" ? "topped up"
+        : h.event === "harvest" ? `${h.size || ""} harvest, fed to the tank`.trim()
+          : h.skipped && h.event === "tint" ? "looked · feed skipped" : eventLabel[h.event] || h.event;
+      return `${word}${h.pastBest ? " · batch past its best" : ""}`;
+    }
     return h.skipped && h.event === "tint" ? "looked · feed skipped" : eventLabel[h.event] || h.event;
   }
 
@@ -17226,7 +17751,8 @@ const rigSteps = [
     const jars = cultures.jars || {};
     const products = this._config?.consumables?.products || {};
     const speciesList = (this._cultures?.summary?.species || [
-      this._culturesPresetFallback("rotifer_L"), this._culturesPresetFallback("tigriopus"), this._culturesPresetFallback("nanno")]).filter(Boolean);
+      this._culturesPresetFallback("rotifer_L"), this._culturesPresetFallback("tigriopus"), this._culturesPresetFallback("nanno"),
+      this._culturesPresetFallback("brine_adult")]).filter(Boolean);
     const numberField = (jid, key, label, value, min, max, step = 1, hint = "") => `
       <label title="${this._escape(hint)}">${this._escape(label)}<input type="number" min="${min}" max="${max}" step="${step}" data-scope="nps-culture-cadence" data-id="${this._escape(jid)}" data-field="${key}" value="${this._escape(String(value))}"></label>`;
     const jarRows = Object.entries(jars).map(([jid, jar]) => {
@@ -17234,15 +17760,41 @@ const rigSteps = [
       const cad = { ...preset, ...(jar?.cadence || {}) };
       const running = !!(jar?.state?.startedAt && !jar?.state?.crashedAt);
       if (preset.kind === "phyto") return this._culturesPhytoSettingsRow(jid, jar, preset, cad, running, speciesList, products, numberField);
+      // One standing colony: another vessel cannot be set to it as well.
+      const colonyTaken = Object.entries(jars).some(([other, j]) => other !== jid && (this._culturesPresetFallback(j?.species) || {}).kind === "brine");
+      const speciesOptions = speciesList.map((s) => `<option value="${this._escape(s.id)}" ${(jar?.species || "rotifer_L") === s.id ? "selected" : ""} ${s.kind === "brine" && colonyTaken ? "disabled" : ""}>${this._escape(s.name)}</option>`).join("");
+      if (preset.kind === "brine") return `
+        <div class="stack" style="gap:6px;padding:8px 0;border-top:1px solid rgba(255,255,255,0.06);" data-colony-settings="${this._escape(jid)}">
+          <div class="mini-grid">
+            <label>Name<input data-scope="nps-culture-jar" data-id="${this._escape(jid)}" data-field="name" value="${this._escape(jar?.name || "")}" maxlength="40"></label>
+            <label>Species<select data-scope="nps-culture-jar" data-id="${this._escape(jid)}" data-field="species" ${running ? "disabled" : ""}>${speciesOptions}</select></label>
+            <label>Vessel<select data-scope="nps-culture-jar" data-id="${this._escape(jid)}" data-field="vesselKind">
+              ${[["cylinder", "Cylinder"], ["tub", "Tub"], ["jar", "Jar"]].map(([v, l]) => `<option value="${v}" ${(jar?.vesselKind || preset.vesselKind) === v ? "selected" : ""}>${l}</option>`).join("")}
+            </select></label>
+            <label title="The guide for how much of a batch to grow on is worked out from this.">Vessel size (L)<input type="number" min="0.2" max="50" step="0.1" data-scope="nps-culture-jar" data-id="${this._escape(jid)}" data-field="volumeL" value="${this._escape(String(jar?.volumeL ?? 2.5))}"></label>
+            <label>Salinity (ppt)<input type="number" min="5" max="45" step="1" data-scope="nps-culture-jar" data-id="${this._escape(jid)}" data-field="salinityPpt" value="${this._escape(String(jar?.salinityPpt ?? preset.salinityPpt ?? 35))}"></label>
+            <label title="Optional. A sensor in the colony's own water. Advice only, at 25 to 28 °C.">Temperature sensor (optional)<input data-scope="nps-culture-jar" data-id="${this._escape(jid)}" data-field="light.tempEntity" value="${this._escape(jar?.light?.tempEntity || "")}" placeholder="sensor.colony_temperature"></label>
+          </div>
+          <small class="awc-hint">One standing colony. Tank water, gentle air, 25 to 28 °C. Feed by eye to a light colour, so there is no dose in ml. Top it up from a batch on the Brine hatchery page.</small>
+          <div class="mini-grid">
+            ${numberField(jid, "feedIntervalH", "Look and feed every (h)", cad.feedIntervalH, 1, 168, 1)}
+            ${numberField(jid, "harvestIntervalDays", "Harvest reminder every (days)", cad.harvestIntervalDays, 0.5, 30, 0.5, "The first harvest is offered two weeks after the colony starts")}
+            ${numberField(jid, "waterChangeIntervalDays", "Water change every (days, 0 = none)", cad.waterChangeIntervalDays, 0, 90, 1)}
+            ${numberField(jid, "waterChangePct", "Water change (%)", cad.waterChangePct, 0, 100, 1)}
+          </div>
+          <div class="button-row">
+            <button class="danger-text compact-button" data-action="cultures-remove-jar" data-id="${this._escape(jid)}" ${running ? 'title="Mark it crashed first"' : ""}>Remove vessel</button>
+          </div>
+        </div>`;
       return `
         <div class="stack" style="gap:6px;padding:8px 0;border-top:1px solid rgba(255,255,255,0.06);">
           <div class="mini-grid">
             <label>Name<input data-scope="nps-culture-jar" data-id="${this._escape(jid)}" data-field="name" value="${this._escape(jar?.name || "")}" maxlength="40"></label>
             <label>Species<select data-scope="nps-culture-jar" data-id="${this._escape(jid)}" data-field="species" ${running ? "disabled" : ""}>
-              ${speciesList.map((s) => `<option value="${this._escape(s.id)}" ${(jar?.species || "rotifer_L") === s.id ? "selected" : ""}>${this._escape(s.name)}</option>`).join("")}
+              ${speciesOptions}
             </select></label>
             <label>Vessel<select data-scope="nps-culture-jar" data-id="${this._escape(jid)}" data-field="vesselKind">
-              ${[["cone", "Cone — the hatchery's inverted bottle"], ["reactor", "Reactor — a column with a drain tap (P360)"], ["tub", "Tub — flat and wide (pods)"], ["jar", "Jar"]].map(([v, l]) => `<option value="${v}" ${(jar?.vesselKind || preset.vesselKind || "jar") === v ? "selected" : ""}>${l}</option>`).join("")}
+              ${[["cone", "Cone — the hatchery's inverted bottle"], ["reactor", "Reactor — a column with a drain tap (P360)"], ["tub", "Tub — flat and wide (pods)"], ["jar", "Jar"], ["cylinder", "Cylinder"]].map(([v, l]) => `<option value="${v}" ${(jar?.vesselKind || preset.vesselKind || "jar") === v ? "selected" : ""}>${l}</option>`).join("")}
             </select></label>
             <label title="Final working volume after sieving the starter into matched water. Harvests are percentages of this volume.">Working culture volume (L)<input type="number" min="0.2" max="50" step="0.1" data-scope="nps-culture-jar" data-id="${this._escape(jid)}" data-field="volumeL" value="${this._escape(String(jar?.volumeL ?? 2.5))}"></label>
             <label>Salinity (ppt)<input type="number" min="5" max="45" step="1" data-scope="nps-culture-jar" data-id="${this._escape(jid)}" data-field="salinityPpt" value="${this._escape(String(jar?.salinityPpt ?? preset.salinityPpt ?? 35))}"></label>
@@ -17298,8 +17850,9 @@ const rigSteps = [
           ${Object.entries(products).map(([pid, p]) => `<option value="${this._escape(pid)}" ${(cultures.enrichment?.productId || "") === pid ? "selected" : ""}>${this._escape(p?.name || pid)}</option>`).join("")}
         </select></label>
         <label>Drops per portion<input type="number" min="1" max="10" step="1" data-scope="nps-culture-enrich" data-field="drops" value="${this._escape(String(cultures.enrichment?.drops ?? 3))}"></label>
-        <label>Soak (h)<input type="number" min="2" max="12" step="0.5" data-scope="nps-culture-enrich" data-field="soakH" value="${this._escape(String(cultures.enrichment?.soakH ?? 6))}" title="Reefphyto's product page says 6–12 h, its culture guide 2–4 h — ask Darren; 6 h is the default"></label>
+        <label>Soak (h)<input type="number" min="2" max="12" step="0.5" data-scope="nps-culture-enrich" data-field="soakH" value="${this._escape(String(cultures.enrichment?.soakH ?? 4))}" title="How long a rotifer portion soaks. Reefphyto's page says 2–4 h for rotifers; another product may need longer."></label>
       </div>
+      ${this._enrichGuideHint(this._enrichGuideFor(cultures.enrichment?.productId || this._config?.nps?.hatchery?.enrichment?.productId, "rotifer"), "rotifers", cultures.enrichment?.soakH ?? 4)}
       <small class="awc-hint">Falls back to the brine hatchery's sensor when blank. Advisory only — the clocks never move with temperature, the copy does: a jar over its species' hard line gets a real warning (the heatwave lesson).</small>
       <small class="awc-hint"><strong>Jars</strong> (up to ${this._escape(String(this._cultures?.summary?.maxJars || 6))}). Start with ONE rotifer jar; when it is dense, "Split into B" on the Cultures tab seeds the second — a second culture; check the dates to stagger its restart. A phyto vessel is its own line: the split's B share seeds a windowsill backup.</small>
       ${jarRows}
@@ -17442,7 +17995,7 @@ const rigSteps = [
     // --- The mission row: four numbers that run the day -------------------
     const batchCard = (es.status && es.status !== "none")
       ? this._missionSummaryCard("Soak",
-        es.status === "enriching" ? (es.hoursLeft == null ? "holding" : `${es.hoursLeft} h left`) : "rinse & load",
+        es.status === "enriching" ? (es.hoursLeft == null ? "holding" : `${es.hoursLeft} h left`) : this._enrichGuide(hatch.enrichment).rinse ? "rinse & load" : "ready to feed",
         es.firstDoseDue ? "planned dose time — confirm instar II" : es.status === "enriching" ? (es.hoursLeft == null ? "holding in clean water — dose now, or wait for instar II" : "gut-loading in the vessel") : "the boost clock is running",
         es.status === "overdue" || es.firstDoseDue ? "warning" : "ok", "hatchery")
       : hs.status === "incubating"
@@ -17666,6 +18219,7 @@ const rigSteps = [
           <p class="eyebrow" style="margin:0;">Food pumps</p>
           <button class="secondary compact-button" data-action="tab" data-id="settings" data-section="nps" data-scroll="or-section-nps">Add / configure</button>
         </div>
+        ${pumpCards && this._doserMessage ? `<div class="setting-card subtle-card"><small>${this._escape(this._doserMessage)}</small></div>` : ""}
         ${pumpCards ? `<div class="dosing-grid">${pumpCards}</div>`
           : `<p class="hint">No food pumps yet — add one in Settings → Automated NPS system. Hand-feeding? The shelf below still tracks every bottle.</p>`}
       </article>`;
@@ -17841,8 +18395,12 @@ const rigSteps = [
     const safe = (fn, fallback) => { try { return fn() ?? fallback; } catch { return fallback; } };
     const cards = group.pages.map(([id, label]) => {
       if (id === "awc") {
-        const text = safe(() => this._awcSummary?.summary?.scheduleText, "");
-        return this._hubCard(id, label, text ? "scheduled" : "manual", text || "drain, fill, log — the tank's turnover", "ok");
+        // The saved schedule decides the word; the summary only adds its
+        // plain-English line once something has fetched it.
+        const awc = this._config?.automaticWaterChange;
+        const scheduled = Boolean(awc?.enabled && awc?.schedule?.enabled);
+        const text = scheduled ? safe(() => this._awcSummary?.summary?.scheduleText, "") : "";
+        return this._hubCard(id, label, scheduled ? "scheduled" : "manual", text || "drain, fill, log — the tank's turnover", "ok");
       }
       if (id === "dosing") {
         const count = safe(() => Object.values(this._doserChannels()).filter((c) => c?.enabled).length, 0);
@@ -17900,7 +18458,7 @@ const rigSteps = [
         const cnh = csum?.nextHarvest || {};
         // The phyto vessel's line (0.7.207): "Nanno A · day 5 · greening · split in ~2 d · bottle 620 ml, 15 d left".
         const phytoJars = (csum?.jars || []).filter((j) => j.kind === "phyto" && ["establishing", "producing"].includes(j.state?.status));
-        const anyAnimals = (csum?.jars || []).some((j) => j.kind !== "phyto");
+        const anyAnimals = (csum?.jars || []).some((j) => j.kind !== "phyto" && j.kind !== "brine");
         const phytoLines = phytoJars.map((j) => {
           const s = j.state || {};
           const hb = j.homeBottle || {};
@@ -18072,6 +18630,17 @@ const rigSteps = [
       : OpenReefPanel.DOSER_BINDING_SUFFIXES;
   }
 
+  // A calibration counts in the unit the pump keeps: ml/s for heads that run
+  // for a time (brushed, smart plug), steps/ml for steppers. The backend's
+  // dosing.calibration_rate is the same rule.
+  _doserFlowCalibrated(channel) {
+    return ["openreef_esphome_brushed", "ha_switch_timed"].includes(channel?.driver?.type);
+  }
+
+  _doserCalibrationRate(channel, calibration = channel?.calibration) {
+    return Number(calibration?.[this._doserFlowCalibrated(channel) ? "mlPerS" : "stepsPerMl"]) || 0;
+  }
+
   _doserChannels() {
     const channels = this._config?.dosing?.channels;
     return channels && typeof channels === "object" ? channels : {};
@@ -18131,7 +18700,7 @@ const rigSteps = [
         this._doserMessage = okMessage || "";
       }
     } catch (err) {
-      this._doserMessage = "Failed: " + (err instanceof Error ? err.message : err);
+      this._doserMessage = "Failed: " + this._errorText(err);
     }
     this._busy = false;
     this._doserSummaryAt = 0;
@@ -18162,7 +18731,7 @@ const rigSteps = [
         this._doserMessage = `${ml} ml dose requested — the firmware's guard chain has the final say.`;
       }
     } catch (err) {
-      this._doserMessage = "Failed: " + (err instanceof Error ? err.message : err);
+      this._doserMessage = "Failed: " + this._errorText(err);
     }
     this._doserLoadSummary?.();
     if (this._activeTab === "nps") this._npsLoadSummary?.(true);
@@ -18172,14 +18741,16 @@ const rigSteps = [
   async _doserCalibrateSave(id) {
     const el = this.shadowRoot.querySelector(`[data-doser-cal="${id}"]`);
     const measured = Number(el && el.value) || 0;
+    const flowCalibrated = this._doserFlowCalibrated(this._doserChannels()[id]);
     if (measured <= 0) {
-      this._doserMessage = "Run the 100-revolution calibration, measure the output, then enter the ml.";
+      this._doserMessage = `Run the ${flowCalibrated ? "30 s burst" : "100-revolution calibration"}, measure the output, then enter the ml.`;
       this._render();
       return;
     }
+    const stored = flowCalibrated ? `${(measured / 30).toFixed(2)} ml/s` : `${(320000 / measured).toFixed(0)} steps/ml`;
     await this._doserCall(
       { type: "openreef/dosing_calibrate", channel_id: id, measured_ml: measured },
-      `Calibration stored (${(320000 / measured).toFixed(0)} steps/ml) — verify with a small dose.`,
+      `Calibration stored (${stored}) — verify with a small dose.`,
     );
   }
 
@@ -18427,7 +18998,7 @@ const rigSteps = [
       const result = await this._callWS({ type: "openreef/dosing_dry_run", channel_id: id });
       this._doserDryRun[id] = result.preview || { doses: [], count: 0, totalMl: 0 };
     } catch (err) {
-      this._doserMessage = "Preview failed: " + (err instanceof Error ? err.message : err);
+      this._doserMessage = "Preview failed: " + this._errorText(err);
     }
     this._render();
   }
@@ -18552,8 +19123,8 @@ const rigSteps = [
     // so ready channels don't flash the setup checklist.
     const bound = bindings ? bindings.bound
       : Object.values(channel.driver?.entities || {}).filter(Boolean).length;
-    const calibrated = (entry?.calibration?.stepsPerMl || channel.calibration?.stepsPerMl || 0) > 0
-      || (entry?.calibration?.mlPerS || channel.calibration?.mlPerS || 0) > 0;
+    const calibrated = (this._doserCalibrationRate(channel, entry?.calibration)
+      || this._doserCalibrationRate(channel)) > 0;
     const hasVolume = Number(entry?.plan?.mlPerDay ?? channel.schedule?.mlPerDay) > 0;
 
     if (!bound || !calibrated || !hasVolume) {
@@ -18584,9 +19155,10 @@ const rigSteps = [
     const reservoirText = reservoir.daysUntilEmpty != null
       ? `~${this._format(reservoir.daysUntilEmpty, 1)} days left (${this._format((reservoir.remainingMl || 0) / 1000, 1)} L)`
       : "no container size set";
-    const integrity = entry?.integrity || { status: "ok", reasons: [] };
-    const integrityText = integrity.status === "ok"
-      ? "Calibration and delivery look honest"
+    // The verdict arrives with the summary. Until then there is none to state.
+    const integrity = entry?.integrity;
+    const integrityText = !integrity ? "Checking calibration and delivery…"
+      : integrity.status === "ok" ? "Calibration and delivery look honest"
       : this._escape((integrity.reasons || [])[0] || "Needs attention");
     const tube = entry?.tube || {};
     const cal = entry?.calibration || {};
@@ -18658,7 +19230,7 @@ const rigSteps = [
       : "";
 
     return `
-      <article class="dosing-card ${integrity.status === "ok" ? "" : "warning"}" id="or-doser-card-${this._escape(id)}">
+      <article class="dosing-card ${!integrity || integrity.status === "ok" ? "" : "warning"}" id="or-doser-card-${this._escape(id)}">
         <div class="dosing-card-head">
           <strong>${name} <span class="pill muted">${this._escape(chem)}</span></strong>
           ${pill}
@@ -18693,7 +19265,7 @@ const rigSteps = [
     // Calibration copy is driver-specific: steppers count revolutions; brushed
     // heads and generic HA switches calibrate flow from a timed 30 s burst.
     const driverType = this._doserChannels()[id]?.driver?.type || "";
-    const flowCalibrated = driverType === "openreef_esphome_brushed" || driverType === "ha_switch_timed";
+    const flowCalibrated = this._doserFlowCalibrated(this._doserChannels()[id]);
     const calStep = flowCalibrated
       ? "2. Calibrate — run a 30 s burst, measure the ml"
       : "2. Calibrate — run 100 revolutions, measure";
@@ -18813,8 +19385,8 @@ const rigSteps = [
       : (kalkish && !guards.phEntity
         ? `<small class="awc-hint">Running without a pH failsafe (acknowledged).</small>` : "");
 
-    const brushed = (channel.driver?.type === "openreef_esphome_brushed");
-    const calStatus = brushed
+    const flowCalibrated = this._doserFlowCalibrated(channel);
+    const calStatus = flowCalibrated
       ? ((Number(cal.mlPerS) || 0) > 0
         ? `Calibrated: ${this._format(cal.mlPerS, 2)} ml/s (30 s burst)${cal.calibratedAt ? ` · ${this._escape(this._formatActivityTime(cal.calibratedAt))}` : ""}`
         : "Not calibrated yet — run the 30 s burst into a measuring jug and enter the ml.")
@@ -18824,8 +19396,8 @@ const rigSteps = [
     const history = (cal.history || []).slice(0, 3).map((h) => `
       <div class="manual-history-row">
         <span>${this._escape(h.calibratedAt ? this._formatActivityTime(h.calibratedAt) : "—")}</span>
-        <span>${this._format(h.stepsPerMl || 0, 1)} steps/ml</span>
-        <span>${this._format(h.measuredMl || 0, 1)} ml / 100 rev</span>
+        <span>${flowCalibrated ? `${this._format(h.mlPerS || 0, 2)} ml/s` : `${this._format(h.stepsPerMl || 0, 1)} steps/ml`}</span>
+        <span>${this._format(h.measuredMl || 0, 1)} ml / ${flowCalibrated ? "30 s" : "100 rev"}</span>
       </div>`).join("");
 
     return `
@@ -18957,7 +19529,7 @@ const rigSteps = [
         <div class="awc-section-title"><p class="eyebrow">Calibration</p></div>
         <small>${calStatus}</small>
         <div class="button-row">
-          <button class="secondary" data-action="doser-cal-run" data-id="${eid}">${brushed ? "Run 30 s burst" : "Run 100 revolutions"}</button>
+          <button class="secondary" data-action="doser-cal-run" data-id="${eid}">${flowCalibrated ? "Run 30 s burst" : "Run 100 revolutions"}</button>
           <input type="number" min="1" max="1000" step="0.1" placeholder="Measured (ml)" data-doser-cal="${eid}" class="dose-ml-input">
           <button class="secondary" data-action="doser-cal-save" data-id="${eid}">Save calibration</button>
           ${(Number(cal.stepsPerMl) || 0) > 0 ? `<button class="secondary" data-action="doser-verify-dose" data-id="${eid}">Verify with ${this._doserVerifyDoseMl(channel)} ml dose</button>` : ""}
@@ -19066,7 +19638,7 @@ const rigSteps = [
         ${toggle("reservoirLow", "Reservoir low", "Days-until-empty projection from the dose ledger, plus the float switch if fitted.")}
         ${toggle("tubeLife", "Pump tube life", "Peristaltic tubes lose accuracy past their rated hours — nags at the configured tube life.")}
         ${toggle("calibrationDue", "Calibration due", "Calibration drift is the #1 cause of creeping chemistry — nags when a channel's calibration passes 60 days.")}
-        ${toggle("syncIssues", "Sync & drift", "A write that doesn't read back, or device settings drifting from OpenReef.")}
+        ${toggle("syncIssues", "Sync & drift", "A write that doesn't read back, a pump that stops answering, or device settings drifting from OpenReef.")}
       </section>`;
   }
 
@@ -19104,7 +19676,7 @@ const rigSteps = [
       this._config = result.config || this._config;
       this._awcMessage = "";
     } catch (err) {
-      this._awcMessage = "Failed: " + (err instanceof Error ? err.message : err);
+      this._awcMessage = "Failed: " + this._errorText(err);
     }
     this._busy = false;
     this._awcSummaryAt = 0;
@@ -19130,7 +19702,7 @@ const rigSteps = [
         this._awcMessage = "Water change started.";
       }
     } catch (err) {
-      this._awcMessage = "Failed: " + (err instanceof Error ? err.message : err);
+      this._awcMessage = "Failed: " + this._errorText(err);
     }
     this._busy = false;
     this._awcSummaryAt = 0;
@@ -19216,7 +19788,7 @@ const rigSteps = [
         ? "Waste reservoir marked emptied."
         : this._awcFreshRefillDone(kind, result);
     } catch (err) {
-      this._awcMessage = "Failed: " + (err instanceof Error ? err.message : err);
+      this._awcMessage = "Failed: " + this._errorText(err);
     }
     this._busy = false;
     this._awcSummaryAt = 0;
@@ -19231,7 +19803,7 @@ const rigSteps = [
       this._config = result.config || this._config;
       this._awcMessage = `${role} pump tubing install date stamped — recalibrate after a tubing change.`;
     } catch (err) {
-      this._awcMessage = "Failed: " + (err instanceof Error ? err.message : err);
+      this._awcMessage = "Failed: " + this._errorText(err);
     }
     this._busy = false;
     this._awcSummaryAt = 0;
@@ -19255,7 +19827,7 @@ const rigSteps = [
       if (!this._configDirty) this._config = result.config || this._config;
       this._awcMessage = `${role} pump calibrated: ${result.mlPerS} ml/s.`;
     } catch (err) {
-      this._awcMessage = "Calibration failed: " + (err instanceof Error ? err.message : err);
+      this._awcMessage = "Calibration failed: " + this._errorText(err);
     }
     this._busy = false;
     this._render();
@@ -19281,7 +19853,7 @@ const rigSteps = [
         this._render();
       }, seconds * 1000 + 750);
     } catch (err) {
-      this._awcMessage = "Calibration run failed: " + (err instanceof Error ? err.message : err);
+      this._awcMessage = "Calibration run failed: " + this._errorText(err);
     }
     this._busy = false;
     this._render();
@@ -19308,7 +19880,7 @@ const rigSteps = [
       this._awcCalRuns[role] = [];
       this._awcMessage = `${role} pump multi-point calibration saved: ${result.mlPerS} ml/s (spin-up offset fitted).`;
     } catch (err) {
-      this._awcMessage = "Calibration failed: " + (err instanceof Error ? err.message : err);
+      this._awcMessage = "Calibration failed: " + this._errorText(err);
     }
     this._busy = false;
     this._render();
@@ -19330,7 +19902,7 @@ const rigSteps = [
       }
       this._awcMessage = "";
     } catch (err) {
-      this._awcMessage = "Failed: " + (err instanceof Error ? err.message : err);
+      this._awcMessage = "Failed: " + this._errorText(err);
     }
     this._busy = false;
     this._awcSummaryAt = 0;
@@ -19347,7 +19919,7 @@ const rigSteps = [
       );
       this._message = "Backup downloaded.";
     } catch (err) {
-      this._message = "Export failed: " + (err instanceof Error ? err.message : err);
+      this._message = "Export failed: " + this._errorText(err);
     }
     this._render();
   }
@@ -19387,7 +19959,7 @@ const rigSteps = [
         this._config = result.config || this._config;
         this._message = "Settings restored from backup.";
       } catch (err) {
-        this._message = "Import failed: " + (err instanceof Error ? err.message : err);
+        this._message = "Import failed: " + this._errorText(err);
       }
       this._render();
     });
@@ -19691,6 +20263,7 @@ const rigSteps = [
       return `<div class="setting-card" style="border-left:4px solid var(--error-color,#d32f2f);">
         <strong>⛔ Faulted — manual re-arm required</strong>
         <p>${this._escape(state.fault || "A safety fault latched the water changer.")}</p>
+        ${state.leakStop ? `<p>OpenReef won’t switch the return pump on by itself until you clear this. You can still switch it on.</p>` : ""}
         <div class="button-row"><button class="primary" data-action="awc-ack">Acknowledge &amp; clear</button></div>
       </div>`;
     }
@@ -21182,7 +21755,7 @@ const rigSteps = [
       const result = await this._callWS({ type: "openreef/list_feed_sessions" });
       state.sessions = Array.isArray(result.sessions) ? result.sessions : [];
     } catch (err) {
-      state.error = err instanceof Error ? err.message : "Could not load feeds";
+      state.error = this._errorText(err, "Could not load feeds");
       state.sessions = [];
     } finally {
       state.loaded = true;
@@ -21205,7 +21778,7 @@ const rigSteps = [
       player.frames = Array.isArray(result.frames) ? result.frames : [];
       player.index = 0;
     } catch (err) {
-      this._error = err instanceof Error ? err.message : "Could not load this feed";
+      this._error = this._errorText(err, "Could not load this feed");
     } finally {
       player.loading = false;
       if (this._feedPlayer.sessionId === id) this._render();
@@ -21334,7 +21907,7 @@ const rigSteps = [
       await this._callWS({ type: "openreef/delete_feed_session", session_id: id });
       this._message = "Feed deleted";
     } catch (err) {
-      this._error = err instanceof Error ? err.message : "Could not delete feed";
+      this._error = this._errorText(err, "Could not delete feed");
     }
     this._stopFeedPlayer();
     if (this._feedPlayer.sessionId === id) {
@@ -22116,7 +22689,7 @@ const rigSteps = [
         const sum = this._cultures?.summary || {};
         const soak = sum.enrichment?.soak || {};
         if (soak.status === "done" || soak.status === "fading") {
-          push("cultures-soak", "Cultures", soak.status === "done" ? "Soak done — rinse and bottle the rotifers" : "The soak's warm window is spent",
+          push("cultures-soak", "Cultures", soak.status === "done" ? `Soak done — ${this._enrichGuide(sum.enrichment).rinse ? "rinse and bottle" : "bottle"} the rotifers` : "The soak's warm window is spent",
             soak.status === "done" ? `~${soak.hoursLeft} h of warm boost left before it fades.` : "Check viability and storage conditions; the elapsed timer cannot confirm live food.", "warning");
         } else if (sum.bottle?.boost?.status === "gutloaded") {
           push("cultures-boost", "Cultures", `Rotifer bottle: gut-loaded, ~${sum.bottle.boost.hoursLeft} h of boost left`, "Use promptly after checking activity; this is an estimated enrichment window.", "ok");
@@ -23264,7 +23837,7 @@ const rigSteps = [
       if (st.error && st.error === st.loadError) st.error = "";
       st.loadError = "";
     } catch (err) {
-      st.error = st.loadError = (err && err.message) || "Could not load the diary.";
+      st.error = st.loadError = this._errorText(err, "Could not load the diary.");
     } finally {
       st.at = Date.now();
       st.loading = false;
@@ -23281,7 +23854,7 @@ const rigSteps = [
       this._coralsErr = "";
       return true;
     } catch (err) {
-      this._coralsErr = (err && err.message) || "That did not go through.";
+      this._coralsErr = this._errorText(err, "That did not go through.");
       return false;
     } finally {
       this._render();
@@ -25009,7 +25582,7 @@ const rigSteps = [
       if (forCheckin && res?.url) (this._coralCheckinDraft || (this._coralCheckinDraft = {})).photoUrl = res.url;
       this._coralUploadState = "";
     } catch (err) {
-      this._coralUploadState = err?.message || "Upload failed — try a smaller photo";
+      this._coralUploadState = this._errorText(err, "Upload failed — try a smaller photo");
     }
     this._render();
   }
@@ -27401,7 +27974,7 @@ const rigSteps = [
       state.cameraLabel = result.cameraLabel || "";
       state.index = Math.max(0, this._timelapseViewFrames().length - 1);
     } catch (err) {
-      state.error = err instanceof Error ? err.message : "Could not load timelapse";
+      state.error = this._errorText(err, "Could not load timelapse");
       state.frames = [];
     } finally {
       state.loaded = true;
@@ -27601,7 +28174,7 @@ const rigSteps = [
       await this._callWS({ type: "openreef/capture_timelapse_frame" });
       this._message = "Timelapse frame captured";
     } catch (err) {
-      this._error = err instanceof Error ? err.message : "Could not capture a frame — check a camera is mapped and online";
+      this._error = this._errorText(err, "Could not capture a frame — check a camera is mapped and online");
     }
     await this._loadTimelapseFrames();
   }
@@ -27615,7 +28188,7 @@ const rigSteps = [
       await this._callWS({ type: "openreef/clear_timelapse" });
       this._message = "Timelapse cleared";
     } catch (err) {
-      this._error = err instanceof Error ? err.message : "Could not clear timelapse";
+      this._error = this._errorText(err, "Could not clear timelapse");
     }
     this._stopTimelapse();
     this._timelapse.index = 0;
@@ -27803,7 +28376,7 @@ const rigSteps = [
       this._recordActivity(`Manual ${status} captured`, "control");
       this._message = `Captured ${status} from ${result.record?.cameraLabel || "camera"}`;
     } catch (err) {
-      this._error = err instanceof Error ? err.message : "Could not capture — check a camera is mapped and online";
+      this._error = this._errorText(err, "Could not capture — check a camera is mapped and online");
     } finally {
       this._busy = false;
       this._render();
@@ -27820,7 +28393,7 @@ const rigSteps = [
       if (this._recordingFocus === id) this._recordingFocus = null;
       this._message = "Recording deleted";
     } catch (err) {
-      this._error = err instanceof Error ? err.message : "Could not delete recording";
+      this._error = this._errorText(err, "Could not delete recording");
     } finally {
       this._busy = false;
       this._render();
@@ -27965,7 +28538,6 @@ const rigSteps = [
     const mappedSensors = sensors.filter(([, sensor]) => sensor.entity_id).length;
     const armedEquipment = equipment.filter(([, item]) => item.armed).length;
     const mappedEnergy = this._energyTotalMappings().filter(([, energyKey]) => this._config.energy[energyKey]).length;
-    const noEnabledSensors = !sensors.length;
     const health = this._reefHealthScore(sensors, equipment, sensorAlerts, interlocks);
     // The headline, the counter and the list are ONE answer, so they are derived from
     // the list itself. They used to be computed in parallel from the raw inputs, and
@@ -27981,6 +28553,12 @@ const rigSteps = [
     const attentionCount = issueRows.filter((row) => row.severity === "critical" || row.severity === "warning").length;
     const attentionStatus = issueCritical ? "critical" : "warning";
     const status = issueCritical ? "Action needed" : attentionCount ? "Watch closely" : "All systems nominal";
+    // The sentence under the headline names six counts. Rows of any other kind
+    // (a job due, a bottle low, a stopped display wavemaker, an unmapped sensor)
+    // turn the headline too, so they are counted beside them: each sensor alert
+    // and interlock is one row, missing mappings share one, armed devices share one.
+    const namedRows = sensorAlerts.length + interlocks.length + (missing.length ? 1 : 0) + (armedUnavailable.length ? 1 : 0);
+    const otherRows = Math.max(0, attentionCount - namedRows);
     const cards = this._missionCards();
     const trust = this._trustCheckData();
     const dosing = this._dosingEnabled() ? this._dosingMissionState() : null;
@@ -28023,11 +28601,11 @@ const rigSteps = [
 
     return `
       <section class="stack">
-        <div class="hero ${sensorSummary.criticalCount || armedUnavailable.length ? "danger-border" : sensorSummary.warningCount || sensorSummary.contextCount || missing.length || noEnabledSensors || interlocks.length ? "warning-border" : "ok-border"}">
+        <div class="hero ${issueCritical ? "danger-border" : attentionCount ? "warning-border" : "ok-border"}">
           <div>
             <p class="eyebrow">Mission Control</p>
             <h2>${status}</h2>
-            <p>${sensorSummary.criticalCount} critical alert(s), ${sensorSummary.warningCount} warning(s), ${sensorSummary.contextCount} context warning(s), ${interlocks.length} interlock warning(s), ${missing.length} missing mapping(s), ${armedUnavailable.length} armed device issue(s).</p>
+            <p>${sensorSummary.criticalCount} critical alert(s), ${sensorSummary.warningCount} warning(s), ${sensorSummary.contextCount} context warning(s), ${interlocks.length} interlock warning(s), ${missing.length} missing mapping(s), ${armedUnavailable.length} armed device issue(s)${otherRows ? `, ${otherRows} more to check below` : ""}.</p>
           </div>
           <div class="actions">
             ${this._pulseEnabled() ? `<button class="secondary" data-action="open-pulse" title="Full-screen presentation mode">✨ Present</button>` : ""}
@@ -28495,10 +29073,13 @@ const rigSteps = [
     }
     const states = st?.summary?.shelf?.products || {};
     const products = this._config?.consumables?.products || {};
+    // The hatchery's and the rack's own entries are not saved products: the
+    // summary carries their names.
+    const live = st?.summary?.shelf?.live || {};
     const rows = [];
     Object.entries(states).forEach(([pid, s]) => {
       if (!s || typeof s !== "object") return;
-      const name = products[pid]?.name || pid;
+      const name = products[pid]?.name || live[pid]?.name || pid;
       if (s.empty) rows.push(["critical", `${name} is empty`, "Refill or replace the bottle before its next dose.", "nps"]);
       else if (s.expiry?.status === "expired") rows.push(["critical", `${name} has expired`, "Past its opened shelf life — replace it before the next dose.", "nps"]);
       else if (s.low) rows.push(["warning", `${name} running low`, `${s.percent != null ? `${Math.round(s.percent)}% left` : "Nearly out"}${s.daysUntilEmpty != null ? ` · ≈${s.daysUntilEmpty} days at the current rate` : ""} — time to reorder.`, "nps"]);
@@ -28884,7 +29465,7 @@ const rigSteps = [
     this._liveMarkOpen = false;
     this._render();
     this._persistConfigSilently().catch((err) => {
-      this._error = err instanceof Error ? err.message : "Could not save the mark";
+      this._error = this._errorText(err, "Could not save the mark");
       this._render();
     });
   }
@@ -28893,7 +29474,7 @@ const rigSteps = [
     if (this._config?.display) delete this._config.display.liveMarker;
     this._render();
     this._persistConfigSilently().catch((err) => {
-      this._error = err instanceof Error ? err.message : "Could not clear the mark";
+      this._error = this._errorText(err, "Could not clear the mark");
       this._render();
     });
   }
@@ -30125,7 +30706,7 @@ const rigSteps = [
       state.status = await this._callWS({ type: "openreef/heater_health" });
       state.error = "";
     } catch (err) {
-      state.error = err?.message || "Could not load heater monitoring";
+      state.error = this._errorText(err, "Could not load heater monitoring");
     } finally {
       state.loading = false;
       this._render();
@@ -30148,7 +30729,7 @@ const rigSteps = [
       this._message = action === "identify" ? "Power pattern identified. Learning continues automatically." :
         action === "acknowledge" ? "Noted. The reference is preserved and monitoring continues." : "New learning period started. The previous reference is retained.";
     } catch (err) {
-      state.error = err?.message || "Could not update heater monitoring";
+      state.error = this._errorText(err, "Could not update heater monitoring");
     } finally {
       state.responding = false;
       this._render();
@@ -31375,7 +31956,7 @@ const rigSteps = [
           : `High — dilute with about ${c.diluteLitres} L of RODI and retest.`;
       }
     } catch (err) {
-      this._mixingMessage = "Failed: " + (err instanceof Error ? err.message : err);
+      this._mixingMessage = "Failed: " + this._errorText(err);
     }
     this._busy = false;
     this._render();
@@ -31526,7 +32107,7 @@ const rigSteps = [
     const diagramCard = `
       <article class="panel stack" id="or-mixing-live">
         <div class="section-head"><div><p class="eyebrow">Live view</p><h3>${this._escape(this._mixingStatusLabel(status))}</h3></div></div>
-        ${this._mixingDiagramSvg(mix, batch, levels, rodi)}
+        ${this._mixingDiagramSvg(mix, batch, levels, rodi, !!sum?.lowWater)}
         <small class="awc-hint">Levels are estimates moved by confirmed events — bind level sensors in settings when the hardware lands and the picture goes real.</small>
         <details>
           <summary class="hint">Correct the levels</summary>
@@ -31549,7 +32130,7 @@ const rigSteps = [
     // and the reference guide. Hero cards up top jump to each section.
     return `<section class="stack">
       ${head}${notices}
-      ${this._mixingHeroCards(mix, batch, levels, rodi, status)}
+      ${this._mixingHeroCards(mix, batch, levels, rodi, status, sum?.lowWater)}
       ${diagramCard}
       ${this._mixingRodiCard(mix, rodi, batch, levels)}
       ${this._mixingTransferCard(mix, status, contents, vesselL, levels)}
@@ -31593,7 +32174,7 @@ const rigSteps = [
   // order the water travels — unit → store → vessel → the unit's health.
   // Every number is the summary's own (the panel never invents a reading);
   // each card scrolls to the section where the matching controls live.
-  _mixingHeroCards(mix, batch, levels, rodi, status) {
+  _mixingHeroCards(mix, batch, levels, rodi, status, lowWater = null) {
     const dual = (mix.layout || "dual") !== "single";
     const contents = batch.contents || levels?.mix?.contents || "empty";
     const vesselL = Number(levels?.mix?.litres) || 0;
@@ -31665,6 +32246,10 @@ const rigSteps = [
       vesselValue = "Fault";
       vesselDetail = "The run stopped itself — check the activity log";
       vesselStatus = "critical";
+    }
+    if (lowWater && vesselL > 0) {
+      vesselDetail = `Below your lowest level of ${this._litresToTheHundredth(lowWater.lowestLitres)} L — pumps and heater off`;
+      vesselStatus = "warning";
     }
     cards.push(this._missionSummaryCard("Mix vessel", vesselValue, vesselDetail,
       vesselStatus, "mixing", { scroll: "or-mixing-vessel" }));
@@ -31758,6 +32343,15 @@ const rigSteps = [
       </div>`;
 
     const fresh = Number(levels?.mix?.freshLitres) || 0;
+    // Too little water for the pumps and heater (the backend's verdict): said
+    // once, up here, and nothing below offers to start them.
+    const low = vesselL > 0 ? sum?.lowWater || null : null;
+    const lowNotice = !low ? "" : `
+        <div class="notice warning-notice" data-mixing-low><strong>Too little water to run the pumps or heater.</strong>
+          The vessel holds ${this._litresToTheHundredth(low.litres)} L and your lowest level is ${this._litresToTheHundredth(low.lowestLitres)} L, so OpenReef keeps them off.
+          ${status === "heating" ? "The heater comes back on once there is enough, unless Home Assistant has restarted since."
+            : status === "salting" ? "The pumps come back on once there is enough. The mix time keeps counting meanwhile." : ""}
+          If the vessel holds more than that, correct its level.</div>`;
     const statusDetail = status === "idle"
       ? (contents === "rodi" && vesselL > 0
         ? `${this._format(vesselL, 1)} L of RODI water in the vessel — mix whenever you're ready. It keeps.`
@@ -31828,17 +32422,17 @@ const rigSteps = [
     if (status === "idle") {
       // Plain RODI mixes; standing saltwater with no run behind it (a top-up,
       // or an unfinished batch) is salted BACK — the same run, a smaller dose.
-      const canMix = (contents === "rodi" || contents === "salt") && vesselL > 0;
+      const canMix = (contents === "rodi" || contents === "salt") && vesselL > 0 && !low;
       controls = `
         <div class="button-row">
           ${canMix ? `<button class="primary" data-action="mixing-start" ${disabled}>${contents === "salt" ? "Salt & mix" : "Start mixing"} ${this._format(vesselL, 1)} L</button>` : ""}
           ${contents === "salt" && vesselL > 0 ? abortBtn : ""}
         </div>
-        ${canMix ? "" : `<small class="awc-hint">${dual
+        ${canMix || low ? "" : `<small class="awc-hint">${dual
           ? "Move RODI across on the transfer card above — mixing unlocks once the vessel holds water."
           : "Fill the vessel from the RODI unit above — mixing unlocks once it holds water."}</small>`}`;
     } else if (status === "heating") {
-      controls = `<div class="button-row"><button class="primary" data-action="mixing-advance" ${disabled}>At temperature →</button>${abortBtn}</div>`;
+      controls = `<div class="button-row"><button class="primary" data-action="mixing-advance" ${low ? "disabled" : disabled}>At temperature →</button>${abortBtn}</div>`;
     } else if (status === "salting") {
       controls = `
         <div class="mini-grid">${salinityField("Measured salinity")}</div>
@@ -31874,6 +32468,8 @@ const rigSteps = [
         // Manual or scheduled, the burst says how long it has left (backend clock).
         const left = Number(batch.stirMinutesLeft);
         text = `Stirring now — the pumps are running their burst${Number.isFinite(left) && left > 0 ? `, about ${this._format(left, 0)} min left` : ""}.`;
+      } else if (low) {
+        text = "No stirring while the vessel is below your lowest level.";
       } else if (everyH <= 0) {
         text = `Storage circulation is off (set a cadence in settings to keep the batch stirred) — Mix now still runs the pumps for ${forMin} min.`;
       } else {
@@ -31887,7 +32483,7 @@ const rigSteps = [
       }
       // Mix now (doc §35): the same burst the schedule runs, on demand — and
       // the schedule re-times from it. Steps aside while the pumps already run.
-      const stirBtn = batch.circulating ? ""
+      const stirBtn = batch.circulating || low ? ""
         : `<button class="secondary compact-button" data-action="mixing-stir-now" ${disabled}>Mix now</button>`;
       circulationLine = `
         <div class="button-row" style="align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
@@ -31904,6 +32500,7 @@ const rigSteps = [
         </div>
         ${rail}
         <p class="muted">${this._escape(statusDetail)}</p>
+        ${lowNotice}
         ${doseLine ? `<p class="muted" data-mixing-vessel-dose>${doseLine}</p>` : ""}
         ${circulationLine}
         ${controls}
@@ -32204,7 +32801,7 @@ const rigSteps = [
   // conditional classes. Dual layout = RODI store + gravity line + mix vessel;
   // single = the one vessel. Nothing here ever invents a reading: unknown
   // percentages draw an empty vessel and say so.
-  _mixingDiagramSvg(mix, batch, levels, rodi) {
+  _mixingDiagramSvg(mix, batch, levels, rodi, lowWater = false) {
     const status = batch?.status || "idle";
     const dual = (mix.layout || "dual") !== "single";
     // RODI runs drive the water animation now (fills are draws, doc §15):
@@ -32222,7 +32819,8 @@ const rigSteps = [
     const salting = status === "salting";
     // A storing batch's scheduled burst spins the same impellers (the flag is
     // the backend's clock, never a guess) — but only salting gets salt snow.
-    const stirring = salting || !!batch?.circulating;
+    // Below the lowest level nothing turns and nothing glows: it is all off.
+    const stirring = (salting || !!batch?.circulating) && !lowWater;
     const heatOn = !!mix.heat?.enabled;
     const rodiPct = Math.max(0, Math.min(100, Number(levels?.rodi?.percent) || 0));
     const mixPct = Math.max(0, Math.min(100, Number(levels?.mix?.percent) || 0));
@@ -32233,6 +32831,9 @@ const rigSteps = [
     const mixX = dual ? 252 : 156;
     const rodiFillH = 120 * rodiPct / 100, rodiFillY = 216 - rodiFillH;
     const mixFillH = 120 * mixPct / 100, mixFillY = 216 - mixFillH;
+    const lowestL = Number(mix.vessels?.mix?.lowestLitres) || 0;
+    const mixVolumeL = Number(mix.vessels?.mix?.volumeLitres) || 0;
+    const lowestY = lowestL > 0 && mixVolumeL > 0 ? 216 - 120 * Math.min(1, lowestL / mixVolumeL) : null;
     const feedTargetX = dual ? 80 : mixX + 54;
     const feedPath = `M 18 40 H ${feedTargetX} V 92`;
     const transferPath = `M 126 168 H ${mixX}`;
@@ -32301,14 +32902,16 @@ const rigSteps = [
           <rect x="${mixX}" y="96" width="108" height="120" rx="6" fill="rgba(255,255,255,0.04)" stroke="${ready ? "#66bb6a" : "#455a64"}" stroke-width="2"></rect>
           <g clip-path="url(#mixVesselClip)">
             <rect x="${mixX}" y="${mixFillY}" width="108" height="${mixFillH}" fill="url(#${(levels?.mix?.contents || batch?.contents) === "salt" ? "mixSalt" : "mixRodi"})" opacity="0.8" style="transition:y .4s ease,height .4s ease;"></rect>
-            ${salting ? [0, 1, 2, 3].map((i) => `<circle cx="${mixX + 22 + i * 22}" cy="${104 + (i % 2) * 10}" r="2" fill="#eceff1" class="mix-snow" style="animation-delay:${i * 0.4}s;"></circle>`).join("") : ""}
+            ${salting && !lowWater ? [0, 1, 2, 3].map((i) => `<circle cx="${mixX + 22 + i * 22}" cy="${104 + (i % 2) * 10}" r="2" fill="#eceff1" class="mix-snow" style="animation-delay:${i * 0.4}s;"></circle>`).join("") : ""}
           </g>
           ${heatOn ? `
           <g data-action="tab" data-id="settings" data-section="mixing" data-scroll="or-section-mixing" style="cursor:pointer;">
             <title>Heater — tap for settings</title>
             <rect x="${mixX + 92}" y="130" width="7" height="70" rx="3" fill="#4e342e" stroke="#8d6e63" stroke-width="1.5"></rect>
-            ${heating ? `<rect x="${mixX + 92}" y="130" width="7" height="70" rx="3" fill="#ff7043" class="mix-glow"></rect>` : ""}
+            ${heating && !lowWater ? `<rect x="${mixX + 92}" y="130" width="7" height="70" rx="3" fill="#ff7043" class="mix-glow"></rect>` : ""}
           </g>` : ""}
+          ${lowestY === null ? "" : `<g><title>Lowest level for the pumps and heater: ${this._format(lowestL, 1)} L</title>
+            <path d="M ${mixX + 3} ${lowestY} H ${mixX + 105}" stroke="${lowWater ? "#ffb74d" : "#cfd8dc"}" stroke-width="1.5" stroke-dasharray="4 4" opacity="0.8" data-mixing-lowest></path></g>`}
           ${impeller(mixX + 24, stirring)}
           ${impeller(mixX + 54, stirring)}
           <text x="${mixX + 54}" y="232" text-anchor="middle" font-size="10" fill="#b0bec5">${dual ? "Mix vessel" : "The vessel"} ${levels?.mix ? `${this._format(levels.mix.litres, 1)}L` : "—"}</text>
@@ -32364,7 +32967,9 @@ const rigSteps = [
       <div class="mini-grid">
         ${dual ? `<label>RODI store volume (L)<input type="number" min="0" step="1" data-scope="mixing-vessel" data-id="rodi" data-field="volumeLitres" value="${Number(vessels.rodi?.volumeLitres) || 0}"></label>` : ""}
         <label>${dual ? "Mix vessel" : "Vessel"} volume (L)<input type="number" min="0" step="1" data-scope="mixing-vessel" data-id="mix" data-field="volumeLitres" value="${Number(vessels.mix?.volumeLitres) || 0}"></label>
+        <label>Lowest level for pumps &amp; heater (L, 0 = off)<input type="number" min="0" step="0.5" data-scope="mixing-vessel" data-id="mix" data-field="lowestLitres" value="${Number(vessels.mix?.lowestLitres) || 0}"></label>
       </div>
+      <small class="awc-hint">The lowest level stops the mixing pumps and heater running dry. While the ${dual ? "mix vessel" : "vessel"} holds less than that, OpenReef won't start them, and it switches them off if the level drops below it. Set it a little above the pumps' intakes and the top of the heater. It goes by the litres OpenReef has counted, so keep the level on the tab right.</small>
       <div class="mini-grid">
         ${dual ? `<label>RODI level sensor (optional)${this._awcEntitySelect("mixing-vessel", `data-id="rodi"`, "levelSensorEntity", vessels.rodi?.levelSensorEntity || "", "sensor")}</label>` : ""}
         <label>${dual ? "Mix vessel" : "Vessel"} level sensor (optional)${this._awcEntitySelect("mixing-vessel", `data-id="mix"`, "levelSensorEntity", vessels.mix?.levelSensorEntity || "", "sensor")}</label>
@@ -32483,7 +33088,7 @@ const rigSteps = [
         sections: () => [this._cameraSettings(), this._captureSettings(), this._timelapseSettings(), this._feedWatchSettings(), this._visionSettings()] },
       { id: "system", label: "Safety & system", icon: "🛡️",
         sections: () => [this._equipmentSettings(), this._modePreviewSettings(), this._alertsSettings(), this._interlockSettings(),
-          this._energySettings(), this._systemCheckSettings(), this._backupRestoreSettings()] },
+          this._energySettings(), this._smallScreensSettings(), this._systemCheckSettings(), this._backupRestoreSettings()] },
     ];
   }
 
@@ -32551,7 +33156,7 @@ const rigSteps = [
       st.status = await this._callWS({ type: "openreef/cooling_status" });
       st.error = "";
     } catch (err) {
-      st.error = err?.message || "Could not load cooling headroom";
+      st.error = this._errorText(err, "Could not load cooling headroom");
     } finally {
       st.at = Date.now();
       st.loading = false;
@@ -32634,7 +33239,7 @@ const rigSteps = [
       this._message = action === "resume" ? `Hold cleared — the plan has the ${label} again.`
         : `${label[0].toUpperCase()}${label.slice(1)} switched ${action === "run" ? "on" : "off"}.`;
     } catch (err) {
-      this._error = err?.message || `Could not switch the ${label}`;
+      this._error = this._errorText(err, `Could not switch the ${label}`);
     }
     this._loadCoolingStatus(true);
   }
@@ -32978,7 +33583,8 @@ const rigSteps = [
         <label>Hatchery temp sensor (optional)<input data-scope="nps-hatchery" data-field="tempEntity" value="${this._escape(npsCfg.hatchery?.tempEntity || "")}" placeholder="sensor.hatchery_temperature"></label>
       </div>
       <small class="awc-hint">Use a water-temperature sensor where possible. 25–28 °C is a common hatching range. The 8% per degree model is an uncalibrated planning heuristic, not a validated biological equation; confirm hatch-out and use your product’s instructions.</small>
-      ${this._howItWorks("hatchery-enrichment", `<p><strong>Enrichment</strong> — "Enrich brine" starts a soak in the loaded holding container. Select the dose and duration for your product and nauplii density. Selcon’s manufacturer gives 1–12 h with aeration; 12 h is this app’s default. The 12 h warm / 48 h cold post-soak windows are planning limits, not guarantees of DHA retention or viability.</p><p><strong>First dose at +hours</strong> — instar I cannot feed; enrichment uptake starts at instar II, often several hours after hatching. This reminder counts from loading, which may happen well after hatch-out. Confirm the feeding stage; 0 means the batch can already feed. Cold storage delays development, so elapsed wall time alone cannot confirm readiness. A live-algae enrichment (ReefPhyto's Rotifer &amp; Artemia Enrichment) goes in with freshly hatched nauplii and needs 6–12 h — set 0 here, or tap "Dose now" on a holding soak; an oil emulsion should wait for the molt.</p>`)}
+      ${this._howItWorks("hatchery-enrichment", `<p><strong>Enrichment</strong> — "Enrich brine" starts a soak in the loaded holding container. Select the dose and duration for your product and nauplii density. Selcon’s manufacturer gives 1–12 h with aeration; 12 h is this app’s default. The 12 h warm / 48 h cold post-soak windows are planning limits, not guarantees of DHA retention or viability.</p><p><strong>First dose at +hours</strong> — instar I cannot feed; enrichment uptake starts at instar II, often several hours after hatching. This reminder counts from loading, which may happen well after hatch-out. Confirm the feeding stage; 0 means the batch can already feed. Cold storage delays development, so elapsed wall time alone cannot confirm readiness. Products differ: to dose before the planned hour set 0 here, or tap "Dose now" on a holding soak; an oil emulsion should wait for the molt. Reefphyto's Rotifer &amp; Artemia Enrichment page allows 4–6 h for Artemia and says not to rinse before feeding.</p>`)}
+      ${this._enrichGuideHint(this._enrichGuideFor(npsCfg.hatchery?.enrichment?.productId, "artemia"), "Artemia", npsCfg.hatchery?.enrichment?.hours ?? 12)}
       <div class="mini-grid">
         <label>Soak time (hours)<input type="number" min="1" max="36" data-scope="nps-enrichment" data-field="hours" value="${this._escape(String(npsCfg.hatchery?.enrichment?.hours ?? 12))}"></label>
         <label>Dose (ml)<input type="number" min="0.5" max="50" step="0.5" data-scope="nps-enrichment" data-field="doseMl" value="${this._escape(String(npsCfg.hatchery?.enrichment?.doseMl ?? 1))}"></label>
@@ -33160,6 +33766,111 @@ const rigSteps = [
       "Feeding non-photosynthetic corals: species, the brine feed-exchange, the feed truce, food pumps and the bottle shelf.",
       body,
     );
+  }
+
+  // The keys small screens connect with (docs/small-screens.md). Administrators only.
+  _smallScreensSettings() {
+    const state = this._smallScreens;
+    const admin = this._hass?.user?.is_admin !== false;
+    if (admin && this._settingsSectionOpen("small-screens")) this._loadSmallScreens();
+    const made = state.made;
+    const full = (state.list || []).length >= state.max;
+    const list = !state.list ? (state.error ? "" : `<p class="muted">Loading…</p>`)
+      : !state.list.length ? `<p class="muted">No screens yet.</p>`
+      : state.list.map((screen) => `
+        <div class="small-screen-row">
+          <div>
+            <strong>${this._escape(screen.name)}</strong>
+            <small>Made ${this._escape(this._formatActivityTime(screen.madeAt))} · ${screen.usedAt ? `last used ${this._escape(this._formatActivityTime(screen.usedAt))}` : "not used yet"}</small>
+          </div>
+          <button class="danger-text compact-button" data-action="small-screen-remove" data-id="${this._escape(screen.id)}" aria-label="Remove ${this._escape(screen.name)}" ${state.busy ? "disabled" : ""}>Remove</button>
+        </div>`).join("");
+    const add = made ? `
+        <div class="small-screen-made" role="status">
+          <strong>Key for ${this._escape(made.name)}</strong>
+          <code class="small-screen-key">${this._escape(made.key)}</code>
+          <p>Copy it to the screen now. OpenReef won't show it again.</p>
+          <div class="button-row">
+            <button class="primary" data-action="small-screen-copy">${state.copied ? "Copied" : "Copy key"}</button>
+            <button class="secondary" data-action="small-screen-done">Done</button>
+          </div>
+        </div>`
+      : full ? `<p class="muted">You can have ${state.max} screens. Remove one to add another.</p>` : `
+        <label class="small-screen-add">Name of the screen
+          <input type="text" maxlength="40" data-small-screen-name value="${this._escape(state.name)}" placeholder="Desk clock" autocomplete="off">
+        </label>
+        <div class="button-row"><button class="primary" data-action="small-screen-make" ${state.busy || !state.list ? "disabled" : ""}>Make a key</button></div>`;
+    return this._settingsPanel(
+      "small-screens",
+      "Small screens",
+      "A key for a small screen by the tank or on a desk.",
+      `
+      <section class="mapping-section small-screens">
+        <p>A key lets a small screen look at your tank, tick off jobs and save test results. It can't switch anything or change a setting.</p>
+        ${admin ? `
+        ${state.error ? `<div class="notice error" role="alert">${this._escape(state.error)}</div>` : ""}
+        ${list}
+        ${add}
+        <small class="awc-hint">Lost a screen? Remove it here and its key stops working at once.</small>` : `<p class="muted">Only a Home Assistant administrator can add or remove small screens.</p>`}
+      </section>`,
+    );
+  }
+
+  async _smallScreensCall(payload) {
+    const state = this._smallScreens;
+    if (state.busy) return null;
+    state.busy = true;
+    try {
+      const result = await this._callWS(payload);
+      state.error = "";
+      return result;
+    } catch (err) {
+      state.error = this._errorText(err, "OpenReef couldn't do that.");
+      return null;
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  async _loadSmallScreens(force = false) {
+    const state = this._smallScreens;
+    if (!this._hass || state.busy || (!force && Date.now() - state.at < 60000)) return;
+    state.at = Date.now();
+    const result = await this._smallScreensCall({ type: "openreef/small_screens_list" });
+    if (result) Object.assign(state, { list: result.screens, max: result.max });
+    if (!this._isEditingFormControl()) this._render();
+  }
+
+  async _smallScreenMake() {
+    const state = this._smallScreens;
+    const name = state.name.trim();
+    if (!name) state.error = "Give the screen a name first.";
+    else {
+      const result = await this._smallScreensCall({ type: "openreef/small_screens_create", name });
+      if (result) {
+        Object.assign(state, { made: { name: result.screen.name, key: result.key }, copied: false, name: "" });
+        state.list = [...(state.list || []), result.screen];
+      }
+    }
+    this._render();
+  }
+
+  async _smallScreenCopy() {
+    if (!this._smallScreens.made) return;
+    await this._copyText(this._smallScreens.made.key, "Key copied", "Couldn't copy the key. Select it and copy it yourself.");
+    this._smallScreens.copied = !this._error;
+    this._render();
+  }
+
+  async _smallScreenRemove(id) {
+    const state = this._smallScreens;
+    const screen = (state.list || []).find((item) => item.id === id);
+    if (!screen || !window.confirm(`Remove ${screen.name}? Its key stops working at once.`)) return;
+    if (await this._smallScreensCall({ type: "openreef/small_screens_remove", screenId: id })) {
+      state.list = state.list.filter((item) => item.id !== id);
+      if (state.made?.name === screen.name) state.made = null;
+    }
+    this._render();
   }
 
   _backupRestoreSettings() {
@@ -33676,6 +34387,7 @@ const rigSteps = [
           ${this._missionSummaryCard("Due now", String(due), due ? "need doing soon" : "all caught up", due ? (overdue ? "critical" : "warning") : "ok", "maintenance")}
           ${this._missionSummaryCard("Overdue", String(overdue), overdue ? "past their window" : "none overdue", overdue ? "critical" : "ok", "maintenance")}
         </div>
+        ${this._maintenanceNoticeMarkup()}
         ${enabledTasks.length ? this._maintenanceViewSwitch() : ""}
         ${enabledTasks.length
           ? this._maintenanceViewBody()
@@ -34518,7 +35230,7 @@ const rigSteps = [
                   ${entry.notes ? `<small>${this._escape(entry.notes)}</small>` : ""}
                   ${entry.newWater ? `<small>New water: ${this._escape(this._maintenanceNewWaterText(entry.newWater))}</small>` : ""}
                 </div>
-                <button class="danger-text compact-button" data-action="delete-completion" data-id="${this._escape(id)}" data-entry="${this._escape(entry.id)}">Delete</button>
+                ${entry.source ? "" : `<button class="danger-text compact-button" data-action="take-back-completion" data-entry="${this._escape(entry.id)}">Delete</button>`}
               </div>`;
       }).join("");
       const totalParts = [];
@@ -34772,7 +35484,7 @@ const rigSteps = [
     if (timestamp === null) return;
     this._error = "";
     const entry = {
-      id: `${id}:${timestamp}:${config.completions[id].length}`,
+      id: this._completionId(id, timestamp),
       timestamp,
       notes: "",
     };
@@ -34806,6 +35518,44 @@ const rigSteps = [
     this._recordActivity(`Maintenance done: ${task.label}${volumeNote}`, "control");
     this._render();
     await this._persistConfigSilently();
+    const drawn = this._maintenanceCompletions(id).find((row) => row?.id === entry.id)?.draw?.litres;
+    this._maintenanceNotify(`${task.label}${volumeNote} logged.${drawn ? ` ${this._maintenanceVolNum(drawn)} L came out of the mix vessel.` : ""}`, entry.id);
+  }
+
+  _completionId(id, timestamp) {
+    return `${id.slice(0, 48)}:${timestamp}:${Math.random().toString(36).slice(2, 12)}`;
+  }
+
+  // What just happened to a logged job, with Undo while it can still be a slip.
+  _maintenanceNotify(text, undo = "") {
+    clearTimeout(this._maintenanceNoticeTimer);
+    this._maintenanceNotice = text ? { text, undo } : null;
+    if (text) {
+      this._maintenanceNoticeTimer = setTimeout(() => {
+        this._maintenanceNotice = null;
+        if (!this._isEditingFormControl()) this._render();
+      }, 120000);
+      if (typeof this._maintenanceNoticeTimer?.unref === "function") this._maintenanceNoticeTimer.unref();
+    }
+    this._render();
+  }
+
+  _maintenanceNoticeMarkup() {
+    const notice = this._maintenanceNotice;
+    if (!notice) return "";
+    return `<div class="notice info-notice feed-overview-head maint-notice" role="status"><span>${this._escape(notice.text)}</span><div class="button-row">${notice.undo ? `<button class="secondary compact-button" data-action="take-back-completion" data-entry="${this._escape(notice.undo)}">Undo</button>` : ""}<button class="secondary compact-button" data-action="maintenance-notice-dismiss">Dismiss</button></div></div>`;
+  }
+
+  // These taps save themselves. Draw the page again once the save has landed,
+  // or it goes on saying "Unsaved changes" until something else redraws it.
+  async _persistAndRedraw() {
+    await this._persistConfigSilently();
+    if (this.shadowRoot && this._isEditingFormControl()) {
+      // A redraw would blur the field being typed in. Take the bar away in place.
+      this.shadowRoot.querySelector(".dirty-bar")?.remove();
+      return;
+    }
+    this._render();
   }
 
   // Skip this occurrence: log a (non-counting) skip entry + snooze past the next
@@ -34816,7 +35566,7 @@ const rigSteps = [
     if (!Array.isArray(config.completions[id])) config.completions[id] = [];
     const timestamp = new Date().toISOString();
     config.completions[id].unshift({
-      id: `${id}:${timestamp}:${config.completions[id].length}`,
+      id: this._completionId(id, timestamp),
       timestamp,
       notes: "Skipped",
       skipped: true,
@@ -34832,7 +35582,7 @@ const rigSteps = [
     this._setDirty(true);
     this._recordActivity(`Maintenance skipped: ${task.label}`, "warning");
     this._render();
-    await this._persistConfigSilently();
+    await this._persistAndRedraw();
   }
 
   async _snoozeTask(id, days) {
@@ -34843,7 +35593,7 @@ const rigSteps = [
     this._setDirty(true);
     this._recordActivity(`Maintenance snoozed ${span}d: ${task.label}`);
     this._render();
-    await this._persistConfigSilently();
+    await this._persistAndRedraw();
   }
 
   async _resumeTask(id) {
@@ -34853,18 +35603,31 @@ const rigSteps = [
     this._setDirty(true);
     this._recordActivity(`Maintenance resumed: ${task.label}`);
     this._render();
-    await this._persistConfigSilently();
+    await this._persistAndRedraw();
   }
 
-  async _deleteCompletion(id, entryId) {
-    const config = this._maintenanceConfig();
-    const list = config.completions[id];
-    if (Array.isArray(list)) {
-      config.completions[id] = list.filter((entry) => (entry?.id || "") !== entryId);
+  // Delete and Undo. The integration takes the job out and returns its litres;
+  // Settings edits still waiting to be saved stay as they are.
+  async _takeBackCompletion(entryId) {
+    let text = "Job taken back.";
+    if (!this._nps?.demo) {
+      try {
+        const reply = await this._callWS({ type: "openreef/maintenance_take_back", entryId });
+        text = reply.result.message;
+        this._error = "";
+        if (!this._configDirty) this._config = reply.config;
+      } catch (err) {
+        this._error = this._errorText(err, "Could not take that job back.");
+        this._render();
+        return;
+      }
     }
-    this._setDirty(true);
-    this._render();
-    await this._persistConfigSilently();
+    const { completions } = this._maintenanceConfig();
+    for (const [id, list] of Object.entries(completions)) {
+      if (Array.isArray(list)) completions[id] = list.filter((entry) => entry?.id !== entryId);
+    }
+    if (this._hass && this._mixingEnabled()) this._mixingLoadSummary(true);
+    this._maintenanceNotify(text);
   }
 
   async _addMaintenanceTask(label) {
@@ -34877,7 +35640,7 @@ const rigSteps = [
     this._setDirty(true);
     this._recordActivity(`Added maintenance task: ${label || "Task"}`);
     this._render();
-    await this._persistConfigSilently();
+    await this._persistAndRedraw();
   }
 
   async _removeMaintenanceTask(id) {
@@ -34890,7 +35653,7 @@ const rigSteps = [
     this._setDirty(true);
     this._recordActivity(`Removed maintenance task: ${label}`, "warning");
     this._render();
-    await this._persistConfigSilently();
+    await this._persistAndRedraw();
   }
 
   async _loadSuggestedTasks() {
@@ -34914,7 +35677,7 @@ const rigSteps = [
     this._setDirty(true);
     this._recordActivity(added ? `Loaded ${added} suggested maintenance task(s)` : "Suggested maintenance tasks already present");
     this._render();
-    await this._persistConfigSilently();
+    await this._persistAndRedraw();
   }
 
   _pulseSettings(forceOpen = false) {
@@ -35651,7 +36414,7 @@ const rigSteps = [
           </div>
           <button class="primary compact-button" data-action="add-custom-mode">+ Custom mode</button>
         </div>
-        <div class="grid two">
+        <div class="grid mode-editors">
           ${modeIds.map((modeId) => this._modePreviewEditor(modeId, equipment)).join("")}
         </div>
         ${this._modeScheduleSettings()}
@@ -37047,6 +37810,21 @@ ${parts.buttons}
           --openreef-accent: ${accent};
           --openreef-accent-soft: ${accent}24;
           --openreef-accent-border: ${accent}88;
+          /* A phone's clock strip, its home bar and, sideways, its cutout.
+             Home Assistant hands its pages the phone app's figures; env() is
+             behind them for a plain browser. Every full-screen layer, window
+             and pinned bar reads these four, and nothing else reads the phone. */
+          --or-safe-top: var(--safe-area-inset-top, env(safe-area-inset-top, 0px));
+          --or-safe-right: var(--safe-area-inset-right, env(safe-area-inset-right, 0px));
+          --or-safe-bottom: var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px));
+          --or-safe-left: var(--safe-area-inset-left, env(safe-area-inset-left, 0px));
+          /* What the page itself still has to leave: newer Home Assistants
+             pad a custom panel by the strips, older ones do not, and
+             _measureHeldRoom says how much room the container already keeps. */
+          --or-gap-top: max(0px, var(--or-safe-top) - var(--or-held-top, 0px));
+          --or-gap-right: max(0px, var(--or-safe-right) - var(--or-held-right, 0px));
+          --or-gap-bottom: max(0px, var(--or-safe-bottom) - var(--or-held-bottom, 0px));
+          --or-gap-left: max(0px, var(--or-safe-left) - var(--or-held-left, 0px));
           display: block;
           min-height: 100vh;
           background: #07111a;
@@ -37062,7 +37840,11 @@ ${parts.buttons}
         /* --or-page-pad is the page gutter, exposed as a variable so the phone
            nav rail can bleed to the screen edges at whatever the current
            breakpoint's padding happens to be. */
-        .page { --or-page-pad: 24px; min-height: 100vh; padding: var(--or-page-pad); background: radial-gradient(circle at 20% 0%, var(--openreef-accent-soft), transparent 28%), #07111a; }
+        .page { --or-page-pad: 24px; min-height: 100vh; padding: calc(var(--or-page-pad) + var(--or-gap-top)) calc(var(--or-page-pad) + var(--or-gap-right)) calc(var(--or-page-pad) + var(--or-gap-bottom)) calc(var(--or-page-pad) + var(--or-gap-left)); background: radial-gradient(circle at 20% 0%, var(--openreef-accent-soft), transparent 28%), #07111a; }
+        /* The page scrolls under the clock strip. This band, in the colour
+           Home Assistant gives the strip, keeps words out from behind the
+           clock; it has no height on a screen with no strip. */
+        .page::before { content: ""; position: fixed; top: 0; left: var(--or-held-left, 0px); right: 0; height: var(--or-safe-top); background: var(--primary-background-color, #07111a); z-index: 8; pointer-events: none; }
         .topbar, .hero, .panel, .stat, .wizard { border: 1px solid #24364a; background: #121f2f; border-radius: 8px; }
         .topbar { display: flex; justify-content: space-between; gap: 16px; align-items: center; padding: 22px; margin-bottom: 18px; }
         h1, h2, h3, h4, p { margin: 0; }
@@ -37280,7 +38062,7 @@ ${parts.buttons}
         .notice.warning-notice { color: #fde68a; border-color: #a16207; background: #2f2614; }
         .notice.danger-notice { color: #fecaca; border-color: #ef4444; background: #2b171c; }
         .notice.compact-notice { margin-bottom: 0; }
-        .notice.dirty-bar { position: sticky; top: 0; z-index: 30; display: flex;
+        .notice.dirty-bar { position: sticky; top: var(--or-safe-top); z-index: 30; display: flex;
           align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
           color: #fde68a; border-color: #a16207; background: #2f2614;
           box-shadow: 0 6px 16px rgba(0, 0, 0, 0.45); }
@@ -37318,7 +38100,7 @@ ${parts.buttons}
         .cooling-cell.thin { color: #facc15; font-weight: 600; }
         .cooling-cell.weak { color: #fb923c; font-weight: 600; }
         .cooling-cell.dead, .cooling-cell.reversed { color: #f87171; font-weight: 600; }
-        .settings-jump { display: flex; flex-wrap: wrap; gap: 6px; position: sticky; top: 0; z-index: 2; padding: 8px 0; background: var(--openreef-bg, #0a1420); }
+        .settings-jump { display: flex; flex-wrap: wrap; gap: 6px; position: sticky; top: var(--or-safe-top); z-index: 2; padding: 8px 0; background: var(--openreef-bg, #0a1420); }
         .settings-group { display: grid; gap: 12px; scroll-margin-top: 56px; }
         .settings-group-head { margin: 14px 0 0; font-size: 13px; letter-spacing: .08em; text-transform: uppercase; color: #8da2ba; display: flex; align-items: center; gap: 8px; }
         .settings-group-head span { font-size: 15px; }
@@ -37450,7 +38232,7 @@ ${parts.buttons}
         .manual-entry-panel { border-color: var(--openreef-accent-border); background: linear-gradient(180deg, var(--openreef-accent-soft), rgba(18, 31, 47, .96)); }
         .manual-entry-grid { display: grid; grid-template-columns: minmax(150px, .8fr) minmax(130px, .5fr) minmax(110px, .45fr) minmax(180px, .8fr) minmax(140px, .6fr) minmax(220px, 1fr) auto; gap: 12px; align-items: end; }
         .manual-session-grid { display: grid; grid-template-columns: minmax(180px, .45fr) minmax(260px, 1fr); gap: 12px; align-items: end; }
-        .manual-batch-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 10px; }
+        .manual-batch-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: 10px; }
         .manual-batch-row { border: 1px solid #24364a; border-radius: 8px; background: rgba(11, 23, 36, .72); padding: 10px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(92px, .45fr) minmax(116px, .55fr); gap: 10px; align-items: center; }
         .manual-batch-row.has-unit { grid-template-columns: minmax(0, 1fr) minmax(160px, .7fr) minmax(116px, .45fr); }
         .manual-batch-row.tracked { border-color: var(--openreef-accent-border); background: var(--openreef-accent-soft); }
@@ -37631,6 +38413,9 @@ ${parts.buttons}
         .mode-mini-row.missing { border-color: #a16207; }
         .mode-mini-row span { color: #67e8f9; font-weight: 800; text-transform: uppercase; }
         .mode-mini-row small { color: #8da2ba; }
+        /* Two side by side, where each has the 490px its timer row needs: with Home Assistant's
+           menu open a tablet has not, and the second one ran off the card. */
+        .grid.mode-editors { grid-template-columns: repeat(auto-fit, minmax(min(100%, max(490px, 50% - 8px)), 1fr)); }
         .mode-name-grid { display: grid; grid-template-columns: minmax(160px, .35fr) minmax(240px, 1fr); gap: 12px; }
         .mode-timer-card { display: grid; grid-template-columns: minmax(160px, .45fr) minmax(260px, 1fr); gap: 12px; align-items: stretch; border: 1px solid #24364a; border-radius: 8px; padding: 12px; background: rgba(11, 23, 36, .72); }
         .mode-equip-row { display: grid; gap: 8px; border-top: 1px solid #1b2a3c; padding-top: 8px; }
@@ -37660,8 +38445,8 @@ ${parts.buttons}
         .log-list .activity-item { grid-template-columns: minmax(90px, .16fr) 1fr auto; }
         .log-controls { flex-wrap: wrap; }
         .settings-toolbar, .settings-save { display: flex; gap: 10px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
-        .settings-save { position: sticky; top: 10px; z-index: 2; }
-        .sticky-save-warning { position: sticky; top: 10px; z-index: 3; box-shadow: 0 10px 30px rgba(0,0,0,.28); }
+        .settings-save { position: sticky; top: calc(10px + var(--or-safe-top)); z-index: 2; }
+        .sticky-save-warning, .maint-notice { position: sticky; top: calc(10px + var(--or-safe-top)); z-index: 3; box-shadow: 0 10px 30px rgba(0,0,0,.28); }
         .save-state { border: 1px solid #166534; border-radius: 999px; padding: 7px 11px; color: #bbf7d0; background: #0b2b24; font-size: 12px; font-weight: 800; }
         .save-state.dirty { border-color: #a16207; color: #fde68a; background: #2f2614; }
         .settings-section { display: grid; gap: 14px; position: relative; overflow: hidden; }
@@ -37943,7 +38728,8 @@ ${parts.buttons}
         .stat-button { position: relative; width: 100%; text-align: left; }
         .stat-button:hover, .stat-button:focus-visible { border-color: var(--openreef-accent); box-shadow: 0 0 0 1px var(--openreef-accent-border); outline: none; }
         .trend-hint { position: absolute; top: 14px; right: 14px; border: 1px solid #294055; border-radius: 999px; padding: 4px 9px; color: #a7f3d0; background: #0b2b24; font-size: 12px; font-weight: 800; }
-        .energy-total-card { align-content: start; }
+        .energy-total-card { align-content: start; grid-template-columns: minmax(0, 1fr); }
+        .energy-total-card > small { overflow-wrap: anywhere; }
         .device-energy-card { display: grid; gap: 14px; }
         .energy-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
         .energy-metrics div { border: 1px solid #24364a; border-radius: 8px; background: rgba(11, 23, 36, .72); padding: 12px; display: grid; gap: 5px; }
@@ -38183,6 +38969,14 @@ ${parts.buttons}
         .mapping-head h3 { margin-bottom: 0; }
         .mapping-section { display: grid; gap: 12px; border: 1px solid color-mix(in srgb, var(--openreef-accent) 22%, #223447); border-radius: 8px; padding: 14px; background: rgba(11, 23, 36, .82); }
         .mapping-section + .mapping-section { margin-top: 12px; }
+        .small-screens p { margin: 0; }
+        .small-screen-row { display: flex; gap: 12px; align-items: center; justify-content: space-between; border-top: 1px solid #223447; padding-top: 12px; }
+        .small-screen-row > div { min-width: 0; overflow-wrap: anywhere; }
+        .small-screen-row small { display: block; color: #8da2ba; line-height: 1.35; }
+        .small-screen-row button { flex: none; min-height: 44px; }
+        .small-screen-add { display: grid; gap: 6px; }
+        .small-screen-made { display: grid; gap: 10px; border: 1px solid var(--openreef-accent); border-radius: 8px; padding: 14px; }
+        .small-screen-key { overflow-wrap: anywhere; user-select: all; -webkit-user-select: all; font-size: 14px; line-height: 1.5; color: #eaf6ff; }
         .equipment-editor { position: relative; overflow: hidden; background: linear-gradient(180deg, var(--openreef-accent-soft), rgba(14, 26, 40, .96) 32%, #0e1a28); border-color: var(--openreef-accent-border); box-shadow: inset 4px 0 0 var(--openreef-accent); }
         .equipment-editor.disarmed-editor { border-color: #334155; background: #101824; box-shadow: inset 4px 0 0 #475569; }
         .equipment-editor-head { display: grid; grid-template-columns: minmax(180px, 260px) 1fr auto; gap: 12px; align-items: end; padding-bottom: 12px; margin-bottom: 4px; border-bottom: 1px solid rgba(148, 163, 184, .16); }
@@ -38195,6 +38989,19 @@ ${parts.buttons}
         .equipment-editor.armed-editor .mapping-card.entity-card { border-color: color-mix(in srgb, var(--openreef-accent) 34%, #3b4257); }
         .equipment-group { display: grid; gap: 12px; border: 1px solid #223447; border-radius: 8px; padding: 14px; background: #0b1724; }
         .trend-dialog { max-width: 900px; }
+        .brine-resolve-dialog { max-width: 440px; gap: 14px; align-self: center; align-content: start; }
+        .brine-resolve-form { display: grid; gap: 10px; }
+        .brine-resolve-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; align-items: center; margin: 0; font-size: 15px; font-weight: 600; }
+        .brine-resolve-row .unit { display: inline-flex; align-items: center; gap: 6px; }
+        .brine-resolve-row input { width: 96px; min-height: 44px; font-size: 16px; text-align: right; }
+        .brine-resolve-row > small { grid-column: 1 / -1; font-weight: 400; }
+        .brine-resolve-eggs select { width: auto; max-width: 100%; min-height: 44px; font-size: 16px; margin: 0; }
+        .brine-resolve-eggs > .unit { grid-column: 2; justify-self: end; margin: 0; }
+        .brine-resolve-eggs > span { color: #a7b7ca; }
+        .brine-resolve-row .unit small { min-width: 18px; }
+        .brine-resolve-guide { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; }
+        .brine-resolve-dialog [data-brine-resolve-line][data-ok="0"] { color: var(--warning-color, #f5a524); }
+        .brine-resolve-dialog .button-row .compact-button { min-height: 44px; }
         .cam-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
         .cam-tile { position: relative; aspect-ratio: 16 / 9; border: 1px solid #24364a; border-radius: 10px; overflow: hidden; background: #0b1724; padding: 0; cursor: pointer; display: block; }
         .cam-tile:hover { border-color: var(--openreef-accent); }
@@ -38213,6 +39020,9 @@ ${parts.buttons}
         .cam-hero-actions { display: flex; gap: 10px; flex-wrap: wrap; }
         /* Reef Pulse — full-screen presentation / kiosk mode */
         .pulse-root { position: fixed; inset: 0; z-index: 9000; background: #04080d; overflow: hidden; color: #f4fbff; }
+        /* The strips' room is a transparent border: everything inside is placed
+           from the padding edge, so one rule keeps the whole face clear. */
+        .pulse-root { border: 0 solid transparent; border-width: var(--or-safe-top) var(--or-safe-right) var(--or-safe-bottom) var(--or-safe-left); }
         .pulse-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: #04080d; }
         .pulse-datawall { position: absolute; inset: 0; overflow: hidden; background: radial-gradient(circle at 22% 8%, var(--openreef-accent-soft), transparent 42%), radial-gradient(circle at 80% 88%, rgba(34, 197, 94, .12), transparent 46%), #060e17; }
         /* Ambient drift: two soft light pools wander like water-borne caustics,
@@ -38282,7 +39092,7 @@ ${parts.buttons}
            One below Pulse, so present mode always wins. */
         .panel.diagram-stage.is-full { position: fixed; inset: 0; z-index: 8999; margin: 0; padding: 0; border: 0; border-radius: 0; max-height: none; aspect-ratio: auto; background: #060e17; }
         .panel.diagram-stage.is-full svg { width: 100%; height: 100%; }
-        .diag-full-close { position: absolute; top: calc(10px + env(safe-area-inset-top)); right: calc(10px + env(safe-area-inset-right)); z-index: 2; width: 44px; height: 44px; border-radius: 50%; border: 1px solid rgba(255, 255, 255, .28); background: rgba(4, 10, 16, .62); color: #e5edf5; font-size: 18px; }
+        .diag-full-close { position: absolute; top: calc(10px + var(--or-safe-top)); right: calc(10px + var(--or-safe-right)); z-index: 2; width: 44px; height: 44px; border-radius: 50%; border: 1px solid rgba(255, 255, 255, .28); background: rgba(4, 10, 16, .62); color: #e5edf5; font-size: 18px; }
         .diag-full-hint { display: none; }
         @media (orientation: portrait) and (max-width: 700px) {
           .panel.diagram-stage.is-full svg {
@@ -38291,7 +39101,7 @@ ${parts.buttons}
             width: 100dvh; height: 100dvw;
             transform: translate(-50%, -50%) rotate(90deg);
           }
-          .diag-full-hint { display: block; position: absolute; left: 50%; bottom: calc(12px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 2; max-width: 84vw; padding: 7px 14px; border-radius: 999px; background: rgba(4, 10, 16, .66); color: #9fc7e0; font-size: 12px; text-align: center; }
+          .diag-full-hint { display: block; position: absolute; left: 50%; bottom: calc(12px + var(--or-safe-bottom)); transform: translateX(-50%); z-index: 2; max-width: 84vw; padding: 7px 14px; border-radius: 999px; background: rgba(4, 10, 16, .66); color: #9fc7e0; font-size: 12px; text-align: center; }
         }
         .pulse-diagram svg { width: 100%; height: 100%; touch-action: none; }
         .pulse-close.pulse-arrange { top: 126px; font-size: 16px; }
@@ -38617,7 +39427,7 @@ ${parts.buttons}
         .range-picker { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
         .controller-picker { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); margin-top: 6px; }
         .compact-center { min-height: 220px; }
-        .chart-wrap { display: grid; gap: 8px; border: 1px solid #24364a; border-radius: 8px; padding: 14px; background: #0b1724; }
+        .chart-wrap { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; border: 1px solid #24364a; border-radius: 8px; padding: 14px; background: #0b1724; }
         .trend-chart { display: block; width: 100%; height: 240px; overflow: hidden; }
         .trend-chart line { stroke: #24364a; stroke-width: 1; }
         .trend-chart polygon { fill: var(--openreef-accent-soft); }
@@ -38630,12 +39440,13 @@ ${parts.buttons}
         .trend-summary span { color: #8da2ba; font-size: 12px; font-weight: 800; text-transform: uppercase; letter-spacing: .06em; }
         .trend-summary strong { color: #67e8f9; font-size: 22px; }
         .empty-chart { min-height: 220px; display: grid; place-items: center; color: #8da2ba; border: 1px dashed #294055; border-radius: 8px; }
-        .modal { position: fixed; inset: 0; display: grid; place-items: center; padding: 18px; background: rgba(0,0,0,.72); z-index: 10; overflow: hidden; }
+        .modal { position: fixed; inset: 0; display: grid; place-items: center; padding: calc(18px + var(--or-safe-top)) calc(18px + var(--or-safe-right)) calc(18px + var(--or-safe-bottom)) calc(18px + var(--or-safe-left)); background: rgba(0,0,0,.72); z-index: 10; overflow: hidden; }
         .wizard { position: relative; width: min(1100px, 100%); max-height: min(900px, 92vh); overflow: auto; overscroll-behavior: contain; padding: 28px; display: grid; gap: 18px; box-shadow: 0 24px 80px rgba(0,0,0,.45); }
         .setup-wizard { width: min(1180px, 100%); }
         .close { position: absolute; top: 14px; right: 14px; width: 38px; height: 38px; border-radius: 50%; border: 1px solid #294055; background: #172536; color: #dcecff; }
         .cam-fullscreen-modal { padding: 0; align-items: stretch; background: #02060a; overflow: hidden; }
-        .cam-fullscreen-modal .cam-dialog { width: 100%; min-height: 100dvh; max-height: none; border-radius: 0; box-shadow: none; grid-template-rows: auto minmax(0, 1fr) auto; padding: calc(14px + env(safe-area-inset-top)) calc(14px + env(safe-area-inset-right)) calc(14px + env(safe-area-inset-bottom)) calc(14px + env(safe-area-inset-left)); }
+        .cam-fullscreen-modal .close { top: calc(14px + var(--or-safe-top)); right: calc(14px + var(--or-safe-right)); }
+        .cam-fullscreen-modal .cam-dialog { width: 100%; min-height: 100dvh; max-height: none; border-radius: 0; box-shadow: none; grid-template-rows: auto minmax(0, 1fr) auto; padding: calc(14px + var(--or-safe-top)) calc(14px + var(--or-safe-right)) calc(14px + var(--or-safe-bottom)) calc(14px + var(--or-safe-left)); }
         .cam-dialog-fullscreen .section-head { padding-right: 46px; }
         .cam-dialog-fullscreen .cam-stage { aspect-ratio: auto; height: auto; min-height: 0; border-radius: 8px; }
         .cam-dialog-fullscreen .actions { justify-content: center; }
@@ -38741,10 +39552,10 @@ ${parts.buttons}
         }
         @media (max-width: 640px) {
           .page { --or-page-pad: 8px; }
-          .modal { padding: 8px; align-items: stretch; overflow: auto; }
-          .wizard { width: 100%; max-height: calc(100vh - 16px); padding: 18px; }
+          .modal { padding: calc(8px + var(--or-safe-top)) calc(8px + var(--or-safe-right)) calc(8px + var(--or-safe-bottom)) calc(8px + var(--or-safe-left)); align-items: stretch; overflow: auto; }
+          .wizard { width: 100%; max-height: calc(100vh - 16px - var(--or-safe-top) - var(--or-safe-bottom)); max-height: calc(100dvh - 16px - var(--or-safe-top) - var(--or-safe-bottom)); padding: 18px; }
           .cam-fullscreen-modal { padding: 0; overflow: hidden; }
-          .cam-fullscreen-modal .cam-dialog { max-height: none; min-height: 100dvh; padding: calc(12px + env(safe-area-inset-top)) calc(10px + env(safe-area-inset-right)) calc(12px + env(safe-area-inset-bottom)) calc(10px + env(safe-area-inset-left)); }
+          .cam-fullscreen-modal .cam-dialog { max-height: none; min-height: 100dvh; padding: calc(12px + var(--or-safe-top)) calc(10px + var(--or-safe-right)) calc(12px + var(--or-safe-bottom)) calc(10px + var(--or-safe-left)); }
           .close { top: 10px; right: 10px; width: 34px; height: 34px; }
           .setup-progress { padding-right: 40px; }
           .stepper { gap: 6px; flex-wrap: wrap; }
@@ -38795,13 +39606,14 @@ ${parts.buttons}
             overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain;
             scroll-snap-type: x proximity;
             scrollbar-width: none; -ms-overflow-style: none;
-            position: sticky; top: 0; z-index: 6;
+            position: sticky; top: var(--or-safe-top); z-index: 6;
             margin: 0 calc(-1 * var(--or-page-pad, 12px)) 12px;
             padding: 8px var(--or-page-pad, 12px) 10px;
             background: linear-gradient(180deg, #07111a 62%, rgba(7, 17, 26, .86));
             -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
           }
           .tabs::-webkit-scrollbar { display: none; }
+          .maint-notice { top: calc(70px + var(--or-safe-top)); }
           .subnav { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin: 0 calc(-1 * var(--or-page-pad, 12px)) 12px; padding: 0 var(--or-page-pad, 12px); }
           .subnav::-webkit-scrollbar { display: none; }
           .subnav button { flex: 0 0 auto; white-space: nowrap; }
@@ -38906,6 +39718,141 @@ ${parts.buttons}
         .spawn-master { border-color: var(--openreef-accent-border); background: var(--openreef-accent-soft); }
         .spawn-channel-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 9px 12px; border: 1px solid #24364a; border-radius: 8px; background: #101d2c; }
         .spawn-channel-row strong { color: #e5edf5; }
+        /* --- Phones, upright or sideways -------------------------------- *
+         * Last in the sheet so that it outranks every rule above it. The
+         * second leg is a phone on its side: too wide for the phone tiers,
+         * but no taller than 450px and worked with a finger. No phone is
+         * 1000px long, and the cap keeps out a tablet whose keyboard has
+         * left it under 450px of page.
+         * ---------------------------------------------------------------- */
+        @media (max-width: 700px), (max-width: 1000px) and (max-height: 450px) and (pointer: coarse) {
+          /* A finger needs 44px to close, go back or leave. */
+          .close, .pulse-close, .pulse-focus-close { width: 44px; height: 44px; }
+          /* The Present cross rests faint for a wall screen; on a phone it is
+             the only way out and has to be seen. */
+          .pulse-close { opacity: .85; }
+          /* The heading beside a window's cross stops short of it. */
+          .close + .section-head, .close + div:not([class]) { padding-right: 40px; }
+          /* An iPhone zooms into any box whose words are under 16px, and
+             stays zoomed. */
+          input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]), select, textarea { font-size: 16px !important; }
+          /* A finger dragged on a full-screen layer moves that layer, never
+             the page behind it. */
+          .modal, .pulse-root, .pulse-focus, .panel.diagram-stage.is-full { touch-action: none; overscroll-behavior: contain; }
+          .pulse-wall, .pulse-focus-card, .pulse-root.pulse-merged .pulse-diagram-zone { overscroll-behavior: contain; }
+          /* A window fills a phone, so nothing floats over its buttons: the
+             round feedback button waits underneath until the window closes. */
+          .modal { z-index: 910; }
+          /* A window as tall as the phone stretched its rows to fill it,
+             which made giant buttons of short windows, and squeezed any row
+             that scrolls sideways (a wide table) to no height at all. The
+             column may shrink, so one wide row cannot push the window sideways. */
+          .wizard { align-content: start; grid-auto-rows: max-content; grid-template-columns: minmax(0, 1fr); }
+          /* The nav rail is pinned on a phone, so a bar that pins has to stop
+             under it, not behind it. */
+          .notice.dirty-bar { top: calc(58px + var(--or-safe-top)); }
+          .settings-save, .sticky-save-warning { top: calc(68px + var(--or-safe-top)); }
+          /* The jump row scrolls with the page: pinned under the rail it
+             took a quarter of a phone and covered the group it jumped to. */
+          .settings-jump { position: static; }
+          /* A jump or a "Settings" button lands its section under the strip
+             and the rail, not behind them; lower still while the unsaved
+             note is pinned there. */
+          .settings-group, .settings-section, [id^="or-dose-ch-"] { scroll-margin-top: calc(66px + var(--or-safe-top)); }
+          .sticky-save-warning ~ .settings-group, .sticky-save-warning ~ .settings-group .settings-section,
+          .sticky-save-warning ~ .settings-group [id^="or-dose-ch-"] { scroll-margin-top: calc(150px + var(--or-safe-top)); }
+          /* Two bars cannot hold the same place: while the pinned Save is
+             showing, the maintenance note with its Undo scrolls with the page. */
+          .page:has(.notice.dirty-bar) .maint-notice { position: static; }
+          /* The pinned Save is a save: 44px. */
+          .notice.dirty-bar .compact-button { min-height: 44px; }
+          /* One scrolling area in a window, not a list that scrolls inside it. */
+          .report-events { max-height: none; overflow: visible; }
+          /* A count in a heading row keeps its one line; the words beside it wrap. */
+          .section-head > .pill, summary > .pill { flex: none; }
+          /* The last row of a page scrolls clear of the floating feedback button. */
+          .page { padding-bottom: calc(var(--or-page-pad) + var(--or-gap-bottom) + 64px); }
+          /* The head grows with a long tank name or an alert, so on a phone
+             the data wall follows it in a column; it used to start at a fixed
+             distance and slide over the mode chip. */
+          .pulse-root:has(> .pulse-wall) { display: flex; flex-direction: column; }
+          .pulse-root:has(> .pulse-wall) > .pulse-head, .pulse-root:has(> .pulse-wall) > .pulse-foot { position: relative; flex: none; }
+          .pulse-root:has(> .pulse-wall) > .pulse-wall { position: relative; inset: auto; flex: 1 1 0; min-height: 0; margin: 10px 14px 0; }
+          /* A card's heading stops short of its 44px cross. */
+          .pulse-focus-head { padding-right: 52px; }
+        }
+        @media (max-width: 700px) {
+          .close { top: 8px; right: 8px; }
+          .cam-fullscreen-modal .close { top: calc(8px + var(--or-safe-top)); right: calc(8px + var(--or-safe-right)); }
+          .setup-progress { padding-right: 42px; }
+          /* Touch targets, as the first phone pass did for .inline-btn. The
+             sub-page chips are the navigation on every page and were 28px;
+             compact buttons were 30px. A button that switches equipment gets
+             the full 44px. */
+          .subnav button, .compact-button { min-height: 36px; }
+          .stepper span, .stepper button { width: 36px; height: 36px; }
+          button.pulse-mode.is-tappable { min-height: 32px; }
+          .compact-button[data-action="set-mode"] { min-height: 44px; }
+          /* A tick and its words were a 15px row to press. */
+          .culture-tick { min-height: 32px; }
+          /* Naming a mark on Live Stats saves or cancels: 44px. */
+          .live-mark-save, .compact-button[data-action="live-mark-cancel"] { min-height: 44px; }
+          /* Sensor and equipment cards need about 225px; two-up on a phone
+             they ran over each other and pushed the setup window sideways. */
+          .mapping-section .grid.three { grid-template-columns: minmax(0, 1fr); }
+          /* The same for a manual test's schedule: its limits need the width. */
+          .grid.four:has(> .manual-schedule-card) { grid-template-columns: minmax(0, 1fr); }
+          /* When, what and the message one under the other. Side by side they
+             left the message a few letters' width. */
+          .alert-history .activity-item { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+          /* A file's name is one long word, and a card cuts off what sticks out of it. */
+          code { overflow-wrap: anywhere; }
+          /* A window's heading and its buttons part onto two rows when they
+             do not fit side by side. */
+          .live-trend-head { flex-wrap: wrap; }
+          /* A reading and its unit stay on one line in a two-up tile. */
+          .live-stat-value strong { font-size: clamp(22px, 7vw, 32px); }
+          /* The 44px cross, Share and Arrange keep inside the room the head
+             already leaves them. */
+          .pulse-close { right: 14px; }
+          /* The arrange note is wider than a phone on one line, and starts
+             below the cross, Share and the tick that ends arranging. */
+          .pulse-diag-note { top: 178px; width: max-content; max-width: calc(100% - 28px); white-space: normal; text-align: center; }
+          .pulse-focus-card { max-height: min(88vh, 100%); }
+          /* A tile's state drops under a long name. Side by side it left the
+             name so little room that a word broke: TEMPERATUR, E. */
+          .pulse-tile-head { flex-wrap: wrap; gap: 6px 8px; }
+          .pulse-tile-head .pill { white-space: nowrap; }
+        }
+        @media (max-aspect-ratio: 1/1) and (max-width: 700px) {
+          /* Command Centre on a phone: the same column as the data wall, so
+             the tiles start under the head and stop above the foot, however
+             tall either is. They used to start at a fixed 178px. */
+          .pulse-root.pulse-merged { display: flex; flex-direction: column; }
+          /* order also decides what is drawn first, so the head is lifted
+             back over the backdrop it now precedes. Its least height keeps
+             the tiles below the cross, Share and Arrange, as 178px did. */
+          .pulse-root.pulse-merged > .pulse-head { position: relative; flex: none; order: -1; z-index: 1; min-height: 168px; }
+          .pulse-root.pulse-merged > .pulse-foot { position: relative; flex: none; }
+          .pulse-root.pulse-merged > .pulse-diagram-zone { position: relative; inset: auto; flex: 1 1 0; min-height: 0; margin: 10px 14px 0; }
+        }
+        @media (min-width: 701px) and (max-width: 1000px) and (max-height: 450px) and (pointer: coarse) {
+          /* A phone on its side is as wide as a small computer, so the
+             computer's rules lay it out, but it is still worked with a finger. */
+          button.primary, button.secondary, button.danger-text, a.secondary { min-height: 44px; }
+          /* The sub-page chips and compact buttons get the upright phone's 36px. */
+          .subnav button, .compact-button { min-height: 36px; }
+          .compact-button[data-action="set-mode"], .live-mark-save, .compact-button[data-action="live-mark-cancel"] { min-height: 44px; }
+          .feeding-page .compact-button, .feeding-page .culture-signs .compact-button { min-height: 44px; }
+          /* The save and cancel of a form that opens inside a page. */
+          .feed-overview-editor .compact-button, [data-action="heater-reset-confirm"] { min-height: 44px; }
+          /* Three mode presets side by side ran into each other. */
+          .preset-row { grid-template-columns: 1fr; }
+          /* The data wall is taller than a phone on its side: it starts at
+             the top so that all of it can be scrolled to, and stops short of
+             the cross, Share and Arrange. */
+          .pulse-root:has(> .pulse-wall) > .pulse-wall { align-content: start; margin: 10px 76px 0; }
+        }
       </style>
     `;
   }
