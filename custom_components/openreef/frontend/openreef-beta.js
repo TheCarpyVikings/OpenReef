@@ -1008,6 +1008,8 @@ class OpenReefBetaFab extends HTMLElement {
         @media (max-width: 700px), (max-height: 450px) and (pointer: coarse) {
           .orb-icon { width: 44px; height: 44px; }
           .orb-input { font-size: 16px; }
+          .orb-scrim { touch-action: none; overscroll-behavior: contain; }
+          .orb-body { overscroll-behavior: contain; }
         }
       </style>
     `;

@@ -39731,6 +39731,13 @@ ${parts.buttons}
           /* An iPhone zooms into any box whose words are under 16px, and
              stays zoomed. */
           input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]), select, textarea { font-size: 16px !important; }
+          /* A finger dragged on a full-screen layer moves that layer, never
+             the page behind it. */
+          .modal, .pulse-root, .pulse-focus, .panel.diagram-stage.is-full { touch-action: none; overscroll-behavior: contain; }
+          .pulse-wall, .pulse-focus-card, .pulse-root.pulse-merged .pulse-diagram-zone { overscroll-behavior: contain; }
+          /* A window fills a phone, so nothing floats over its buttons: the
+             round feedback button waits underneath until the window closes. */
+          .modal { z-index: 910; }
           /* A window as tall as the phone stretched its rows to fill it,
              which made giant buttons of short windows, and squeezed any row
              that scrolls sideways (a wide table) to no height at all. The
@@ -39745,6 +39752,8 @@ ${parts.buttons}
           .sticky-save-warning + .settings-jump { position: static; }
           /* One scrolling area in a window, not a list that scrolls inside it. */
           .report-events { max-height: none; overflow: visible; }
+          /* The last row of a page scrolls clear of the floating feedback button. */
+          .page { padding-bottom: calc(var(--or-page-pad) + var(--or-gap-bottom) + 64px); }
           /* The head grows with a long tank name or an alert, so on a phone
              the data wall follows it in a column; it used to start at a fixed
              distance and slide over the mode chip. */
