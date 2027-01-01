@@ -1005,7 +1005,7 @@ class OpenReefBetaFab extends HTMLElement {
         .orb-sent .orb-actions { justify-content: center; }
         /* Phones, upright or sideways: the same rules as the panel's own.
            Last in the sheet so that it outranks the rules above. */
-        @media (max-width: 700px), (max-height: 450px) and (pointer: coarse) {
+        @media (max-width: 700px), (max-width: 1000px) and (max-height: 450px) and (pointer: coarse) {
           .orb-icon { width: 44px; height: 44px; }
           .orb-input { font-size: 16px; }
           .orb-scrim { touch-action: none; overscroll-behavior: contain; }

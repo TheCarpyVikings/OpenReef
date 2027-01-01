@@ -37844,7 +37844,7 @@ ${parts.buttons}
         /* The page scrolls under the clock strip. This band, in the colour
            Home Assistant gives the strip, keeps words out from behind the
            clock; it has no height on a screen with no strip. */
-        .page::before { content: ""; position: fixed; top: 0; left: 0; right: 0; height: var(--or-safe-top); background: var(--primary-background-color, #07111a); z-index: 8; pointer-events: none; }
+        .page::before { content: ""; position: fixed; top: 0; left: var(--or-held-left, 0px); right: 0; height: var(--or-safe-top); background: var(--primary-background-color, #07111a); z-index: 8; pointer-events: none; }
         .topbar, .hero, .panel, .stat, .wizard { border: 1px solid #24364a; background: #121f2f; border-radius: 8px; }
         .topbar { display: flex; justify-content: space-between; gap: 16px; align-items: center; padding: 22px; margin-bottom: 18px; }
         h1, h2, h3, h4, p { margin: 0; }
@@ -39718,9 +39718,11 @@ ${parts.buttons}
         /* --- Phones, upright or sideways -------------------------------- *
          * Last in the sheet so that it outranks every rule above it. The
          * second leg is a phone on its side: too wide for the phone tiers,
-         * but no taller than 450px and worked with a finger.
+         * but no taller than 450px and worked with a finger. No phone is
+         * 1000px long, and the cap keeps out a tablet whose keyboard has
+         * left it under 450px of page.
          * ---------------------------------------------------------------- */
-        @media (max-width: 700px), (max-height: 450px) and (pointer: coarse) {
+        @media (max-width: 700px), (max-width: 1000px) and (max-height: 450px) and (pointer: coarse) {
           /* A finger needs 44px to close, go back or leave. */
           .close, .pulse-close, .pulse-focus-close { width: 44px; height: 44px; }
           /* The Present cross rests faint for a wall screen; on a phone it is
@@ -39813,7 +39815,7 @@ ${parts.buttons}
           .pulse-root.pulse-merged > .pulse-foot { position: relative; flex: none; }
           .pulse-root.pulse-merged > .pulse-diagram-zone { position: relative; inset: auto; flex: 1 1 0; min-height: 0; margin: 10px 14px 0; }
         }
-        @media (min-width: 701px) and (max-height: 450px) and (pointer: coarse) {
+        @media (min-width: 701px) and (max-width: 1000px) and (max-height: 450px) and (pointer: coarse) {
           /* A phone on its side is as wide as a small computer, so the
              computer's rules lay it out, but it is still worked with a finger. */
           button.primary, button.secondary, button.danger-text, a.secondary { min-height: 44px; }
