@@ -39750,6 +39750,8 @@ ${parts.buttons}
           /* Two bars cannot hold the same place: while the unsaved note is
              pinned, the jump row scrolls with the page. */
           .sticky-save-warning + .settings-jump { position: static; }
+          /* The pinned Save is a save: 44px. */
+          .notice.dirty-bar .compact-button { min-height: 44px; }
           /* One scrolling area in a window, not a list that scrolls inside it. */
           .report-events { max-height: none; overflow: visible; }
           /* The last row of a page scrolls clear of the floating feedback button. */
@@ -39765,6 +39767,14 @@ ${parts.buttons}
           .close { top: 8px; right: 8px; }
           .cam-fullscreen-modal .close { top: calc(8px + var(--or-safe-top)); right: calc(8px + var(--or-safe-right)); }
           .setup-progress { padding-right: 42px; }
+          /* Touch targets, as the first phone pass did for .inline-btn. The
+             sub-page chips are the navigation on every page and were 28px;
+             compact buttons were 30px. A button that switches equipment gets
+             the full 44px. */
+          .subnav button, .compact-button { min-height: 36px; }
+          .stepper span, .stepper button { width: 36px; height: 36px; }
+          button.pulse-mode.is-tappable { min-height: 32px; }
+          .compact-button[data-action="set-mode"] { min-height: 44px; }
           /* The 44px cross, Share and Arrange keep inside the room the head
              already leaves them. */
           .pulse-close { right: 14px; }
@@ -39785,6 +39795,10 @@ ${parts.buttons}
           .pulse-root.pulse-merged > .pulse-diagram-zone { position: relative; inset: auto; flex: 1 1 0; min-height: 0; margin: 10px 14px 0; }
         }
         @media (min-width: 701px) and (max-height: 450px) and (pointer: coarse) {
+          /* A phone on its side is as wide as a small computer, so the
+             computer's rules lay it out, but it is still worked with a finger. */
+          button.primary, button.secondary, button.danger-text, a.secondary { min-height: 44px; }
+          .feeding-page .compact-button, .feeding-page .culture-signs .compact-button { min-height: 44px; }
           /* The data wall is taller than a phone on its side: it starts at
              the top so that all of it can be scrolled to, and stops short of
              the cross, Share and Arrange. */
