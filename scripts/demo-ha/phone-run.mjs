@@ -189,10 +189,12 @@ const PANEL = "window.__orRun.panel()";
 async function loadPanel(page, phone) {
   await page.goto(`${base}/openreef`, { waitUntil: "load" });
   await page.waitForFunction(`${PANEL} && ${PANEL}._config`, null, { timeout: 90_000 });
-  // Home Assistant asks the demo to confirm its HTTP settings. Keep them, as its configuration
-  // asks, or the window covers the page and the demo restarts itself when the timer runs out.
-  const confirm = page.getByRole("button", { name: "Confirm", exact: true });
-  if (await confirm.count()) { await confirm.first().click(); await sleep(1500); }
+  // seed.mjs confirms Home Assistant's HTTP settings. If its pop-up is up all the same, it covers
+  // everything, and each page would be reported as hidden: say that instead.
+  await sleep(600);
+  if (await page.getByRole("button", { name: "Confirm", exact: true }).count()) {
+    throw new Error("Home Assistant is asking to confirm its HTTP settings: run scripts/demo-ha/up.sh again, which confirms them");
+  }
   const made = await page.evaluate((fx) => window.__orRun.showroom(fx), fixtures);
   if (phone.bareContainer) {
     const padding = await page.evaluate(() => {

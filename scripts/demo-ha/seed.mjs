@@ -27,6 +27,15 @@ for (const e of entries.json) {
   }
 }
 
+// Keep the HTTP settings the demo starts with. Until somebody confirms them, Home Assistant covers
+// every page with a pop-up, and after five minutes puts them back and restarts. Older ones don't ask.
+const [http] = await wsCall(tok, [{ type: "http/config" }]);
+if (http.success && http.result?.active_config_type === "pending") {
+  const [kept] = await wsCall(tok, [{ type: "http/config/promote" }]);
+  if (!kept.success) throw new Error("could not confirm the HTTP settings: " + JSON.stringify(kept.error));
+  console.log("HTTP settings: confirmed");
+}
+
 // Config entry through the real config flow (single instance: an abort means it already exists).
 const flow = await api("/api/config/config_entries/flow", { method: "POST", token: tok, body: { handler: "openreef", show_advanced_options: false } });
 if (flow.json.type === "form") {
