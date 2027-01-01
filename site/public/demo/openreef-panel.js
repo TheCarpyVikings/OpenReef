@@ -27359,7 +27359,7 @@ const rigSteps = [
       Number.isFinite(watts) ? ["Power now", `${this._format(watts, 1)} W`] : null,
       ["Entity", item.switch_entity_id || "—"],
     ].filter(Boolean).map(([k, v]) => `
-      <div class="pulse-focus-row">
+      <div class="pulse-focus-row${k === "Entity" ? " is-name" : ""}">
         <span class="pulse-focus-dot ${this._pulseStatusClass(k === "State" ? pill : "unknown")}"></span>
         <div><strong>${this._escape(k)}</strong></div>
         <em>${this._escape(String(v))}</em>
@@ -37807,6 +37807,8 @@ ${parts.buttons}
     return `
       <style>
         :host {
+          /* Plug and sensor names can be one long word; anywhere on the page they wrap before they spill. */
+          overflow-wrap: break-word;
           --openreef-accent: ${accent};
           --openreef-accent-soft: ${accent}24;
           --openreef-accent-border: ${accent}88;
@@ -38212,6 +38214,9 @@ ${parts.buttons}
         .dosing-card-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
         .dosing-card-head span { color: #8da2ba; font-size: 12px; font-weight: 800; text-transform: uppercase; letter-spacing: .06em; }
         .dosing-card-head strong { color: #67e8f9; font-size: 20px; }
+        /* A long name wraps; the reading beside it keeps its number and unit on one line. */
+        .dosing-card-head > :first-child { min-width: 0; overflow-wrap: anywhere; }
+        .dosing-card-head > strong:last-child { white-space: nowrap; }
         .dosing-card-lines { list-style: none; margin: 0; padding: 0; display: grid; gap: 7px; }
         .dosing-card-lines li { display: grid; gap: 2px; min-width: 0; }
         .dosing-card-lines span { color: #8da2ba; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; }
@@ -38465,7 +38470,7 @@ ${parts.buttons}
         .alert-history .activity-item { grid-template-columns: minmax(130px, .18fr) minmax(180px, .28fr) 1fr; }
         .mode-confirm-list { display: grid; gap: 8px; }
         .mode-confirm-row { border: 1px solid #24364a; border-radius: 8px; padding: 12px; background: #0b1724; display: flex; justify-content: space-between; gap: 12px; align-items: center; }
-        .mode-confirm-row div { display: grid; gap: 4px; }
+        .mode-confirm-row div { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; min-width: 0; overflow-wrap: anywhere; }
         .mode-confirm-row span { color: #8da2ba; }
         .mode-confirm-row.ready { border-color: #166534; }
         .mode-confirm-row.locked { opacity: .72; }
@@ -38488,10 +38493,10 @@ ${parts.buttons}
         .control-row, .settings-actions { display: flex; justify-content: space-between; gap: 12px; align-items: center; flex-wrap: wrap; }
         .control-row { padding-top: 18px; color: #8da2ba; }
         .control-switch, .arm-switch { display: inline-flex; align-items: center; gap: 10px; min-width: 112px; min-height: 44px; border: 1px solid #334155; border-radius: 999px; padding: 5px 14px 5px 5px; background: #1f2937; color: #dcecff; font-weight: 800; }
-        .control-switch span, .arm-switch span { display: block; width: 32px; height: 32px; border-radius: 50%; background: #94a3b8; transition: transform .16s ease, background .16s ease; }
-        .control-switch.on, .arm-switch.on { background: #0f3f2c; border-color: #22c55e; color: #bbf7d0; }
-        .control-switch.on span, .arm-switch.on span { background: #22c55e; transform: translateX(42px); }
-        .control-switch.on strong, .arm-switch.on strong { transform: translateX(-32px); }
+        .control-switch span, .arm-switch span { display: block; flex: none; width: 32px; height: 32px; border-radius: 50%; background: #94a3b8; }
+        /* On puts the knob at the other end, whatever the width. Moved by a set distance it landed on the word. */
+        .control-switch.on, .arm-switch.on { flex-direction: row-reverse; justify-content: space-between; padding: 5px 5px 5px 14px; background: #0f3f2c; border-color: #22c55e; color: #bbf7d0; }
+        .control-switch.on span, .arm-switch.on span { background: #22c55e; }
         .control-switch.locked { opacity: .5; filter: grayscale(.8); }
         .arm-switch.off { background: #172536; color: #cbd5e1; }
         .row { padding: 12px 0; border-top: 1px solid #223447; align-items: center; }
@@ -38730,7 +38735,9 @@ ${parts.buttons}
         .trend-hint { position: absolute; top: 14px; right: 14px; border: 1px solid #294055; border-radius: 999px; padding: 4px 9px; color: #a7f3d0; background: #0b2b24; font-size: 12px; font-weight: 800; }
         .energy-total-card { align-content: start; grid-template-columns: minmax(0, 1fr); }
         .energy-total-card > small { overflow-wrap: anywhere; }
-        .device-energy-card { display: grid; gap: 14px; }
+        .device-energy-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+        /* A plug's own name can be one long word with nowhere to break. */
+        .card-head > div:first-child { min-width: 0; overflow-wrap: anywhere; }
         .energy-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
         .energy-metrics div { border: 1px solid #24364a; border-radius: 8px; background: rgba(11, 23, 36, .72); padding: 12px; display: grid; gap: 5px; }
         .energy-metrics span { color: #8da2ba; font-size: 12px; font-weight: 800; }
@@ -39295,7 +39302,7 @@ ${parts.buttons}
         .pulse-focus-host { position: absolute; inset: 0; z-index: 3; pointer-events: none; }
         .pulse-focus { position: absolute; inset: 0; pointer-events: auto; display: grid; place-items: center; padding: 26px; }
         .pulse-focus-scrim { position: absolute; inset: 0; background: rgba(2, 6, 10, .58); backdrop-filter: blur(5px); }
-        .pulse-focus-card { position: relative; width: min(700px, 94vw); max-height: min(82vh, 780px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; border: 1px solid rgba(255, 255, 255, .18); border-radius: 18px; padding: 22px 24px; display: grid; gap: 14px; align-content: start; background: rgba(6, 14, 22, .93); backdrop-filter: blur(14px); box-shadow: 0 26px 90px rgba(0, 0, 0, .6); animation: pulse-focus-in .22s ease; }
+        .pulse-focus-card { position: relative; width: min(700px, 94vw); max-height: min(82vh, 780px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; border: 1px solid rgba(255, 255, 255, .18); border-radius: 18px; padding: 22px 24px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-content: start; background: rgba(6, 14, 22, .93); backdrop-filter: blur(14px); box-shadow: 0 26px 90px rgba(0, 0, 0, .6); animation: pulse-focus-in .22s ease; }
         .pulse-focus-card::-webkit-scrollbar { display: none; }
         @keyframes pulse-focus-in { from { opacity: 0; transform: translateY(12px) scale(.97); } }
         .pulse-focus-close { position: absolute; top: 14px; right: 14px; width: 36px; height: 36px; border-radius: 50%; border: 1px solid rgba(255, 255, 255, .25); background: rgba(4, 10, 16, .55); color: #e5edf5; font-size: 15px; cursor: pointer; }
@@ -39321,6 +39328,8 @@ ${parts.buttons}
         .pulse-focus-list { display: grid; gap: 9px; }
         .pulse-focus-row { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: center; }
         .pulse-focus-row > div { display: grid; gap: 1px; min-width: 0; }
+        .pulse-focus-row.is-name { grid-template-columns: auto auto minmax(0, 1fr); }
+        .pulse-focus-row.is-name em { white-space: normal; text-align: right; }
         .pulse-focus-row strong { font-size: 13px; font-weight: 800; color: #e9f4fb; }
         .pulse-focus-row small { font-size: 11px; font-weight: 700; color: #8da2ba; }
         .pulse-focus-row em { font-style: normal; font-size: 12px; font-weight: 800; color: #cfe7f5; font-variant-numeric: tabular-nums; white-space: nowrap; }

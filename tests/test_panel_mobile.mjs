@@ -537,4 +537,27 @@ test("two mode editors share a row only when both fit", async () => {
   assert(panel._modePreviewSettings.toString().includes("grid mode-editors"), "the mode editors are not in that grid");
 });
 
+test("one long plug name does not push a page, a window or a card wide", async () => {
+  // switch.smart_switch_0011223344556677889900aabbccddee_outlet_1 is one word. A grid with no
+  // column set grows to fit it, and everything beside it on the page then runs off the screen.
+  const css = await sheet();
+  assert(/overflow-wrap:\s*break-word/.test(baseRule(css, ":host") || ""), "a long name spills over what is beside it");
+  for (const selector of [".device-energy-card", ".mode-confirm-row div", ".pulse-focus-card"]) {
+    assert(/grid-template-columns:\s*minmax\(0, 1fr\)/.test(baseRule(css, selector) || ""), `${selector} grows as wide as the longest name in it`);
+  }
+  for (const selector of [".card-head > div:first-child", ".dosing-card-head > :first-child"]) {
+    const rule = baseRule(css, selector) || "";
+    assert(/min-width:\s*0/.test(rule) && /overflow-wrap:\s*anywhere/.test(rule), `${selector} pushes the pill beside it off the card`);
+  }
+  assert(/white-space:\s*nowrap/.test(baseRule(css, ".dosing-card-head > strong:last-child") || ""), "a reading and its unit split over two lines");
+  assert(/white-space:\s*normal/.test(baseRule(css, ".pulse-focus-row.is-name em") || ""), "the plug's name cannot wrap in Present's equipment card");
+});
+
+test("a switch that is on keeps its knob off its word", async () => {
+  // Moved by a set distance, the knob landed on "On" and "Enabled" wherever the switch was wider or narrower.
+  const css = await sheet();
+  assert(/\.control-switch\.on, \.arm-switch\.on \{[^}]*flex-direction:\s*row-reverse/.test(css), "the knob must go to the other end of the switch");
+  assert(!/(?:control|arm)-switch\.on (?:span|strong)[^{]*\{[^}]*translate/.test(css), "a set distance puts the knob on the word");
+});
+
 await runTests();
