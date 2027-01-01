@@ -39754,6 +39754,8 @@ ${parts.buttons}
           .notice.dirty-bar .compact-button { min-height: 44px; }
           /* One scrolling area in a window, not a list that scrolls inside it. */
           .report-events { max-height: none; overflow: visible; }
+          /* A count in a heading row keeps its one line; the words beside it wrap. */
+          .section-head > .pill, summary > .pill { flex: none; }
           /* The last row of a page scrolls clear of the floating feedback button. */
           .page { padding-bottom: calc(var(--or-page-pad) + var(--or-gap-bottom) + 64px); }
           /* The head grows with a long tank name or an alert, so on a phone
@@ -39775,6 +39777,14 @@ ${parts.buttons}
           .stepper span, .stepper button { width: 36px; height: 36px; }
           button.pulse-mode.is-tappable { min-height: 32px; }
           .compact-button[data-action="set-mode"] { min-height: 44px; }
+          /* Sensor and equipment cards need about 225px; two-up on a phone
+             they ran over each other and pushed the setup window sideways. */
+          .mapping-section .grid.three { grid-template-columns: minmax(0, 1fr); }
+          /* A window's heading and its buttons part onto two rows when they
+             do not fit side by side. */
+          .live-trend-head { flex-wrap: wrap; }
+          /* A reading and its unit stay on one line in a two-up tile. */
+          .live-stat-value strong { font-size: clamp(22px, 7vw, 32px); }
           /* The 44px cross, Share and Arrange keep inside the room the head
              already leaves them. */
           .pulse-close { right: 14px; }
@@ -39799,6 +39809,8 @@ ${parts.buttons}
              computer's rules lay it out, but it is still worked with a finger. */
           button.primary, button.secondary, button.danger-text, a.secondary { min-height: 44px; }
           .feeding-page .compact-button, .feeding-page .culture-signs .compact-button { min-height: 44px; }
+          /* Three mode presets side by side ran into each other. */
+          .preset-row { grid-template-columns: 1fr; }
           /* The data wall is taller than a phone on its side: it starts at
              the top so that all of it can be scrolled to, and stops short of
              the cross, Share and Arrange. */
