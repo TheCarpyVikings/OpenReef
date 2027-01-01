@@ -341,6 +341,10 @@ test("every full-screen layer and window leaves room for the strips", async () =
     assert(room[selector], `${selector} is a new fixed layer: say where it leaves room for the strips`);
     assert(room[selector](), `${selector} does not leave room for all of the phone's strips`);
   }
+  // A later rule that sets Present's border again would take the room away on a phone.
+  for (const rule of rulesFor(css, ".pulse-root").filter((r) => /(?<![-\w])border(-width)?:/.test(r.body))) {
+    assert(readsSides(rule.body), `a .pulse-root rule sets "${rule.body.trim().slice(0, 60)}" and drops the room for the strips`);
+  }
   // The phone tier sets the window padding again; that override is where the room was lost.
   assert(rulesFor(css, ".modal").filter((r) => /(?<![-\w])padding:/.test(r.body)).length >= 2, "the phone tier's .modal padding went missing");
   const tall = lastPhoneRule(css, ".wizard", "max-height");
@@ -388,13 +392,13 @@ test("the page adds only the room its container has not kept", async () => {
   const page = rulesFor(css, ".page").find((r) => /min-height/.test(r.body)).body;
   assert(SIDES.every((side) => page.includes(`var(--or-gap-${side})`)), "the page must add the missing room on all four sides");
   const panel = await makePanel({});
-  const measure = (top, bottomGap) => {
+  const measure = (top, bottomGap, scrolled = 0) => {
     const set = {};
-    panel.getBoundingClientRect = () => ({ top, left: 0, right: 430, bottom: 2000 });
+    panel.getBoundingClientRect = () => ({ top: top - scrolled, left: 0, right: 430, bottom: 2000 - scrolled });
     panel.style = { getPropertyValue: (name) => set[name] || "", setProperty: (name, value) => { set[name] = value; } };
     const realDocument = globalThis.document;
     globalThis.document = { ...realDocument, documentElement: { clientWidth: 430, scrollHeight: 2000 + bottomGap } };
-    globalThis.scrollY = 0;
+    globalThis.scrollY = scrolled;
     try { panel._measureHeldRoom(); } finally { globalThis.document = realDocument; delete globalThis.scrollY; }
     return set;
   };
@@ -406,6 +410,28 @@ test("the page adds only the room its container has not kept", async () => {
   const bareHost = measure(0, 0);
   assertEqual(bareHost["--or-held-top"], "0px", "no room held at the top");
   assertEqual(bareHost["--or-held-bottom"], "0px", "no room held at the bottom");
+  // Measured with the page scrolled, the answer is the same.
+  const scrolled = measure(59, 34, 300);
+  assertEqual(scrolled["--or-held-top"], "59px", "the container's top room, measured while scrolled");
+  assertEqual(scrolled["--or-held-bottom"], "34px", "the container's bottom room, measured while scrolled");
+  // The container can change after the panel is drawn, so it is measured again when it does.
+  const seen = [];
+  const realObserver = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class { constructor(again) { this.again = again; } observe(el) { seen.push([el, this.again]); } disconnect() {} };
+  try {
+    const fresh = await makePanel({});
+    fresh._heldRoomObserver = null;
+    for (const name of ["_attachEvents", "_renderLoading", "_loadConfig", "_subscribeConfigEvents"]) fresh[name] = () => {};
+    let measured = 0;
+    fresh._measureHeldRoom = () => { measured += 1; };
+    const realWindow = globalThis.window;
+    globalThis.window = { ...(realWindow || {}), setInterval: () => 1, clearInterval() {}, addEventListener() {}, removeEventListener() {} };
+    try { fresh.connectedCallback(); } finally { globalThis.window = realWindow; }
+    assert(seen.some(([el]) => el === fresh), "the panel must watch its own box for changes");
+    const before = measured;
+    seen.find(([el]) => el === fresh)[1]();
+    assertEqual(measured, before + 1, "a change to the box must measure the room again");
+  } finally { globalThis.ResizeObserver = realObserver; }
 });
 
 // --- fingers and the keyboard ---------------------------------------------
@@ -454,6 +480,36 @@ test("a window's rows keep their own height on a phone", async () => {
   const rule = lastPhoneRule(await sheet(), ".wizard", "align-content");
   assert(rule && /align-content:\s*start/.test(rule.body), "rows must not stretch to fill a phone-tall window");
   assert(/grid-auto-rows:\s*max-content/.test(rule.body), "a scrolling row must keep its content's height");
+});
+
+test("a finger drag stays on the layer it starts on, and a window is above the feedback button", async () => {
+  const css = await sheet();
+  const layers = [".modal", ".pulse-root", ".pulse-focus", ".panel.diagram-stage.is-full"];
+  for (const layer of layers) {
+    const rule = lastPhoneRule(css, layer, "touch-action");
+    assert(rule && /touch-action:\s*none/.test(rule.body) && /overscroll-behavior:\s*contain/.test(rule.body),
+      `a drag on ${layer} scrolls the page behind it on a phone`);
+  }
+  const beta = await betaSheet();
+  const scrim = rulesFor(beta, ".orb-scrim").pop().body;
+  assert(/touch-action:\s*none/.test(scrim) && /overscroll-behavior:\s*contain/.test(scrim), "a drag on the feedback window scrolls the page behind it");
+  // The round feedback button floats over every page; a window fills a phone and must cover it.
+  const fab = Number(/z-index:\s*(\d+)/.exec(rulesFor(beta, ".orb-fab")[0].body)[1]);
+  const modal = Number(/z-index:\s*(\d+)/.exec(lastPhoneRule(css, ".modal", "z-index")?.body || "")?.[1]);
+  assert(modal > fab, `a phone window (z-index ${modal}) must be above the feedback button (${fab}), which otherwise covers its buttons`);
+  const scrimZ = Number(/z-index:\s*(\d+)/.exec(rulesFor(beta, ".orb-scrim")[0].body)[1]);
+  assert(scrimZ > modal, "the feedback window itself must still open above a window");
+});
+
+test("Present's data wall follows its head on a phone", async () => {
+  // The head grows with a long tank name or an alert; at a fixed distance the wall slid over it.
+  const phone = phoneRules(await sheet());
+  const column = phone.find((r) => r.selectors.includes(".pulse-root:has(> .pulse-wall)") && /flex-direction:\s*column/.test(r.body));
+  assert(column, "no phone rule lays Present out as a column when it has a data wall");
+  const wall = phone.find((r) => r.selectors.includes(".pulse-root:has(> .pulse-wall) > .pulse-wall") && /position:\s*relative/.test(r.body));
+  assert(wall && /inset:\s*auto/.test(wall.body) && /min-height:\s*0/.test(wall.body), "the wall must take the room under the head and scroll inside it");
+  const head = phone.find((r) => r.selectors.includes(".pulse-root:has(> .pulse-wall) > .pulse-head") && /position:\s*relative/.test(r.body));
+  assert(head, "the head must be in the column, so the wall starts under it");
 });
 
 await runTests();
