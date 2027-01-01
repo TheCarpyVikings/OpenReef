@@ -39774,7 +39774,9 @@ ${parts.buttons}
              distance and slide over the mode chip. */
           .pulse-root:has(> .pulse-wall) { display: flex; flex-direction: column; }
           .pulse-root:has(> .pulse-wall) > .pulse-head, .pulse-root:has(> .pulse-wall) > .pulse-foot { position: relative; flex: none; }
-          .pulse-root > .pulse-wall { position: relative; inset: auto; flex: 1 1 0; min-height: 0; margin: 10px 14px 0; }
+          .pulse-root:has(> .pulse-wall) > .pulse-wall { position: relative; inset: auto; flex: 1 1 0; min-height: 0; margin: 10px 14px 0; }
+          /* A card's heading stops short of its 44px cross. */
+          .pulse-focus-head { padding-right: 52px; }
         }
         @media (max-width: 700px) {
           .close { top: 8px; right: 8px; }
@@ -39788,6 +39790,10 @@ ${parts.buttons}
           .stepper span, .stepper button { width: 36px; height: 36px; }
           button.pulse-mode.is-tappable { min-height: 32px; }
           .compact-button[data-action="set-mode"] { min-height: 44px; }
+          /* A tick and its words were a 15px row to press. */
+          .culture-tick { min-height: 32px; }
+          /* Naming a mark on Live Stats saves or cancels: 44px. */
+          .live-mark-save, .compact-button[data-action="live-mark-cancel"] { min-height: 44px; }
           /* Sensor and equipment cards need about 225px; two-up on a phone
              they ran over each other and pushed the setup window sideways. */
           .mapping-section .grid.three { grid-template-columns: minmax(0, 1fr); }
@@ -39799,8 +39805,9 @@ ${parts.buttons}
           /* The 44px cross, Share and Arrange keep inside the room the head
              already leaves them. */
           .pulse-close { right: 14px; }
-          /* The arrange note is wider than a phone on one line. */
-          .pulse-diag-note { top: 148px; width: max-content; max-width: calc(100% - 28px); white-space: normal; text-align: center; }
+          /* The arrange note is wider than a phone on one line, and starts
+             below the cross, Share and the tick that ends arranging. */
+          .pulse-diag-note { top: 178px; width: max-content; max-width: calc(100% - 28px); white-space: normal; text-align: center; }
           .pulse-focus-card { max-height: min(88vh, 100%); }
         }
         @media (max-aspect-ratio: 1/1) and (max-width: 700px) {
@@ -39819,13 +39826,18 @@ ${parts.buttons}
           /* A phone on its side is as wide as a small computer, so the
              computer's rules lay it out, but it is still worked with a finger. */
           button.primary, button.secondary, button.danger-text, a.secondary { min-height: 44px; }
+          /* The sub-page chips and compact buttons get the upright phone's 36px. */
+          .subnav button, .compact-button { min-height: 36px; }
+          .compact-button[data-action="set-mode"], .live-mark-save, .compact-button[data-action="live-mark-cancel"] { min-height: 44px; }
           .feeding-page .compact-button, .feeding-page .culture-signs .compact-button { min-height: 44px; }
+          /* The save and cancel of a form that opens inside a page. */
+          .feed-overview-editor .compact-button, [data-action="heater-reset-confirm"] { min-height: 44px; }
           /* Three mode presets side by side ran into each other. */
           .preset-row { grid-template-columns: 1fr; }
           /* The data wall is taller than a phone on its side: it starts at
              the top so that all of it can be scrolled to, and stops short of
              the cross, Share and Arrange. */
-          .pulse-root > .pulse-wall { align-content: start; margin: 10px 76px 0; }
+          .pulse-root:has(> .pulse-wall) > .pulse-wall { align-content: start; margin: 10px 76px 0; }
         }
       </style>
     `;

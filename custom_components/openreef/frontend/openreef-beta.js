@@ -1007,6 +1007,7 @@ class OpenReefBetaFab extends HTMLElement {
            Last in the sheet so that it outranks the rules above. */
         @media (max-width: 700px), (max-width: 1000px) and (max-height: 450px) and (pointer: coarse) {
           .orb-icon { width: 44px; height: 44px; }
+          .orb-actions .orb-primary, .orb-actions .orb-secondary:not(.small) { min-height: 44px; }
           .orb-input { font-size: 16px; }
           .orb-scrim { touch-action: none; overscroll-behavior: contain; }
           .orb-body { overscroll-behavior: contain; }
