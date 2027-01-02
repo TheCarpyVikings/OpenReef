@@ -499,7 +499,7 @@ def test_switching_it_on_in_home_assistant_counts_as_by_hand():
     tank = _held()
     tank.set(HEAT, "on", user="owner")
     assert tank.hold["items"][HEAT]["byHand"] and not tank.later(0)
-    tank.hold["items"][RP]["offAt"] = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+    tank.hold["items"][RP]["firstOffAt"] = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
     tank.set(RP, "on")  # the button on the plug itself
     assert tank.hold["items"][RP]["byHand"] and tank.state(RP) == "on"
     tank.set(RP, "off")
@@ -638,7 +638,8 @@ def test_an_old_task_cannot_turn_the_setting_back():
 def test_a_restart_keeps_everything_off():
     tank = _held().restart(**{OWN: "unavailable"})
     tank.set(OWN, "on")
-    assert not [row for row in tank.timers if row.seconds == 10], "the same leak, not a new one"
+    tank.later(10)
+    assert not tank.told(), "the same leak, not a new one"
     tank.later(0)
     for _ in range(3):
         tank.timers_fire()
@@ -983,6 +984,161 @@ def _main() -> int:
             print(f"  FAIL  {name}: {type(exc).__name__}: {exc} ({os.path.basename(line.tb_frame.f_code.co_filename)}:{line.tb_lineno})")
     print(f"\n{len(tests) - len(failed)}/{len(tests)} passed", "" if not failed else f"— FAILED: {', '.join(failed)}")
     return 1 if failed else 0
+
+
+# --- found by an independent review ---------------------------------------------------
+
+def _said_on_clearing(tank):
+    before = len(tank.log())
+    tank.clear()
+    return " ".join(tank.log()[:len(tank.log()) - before])
+
+
+def test_a_mode_started_during_a_leak_does_not_take_the_leak_for_the_tanks_own_state():
+    for mode in ("maintenance", "feed"):
+        tank = Tank().start()
+        tank.settings["modePreviews"][mode] = {"rp": "off", "heat": "off"}
+        tank.wet()
+        tank.mode(mode)
+        tank.set(OWN, "off")
+        tank.clear()
+        for entity in (RP, HEAT):
+            tank.set(entity, "on", user="owner")
+        tank.mode("running")
+        assert tank.states(RP, HEAT) == ["on", "on"], mode
+
+
+def test_clearing_never_sends_the_owner_to_switch_on_something_with_a_run_of_its_own():
+    tank = _mixing()
+    booster = "switch.booster"
+    tank.wet()
+    tank.set(OWN, "off")
+    row = next(row for row in tank.status()["hold"]["items"] if row["entityId"] == booster)
+    assert not row["yours"]
+    assert "RODI booster" not in _said_on_clearing(tank)
+
+    tank = _changing()
+
+    def card(config):
+        config["equipment"]["dp"] = {"type": "other", "armed": True, "label": "Drain pump", "switch_entity_id": "switch.drain"}
+        config["leakResponse"]["equipment"]["dp"] = "Drain pump"
+    tank.save(card)
+    tank.wet()
+    tank.set(OWN, "off")
+    assert "Drain pump" not in _said_on_clearing(tank)
+
+
+def test_a_return_pump_the_water_change_stopped_first_is_still_the_owners_to_switch_on():
+    tank = _changing()
+    tank.save(lambda config: config["leakResponse"]["equipment"].update(rp="Return pump"))
+    tank.set(WATER, "on")
+    run(integration._async_schedule_awc(tank.hass, tank.entry))
+    tank.timers_fire()
+    assert tank.state(RP) == "off" and tank.hold is None, "the water change did not wait"
+    tank.later(10)
+    assert "Switched off: " in tank.told()[-1] and "Off already: Return pump" not in tank.told()[-1], tank.told()
+    tank.set(WATER, "off")
+    said = _said_on_clearing(tank)
+    assert "Return pump" in said and "yourself" in said, said
+
+
+def test_an_automation_that_keeps_switching_a_plug_on_counts_as_the_owner():
+    tank = Tank(ticked=("rp",)).start()
+    tank.wet()
+    rounds = 0
+    while not tank.hold["items"][RP]["byHand"] and rounds < 30:
+        tank.set(RP, "on")
+        tank.later(0)
+        rounds += 1
+        if rounds == 5:
+            tank.hold["items"][RP]["firstOffAt"] = (datetime.now(timezone.utc) - timedelta(seconds=11)).isoformat()
+    assert rounds == 6, rounds
+    assert tank.state(RP) == "on"
+    assert sum("came on again" in line for line in tank.log()) == 1, "the log is not filled with it"
+
+
+def test_a_sensor_that_gets_wet_while_the_leak_is_being_cleared_keeps_the_hold():
+    tank = _changing()
+    tank.wet()
+    tank.set(OWN, "off")
+    stop = integration._async_awc_stop_pumps
+
+    async def slow(*args):
+        tank.hass.states.set(OWN, "on")
+        return await stop(*args)
+    integration._async_awc_stop_pumps = slow
+    try:
+        connection = tank.ask(integration.websocket_leak_clear)
+    finally:
+        integration._async_awc_stop_pumps = stop
+    assert [error.code for error in connection.errors] == ["hazard_active"], connection.errors
+    assert tank.hold and tank.state(HEAT) == "off"
+
+
+def test_a_floor_wet_again_after_a_restart_takes_back_what_was_switched_on_by_hand():
+    tank = Tank().start()
+    tank.wet()
+    tank.set(OWN, "off")
+    tank.set(RP, "on", user="owner")
+    tank.restart(**{OWN: "on"})
+    assert tank.later(10) and tank.state(RP) == "off"
+    tank.restart()
+    tank.later(10)
+    assert not tank.told(), "the same leak is not news after every restart"
+
+
+def test_a_skimmer_that_follows_the_return_pump_follows_it_here_too():
+    def tank(**interlocks):
+        made = Tank(ticked=("rp",), states={"switch.skimmer": "on"}, interlocks=interlocks, equipment=_equipment(
+            sk={"type": "skimmer", "armed": True, "label": "Skimmer", "switch_entity_id": "switch.skimmer"})).start()
+        named = [row["label"] for row in made.status()["rows"]]
+        made.wet()
+        return made.state("switch.skimmer"), named
+    assert tank(skimmerAutoOffWhenReturnPumpOff=True) == ("off", ["Return pump", "Skimmer"])
+    assert tank(skimmerAutoOffWhenReturnPumpOff=False) == ("on", ["Return pump"])
+
+
+def test_what_comes_back_is_said_as_it_will_happen():
+    # An ATO its Max off limit had already handed back to the schedule.
+    tank = Tank(ticked=("ato",), interlocks={"atoDutyCycleEnabled": True},
+                mode={"active": "maintenance", "returnPlan": {"ato": "on"},
+                      "maxOffTimers": {"ato": {"fireAt": "2026-01-01T00:00:00+00:00", "onSchedule": True}}}).start()
+    tank.wet()
+    row = tank.status()["hold"]["items"][0]
+    assert row["comesBack"] == "at its next schedule window", row
+
+    # A mixing pump that is on an equipment card as well, and one standing in too little water.
+    tank = _mixing()
+
+    def card(config):
+        config["equipment"]["mp"] = {"type": "flow_pump", "armed": True, "label": "Mix pump", "switch_entity_id": "switch.mix_a"}
+        config["leakResponse"]["equipment"]["mp"] = "Mix pump"
+    tank.save(card)
+    tank.wet()
+    tank.set(OWN, "off")
+    row = next(row for row in tank.status()["hold"]["items"] if row["entityId"] == "switch.mix_a")
+    assert row["comesBack"].startswith("straight away") and not row["yours"], row
+    tank.settings["mixingStation"]["vessels"]["mix"].update(lowestLitres=10, estimatedLitres=4)
+    row = next(row for row in tank.status()["hold"]["items"] if row["entityId"] == "switch.mix_a")
+    assert row["comesBack"].startswith("once the vessel is above"), row
+    tank.clear()
+    assert tank.state("switch.mix_a") == "off"
+
+    tank = _dosing()
+    tank.wet()
+    tank.set(OWN, "off")
+    assert tank.status()["hold"]["resumes"] == ["Dosing follows its own schedule again."]
+    assert "Dosing follows its own schedule again." in _said_on_clearing(tank)
+
+
+def test_a_dosing_pump_is_not_primed_or_calibrated_during_a_leak():
+    for handler, extra in ((integration.websocket_dosing_prime, {}), (integration.websocket_dosing_calibrate_start, {})):
+        tank = _dosing()
+        tank.wet()
+        before = len(tank.hass.services.calls)
+        connection = tank.ask(handler, channel_id=next(iter(tank.settings["dosing"]["channels"])), **extra)
+        assert [error.code for error in connection.errors] == ["leak_hold"], connection.errors
+        assert not [call for call in tank.hass.services.calls[before:] if call.domain == "button"]
 
 
 if __name__ == "__main__":

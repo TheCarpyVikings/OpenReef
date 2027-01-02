@@ -65,6 +65,7 @@ def _normalise_hold(raw: Any) -> dict[str, Any] | None:
             "label": str(item.get("label") or entity)[:120],
             "wasOn": item.get("wasOn") is True,
             "offAt": str(item.get("offAt") or "")[:40],
+            "firstOffAt": str(item.get("firstOffAt") or item.get("offAt") or "")[:40],
             "byHand": item.get("byHand") is True,
         } for entity, item in list(items.items())[:200] if isinstance(item, Mapping)},
         "mixing": raw.get("mixing") is True,
@@ -97,13 +98,16 @@ def reading(state: Any) -> str:
 
 
 def targets(config: Mapping[str, Any], state_of: Callable[[str], Any],
-            station: Iterable[Mapping[str, str]] = ()) -> list[dict[str, Any]]:
+            station: Iterable[Mapping[str, str]] = (),
+            follow: Iterable[str] = ()) -> list[dict[str, Any]]:
     """What a leak would do to each ticked piece of equipment now, and why not if not.
     The leak itself and "Try it" both read this, so they cannot disagree. ``station``
-    is the mixing station's own plugs, when the owner ticked it."""
+    is the mixing station's own plugs, when the owner ticked it. ``follow`` is equipment
+    that goes off with something ticked."""
     equipment = config.get("equipment") or {}
     rows = []
-    for equipment_id, label in (config.get("leakResponse") or {}).get("equipment", {}).items():
+    ticked = (config.get("leakResponse") or {}).get("equipment", {})
+    for equipment_id, label in {**ticked, **{key: key for key in follow if key not in ticked}}.items():
         mapped = equipment.get(equipment_id)
         row = {"id": equipment_id, "label": label, "entityId": "", "kind": "", "would": "gone"}
         if isinstance(mapped, Mapping):
@@ -144,7 +148,7 @@ def take(config: Mapping[str, Any], wet: Iterable[Mapping[str, str]], rows: Iter
     hold["wet"] += [{**sensor, "at": now.isoformat()} for sensor in wet if sensor["entityId"] not in known]
     for item in hold["items"].values():
         if item["byHand"]:
-            item.update(byHand=False, offAt="", wasOn=True)
+            item.update(byHand=False, offAt="", firstOffAt="", wasOn=True)
     return _with(hold, response, rows, now)
 
 
@@ -160,13 +164,20 @@ def join(config: Mapping[str, Any], rows: Iterable[Mapping[str, Any]], now: date
 def _with(hold: dict[str, Any], response: Mapping[str, Any], rows: Iterable[Mapping[str, Any]],
           now: datetime) -> dict[str, Any]:
     for row in rows:
-        if row["would"] in _ACTED_ON:
-            hold["items"].setdefault(row["entityId"], {
+        if row["would"] in _ACTED_ON and row["entityId"] not in hold["items"]:
+            item = hold["items"][row["entityId"]] = {
                 "id": row["id"], "label": row["label"], "wasOn": row["would"] != "already_off",
-                "offAt": now.isoformat() if row["would"] == "already_off" else "", "byHand": False})
+                "offAt": "", "firstOffAt": "", "byHand": False}
+            if row["would"] == "already_off":
+                seen_off(item, now)
     hold["mixing"] = hold["mixing"] or response["stopMixing"]
     hold["dosing"] = hold["dosing"] or response["stopDosing"]
     return hold
+
+
+def seen_off(item: dict[str, Any], now: datetime) -> None:
+    item["offAt"] = now.isoformat()
+    item["firstOffAt"] = item["firstOffAt"] or item["offAt"]
 
 
 def still_on(hold: Mapping[str, Any] | None) -> dict[str, dict[str, Any]]:
@@ -182,12 +193,14 @@ def names(labels: Iterable[str]) -> str:
 
 def switched_by_hand(item: Mapping[str, Any], old: Any, context: Any, now: datetime) -> bool:
     """A held plug has come on. Did a person do it? Coming back from no answer is the
-    plug's own doing, and straight after the stop it is an order that was on its way."""
+    plug's own doing, and straight after the stop it is an order that was on its way.
+    Counted from the first stop, so that an automation which answers every one of them
+    wins after that, and doesn't work the plug on and off for ever."""
     if str(getattr(old, "state", "")) != "off":
         return False
     if getattr(context, "user_id", None):
         return True
-    return bool(item["offAt"]) and now - datetime.fromisoformat(item["offAt"]) > timedelta(seconds=LATE_ORDER)
+    return bool(item["firstOffAt"]) and now - datetime.fromisoformat(item["firstOffAt"]) > timedelta(seconds=LATE_ORDER)
 
 
 class Watch:
@@ -220,7 +233,6 @@ class Watch:
         self._unsub = self.entry.add_update_listener(self._options_changed)
         hold = self._config()["leakResponse"]["hold"]
         if hold:
-            self._acted = {row["entityId"] for row in hold["wet"]}
             self.check_soon(0)
         await self.refresh()
 
