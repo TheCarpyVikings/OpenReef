@@ -9257,7 +9257,7 @@ class OpenReefPanel extends HTMLElement {
   // about a value, only to package candidate rows and render what comes back.
 
   _icpCtrl() {
-    return "padding:6px 8px;border-radius:8px;border:1px solid #334155;background:#0b1724;color:#f8fafc;color-scheme:dark;";
+    return "padding:6px 8px;border-radius:8px;border:1px solid #334155;background:#0b1724;color:#f8fafc;";
   }
   _icpField() {
     return "display:flex;flex-direction:column;gap:4px;font-size:0.85rem;";
@@ -37812,6 +37812,13 @@ ${parts.buttons}
     return `
       <style>
         :host {
+          /* OpenReef is dark whatever Home Assistant is set to. This tells the
+             browser, for what it draws itself: lists, ticks, the calendar and
+             arrows in a box, scroll bars. The two colours are Home Assistant's
+             own in dark mode; its light ones are too dark to read here. */
+          color-scheme: dark;
+          --secondary-text-color: #9b9b9b;
+          --divider-color: rgba(225, 225, 225, .12);
           /* Plug and sensor names can be one long word; anywhere on the page they wrap before they spill. */
           overflow-wrap: break-word;
           --openreef-accent: ${accent};
@@ -39736,7 +39743,7 @@ ${parts.buttons}
         /* --- Coral Spawning: the sky hero + card language ---------------- */
         .spawn-stack label > span { color: #a7b7ca; font-size: 13px; font-weight: 700; display: grid; gap: 2px; }
         .spawn-stack label > span small { color: #8da2ba; font-weight: 500; }
-        .spawn-stack input, .spawn-stack select { border: 1px solid #2b4056; border-radius: 8px; background: #0b1724; color: #f8fafc; padding: 10px 12px; min-height: 42px; width: 100%; min-width: 0; color-scheme: dark; }
+        .spawn-stack input, .spawn-stack select { border: 1px solid #2b4056; border-radius: 8px; background: #0b1724; color: #f8fafc; padding: 10px 12px; min-height: 42px; width: 100%; min-width: 0; }
         .spawn-stack .hint, .spawn-stack small { color: #9fb3c8; }
         .spawn-stack .section-head h2 { margin: 0; }
         .spawn-hero { padding: 0; overflow: hidden; border-color: var(--openreef-accent-border); background: linear-gradient(180deg, var(--openreef-accent-soft), rgba(11, 23, 36, .92)); box-shadow: inset 4px 0 0 var(--openreef-accent); }
@@ -39887,7 +39894,7 @@ ${parts.buttons}
          * ---------------------------------------------------------------- */
         @media (min-width: 1001px), (min-width: 701px) and (min-height: 451px), (min-width: 701px) and (pointer: fine) {
           /* A camera picture leaves room for the buttons under it. */
-          .cam-dialog:not(.cam-dialog-fullscreen) .cam-stage { max-height: max(200px, calc(min(900px, 92vh) - 250px)); }
+          .cam-dialog:not(.cam-dialog-fullscreen) .cam-stage { max-height: max(200px, calc(min(900px, 92vh) - 285px)); grid-template-rows: minmax(0, 1fr); }
         }
       </style>
     `;

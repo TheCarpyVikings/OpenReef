@@ -481,6 +481,24 @@ test("the page adds only the room its container has not kept", async () => {
   } finally { globalThis.ResizeObserver = realObserver; }
 });
 
+// --- light mode -----------------------------------------------------------
+
+test("the browser is told once that OpenReef is dark", async () => {
+  // With Home Assistant in light mode, Chrome drew a date box's calendar dark on dark and a number
+  // box's arrows white. The feedback window is inside the panel and inherits this.
+  const panel = await makePanel({});
+  const css = bare(panel._styles());
+  assert(/(?<![-\w])color-scheme:\s*dark/.test(baseRule(css, ":host") || ""), "the lists, ticks and scroll bars follow Home Assistant's light mode");
+  const { readFileSync } = await import("node:fs");
+  const source = readFileSync(new URL("../custom_components/openreef/frontend/openreef-panel.js", import.meta.url), "utf8");
+  assertEqual(source.match(/color-scheme:\s*\w+/g).length, 1, "said once, for everything");
+  // Home Assistant's colours for words and lines turn dark in light mode.
+  const host = baseRule(css, ":host");
+  for (const name of new Set([...source.matchAll(/var\((--(?:secondary-text|divider|primary-text|card-background)-color)/g)].map((m) => m[1]))) {
+    assert(host.includes(`${name}:`), `${name} is Home Assistant's, and dark on dark in light mode`);
+  }
+});
+
 // --- fingers and the keyboard ---------------------------------------------
 
 test("close buttons are 44px on a phone, and the Present cross can be seen", async () => {
