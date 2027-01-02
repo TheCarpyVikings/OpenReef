@@ -39820,6 +39820,12 @@ ${parts.buttons}
         .report-events { max-height: none; overflow: visible; }
         /* The last row of a page scrolls clear of the floating feedback button. */
         .page { padding-bottom: calc(var(--or-page-pad) + var(--or-gap-bottom) + 64px); }
+        /* The head grows with a long tank name or an alert, so the data wall
+           follows it in a column; at a fixed distance it slid over the mode
+           chip. */
+        .pulse-root:has(> .pulse-wall) { display: flex; flex-direction: column; }
+        .pulse-root:has(> .pulse-wall) > .pulse-head, .pulse-root:has(> .pulse-wall) > .pulse-foot { position: relative; flex: none; }
+        .pulse-root:has(> .pulse-wall) > .pulse-wall { position: relative; inset: auto; flex: 1 1 0; min-height: 0; margin: 10px 30px 0; }
         /* --- Phones, upright or sideways -------------------------------- *
          * Last in the sheet so that it outranks every rule above it. The
          * second leg is a phone on its side: too wide for the phone tiers,
@@ -39851,12 +39857,7 @@ ${parts.buttons}
           .notice.dirty-bar .compact-button, .sticky-save-warning .compact-button { min-height: 44px; }
           /* A count in a heading row keeps its one line; the words beside it wrap. */
           .section-head > .pill, summary > .pill { flex: none; }
-          /* The head grows with a long tank name or an alert, so on a phone
-             the data wall follows it in a column; it used to start at a fixed
-             distance and slide over the mode chip. */
-          .pulse-root:has(> .pulse-wall) { display: flex; flex-direction: column; }
-          .pulse-root:has(> .pulse-wall) > .pulse-head, .pulse-root:has(> .pulse-wall) > .pulse-foot { position: relative; flex: none; }
-          .pulse-root:has(> .pulse-wall) > .pulse-wall { position: relative; inset: auto; flex: 1 1 0; min-height: 0; margin: 10px 14px 0; }
+          .pulse-root:has(> .pulse-wall) > .pulse-wall { margin: 10px 14px 0; }
           /* A card's heading stops short of its 44px cross. */
           .pulse-focus-head { padding-right: 52px; }
         }
@@ -39903,17 +39904,20 @@ ${parts.buttons}
           .pulse-tile-head { flex-wrap: wrap; gap: 6px 8px; }
           .pulse-tile-head .pill { white-space: nowrap; }
         }
-        @media (max-aspect-ratio: 1/1) and (max-width: 700px) {
-          /* Command Centre on a phone: the same column as the data wall, so
-             the tiles start under the head and stop above the foot, however
-             tall either is. They used to start at a fixed 178px. */
+        @media (max-aspect-ratio: 1/1) {
+          /* Command Centre on an upright screen: the same column as the data
+             wall, so the tiles start under the head and stop above the foot,
+             however tall either is. They used to start at a fixed distance. */
           .pulse-root.pulse-merged { display: flex; flex-direction: column; }
           /* order also decides what is drawn first, so the head is lifted
              back over the backdrop it now precedes. Its least height keeps
              the tiles below the cross, Share and Arrange, as 178px did. */
           .pulse-root.pulse-merged > .pulse-head { position: relative; flex: none; order: -1; z-index: 1; min-height: 168px; }
           .pulse-root.pulse-merged > .pulse-foot { position: relative; flex: none; }
-          .pulse-root.pulse-merged > .pulse-diagram-zone { position: relative; inset: auto; flex: 1 1 0; min-height: 0; margin: 10px 14px 0; }
+          .pulse-root.pulse-merged > .pulse-diagram-zone { position: relative; inset: auto; flex: 1 1 0; min-height: 0; margin: 10px 22px 0; }
+        }
+        @media (max-aspect-ratio: 1/1) and (max-width: 700px) {
+          .pulse-root.pulse-merged > .pulse-diagram-zone { margin: 10px 14px 0; }
         }
         @media (min-width: 701px) and (max-width: 1000px) and (max-height: 450px) and (pointer: coarse) {
           /* A phone on its side is as wide as a small computer, so the
@@ -39941,6 +39945,9 @@ ${parts.buttons}
           .mode-editors .mode-name-grid, .mode-editors .mode-timer-card { display: flex; flex-wrap: wrap; }
           .mode-editors :is(.mode-name-grid, .mode-timer-card) > * { flex: 1 1 260px; min-width: 0; }
           .mode-editors :is(.mode-name-grid, .mode-timer-card) > :first-child { flex: .45 1 160px; }
+          /* Centred while it fits; a wall taller than the screen starts at its
+             top, or what is above it could never be scrolled to. */
+          .pulse-wall { align-content: safe center; }
           /* A camera picture leaves room for the buttons under it. */
           .cam-dialog:not(.cam-dialog-fullscreen) .cam-stage { max-height: max(200px, calc(min(900px, 92vh) - 285px)); grid-template-rows: minmax(0, 1fr); }
         }

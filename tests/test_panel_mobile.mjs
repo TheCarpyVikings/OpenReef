@@ -650,15 +650,21 @@ test("a finger drag stays on the layer it starts on, and a window is above the f
   assert(scrimZ > modal, "the feedback window itself must still open above a window");
 });
 
-test("Present's data wall follows its head on a phone", async () => {
+test("Present's data wall follows its head on every screen", async () => {
   // The head grows with a long tank name or an alert; at a fixed distance the wall slid over it.
-  const phone = phoneRules(await sheet());
-  const column = phone.find((r) => r.selectors.includes(".pulse-root:has(> .pulse-wall)") && /flex-direction:\s*column/.test(r.body));
-  assert(column, "no phone rule lays Present out as a column when it has a data wall");
-  const wall = phone.find((r) => r.selectors.includes(".pulse-root:has(> .pulse-wall) > .pulse-wall") && /position:\s*relative/.test(r.body));
-  assert(wall && /inset:\s*auto/.test(wall.body) && /min-height:\s*0/.test(wall.body), "the wall must take the room under the head and scroll inside it");
-  const head = phone.find((r) => r.selectors.includes(".pulse-root:has(> .pulse-wall) > .pulse-head") && /position:\s*relative/.test(r.body));
-  assert(head, "the head must be in the column, so the wall starts under it");
+  const css = await sheet();
+  for (const read of [phoneRules(css), bigRules(css)]) {
+    const column = read.find((r) => r.selectors.includes(".pulse-root:has(> .pulse-wall)") && /flex-direction:\s*column/.test(r.body));
+    assert(column, "no rule lays Present out as a column when it has a data wall");
+    const wall = read.find((r) => r.selectors.includes(".pulse-root:has(> .pulse-wall) > .pulse-wall") && /position:\s*relative/.test(r.body));
+    assert(wall && /inset:\s*auto/.test(wall.body) && /min-height:\s*0/.test(wall.body), "the wall must take the room under the head and scroll inside it");
+    const head = read.find((r) => r.selectors.includes(".pulse-root:has(> .pulse-wall) > .pulse-head") && /position:\s*relative/.test(r.body));
+    assert(head, "the head must be in the column, so the wall starts under it");
+  }
+  assert(/align-content:\s*safe center/.test(lastBigRule(css, ".pulse-wall", "align-content")?.body || ""), "a wall taller than a laptop loses its top, and cannot be scrolled to it");
+  const upright = mediaBlocks(bare(css)).filter((b) => b.query === "(max-aspect-ratio: 1/1)").flatMap((b) => rules(b.body));
+  assert(upright.some((r) => r.selectors.includes(".pulse-root.pulse-merged > .pulse-diagram-zone") && /position:\s*relative/.test(r.body)),
+    "on an upright tablet the ring, Share and Arrange lie over Command Centre's tiles");
 });
 
 test("a long name on a Present tile is not broken inside a word", async () => {
