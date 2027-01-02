@@ -110,6 +110,58 @@ test("a missing tab strip never throws", async () => {
   panel._keepActiveTabInView();  // no active chip yet
 });
 
+// --- Home Assistant's own menu --------------------------------------------
+
+test("a button opens Home Assistant's menu, only when Home Assistant shows none", async () => {
+  const panel = await makePanel({});
+  let there = null;
+  panel.toggleAttribute = (name, on) => { assertEqual(name, "data-ha-menu", "the attribute the sheet reads"); there = on; };
+  const shown = (narrow, hass) => { panel._hass = { dockedSidebar: "auto", ...hass }; panel.narrow = narrow; return there; };
+  assertEqual(shown(true, {}), true, "on a phone Home Assistant hides its menu, and this is the way to it");
+  assertEqual(shown(false, {}), false, "its menu is on show as a strip of icons");
+  assertEqual(shown(false, { dockedSidebar: "docked" }), false, "its menu is on show");
+  assertEqual(shown(false, { dockedSidebar: "always_hidden" }), true, "a computer whose owner has hidden the menu");
+  assertEqual(shown(true, { kioskMode: true }), false, "a kiosk has no menu to open");
+  assertEqual(shown(true, { auth: { external: { config: { hasSidebar: true } } } }), false, "the app around it has a menu of its own");
+  // A change of Home Assistant's own setting arrives with hass, not with narrow.
+  panel._narrow = false; panel._config = null;
+  panel._subscribeConfigEvents = panel._renderLoading = panel._loadConfig = () => {};
+  panel.hass = { dockedSidebar: "always_hidden" };
+  assertEqual(there, true, "the menu was hidden while OpenReef was open");
+});
+
+test("the menu button is on every page, asks Home Assistant to open its menu, and keeps its corner", async () => {
+  const panel = await makePanel({});
+  assert(/<nav class="tabs">\s*<button class="ha-menu" data-action="ha-menu" aria-label=/.test(panel._tabs()), "it comes first in the row of page buttons, which every page has");
+  const root = { innerHTML: "", addEventListener(type, fn) { if (type === "click") this.click = fn; } };
+  panel.shadowRoot = root;
+  panel._renderLoading();
+  assert(root.innerHTML.includes('data-action="ha-menu"'), "a page that is stuck loading needs the way out most");
+  const sent = [];
+  panel._eventsAttached = false;
+  panel.addEventListener = () => {};
+  panel.dispatchEvent = (event) => sent.push(event);
+  panel._attachEvents();
+  const button = { dataset: { action: "ha-menu" }, closest: () => button, matches: () => false };
+  await root.click({ target: button, preventDefault() {}, stopPropagation() {} });
+  assertEqual(sent.length, 1, "one press, one event");
+  assertEqual(sent[0].type, "hass-toggle-menu", "what Home Assistant listens for, 2026.2 to 2026.12");
+  assert(sent[0].bubbles && sent[0].composed, "it has to leave the panel's shadow root to be heard");
+
+  const css = bare(await sheet());
+  assert(/display:\s*none/.test(baseRule(css, ".ha-menu") || ""), "hidden unless it is wanted");
+  const box = baseRule(css, ":host([data-ha-menu]) .ha-menu");
+  assert(px(box, "width") >= 44 && px(box, "height") >= 44, "a finger needs 44px");
+  const rail = lastPhoneRule(css, ":host([data-ha-menu]) .tabs .ha-menu", "position");
+  assert(/position:\s*sticky;\s*left:/.test(rail?.body || ""), "the page buttons slide sideways on a phone, and it must not go with them");
+  // Centred in what the pinned button leaves: 900 - 48 - (400 - 48 - 100) / 2
+  const strip = { scrollWidth: 1500, clientWidth: 400, scrollLeft: 0,
+    querySelector: (sel) => (sel === ".ha-menu" ? { offsetWidth: 48 } : { offsetLeft: 900, offsetWidth: 100 }) };
+  panel.shadowRoot = { querySelector: () => strip };
+  panel._keepActiveTabInView();
+  assertEqual(strip.scrollLeft, 726, "the active page button must not sit under the menu button");
+});
+
 // --- settings sections -----------------------------------------------------
 
 function withViewport(matches, fn) {
@@ -380,7 +432,8 @@ test("every full-screen layer and window leaves room for the strips", async () =
 
 test("a pinned bar stops under the clock strip, in every tier", async () => {
   const css = await sheet();
-  const bars = [".notice.dirty-bar", ".settings-pinned", ".settings-save", ".sticky-save-warning", ".maint-notice", ".tabs"];
+  const bars = [".notice.dirty-bar", ".settings-pinned", ".settings-save", ".sticky-save-warning", ".maint-notice", ".tabs",
+    ":host([data-ha-menu]) .tabs .ha-menu"]; // held at the left of the page buttons, which pin themselves
   const sticky = [...new Set(rules(css).filter((r) => /position:\s*sticky/.test(r.body)).flatMap((r) => r.selectors))].sort();
   assertEqual(sticky.join(" "), [...bars].sort().join(" "), "a new pinned bar: add it here and give its top the strip");
   for (const rule of rules(css)) {

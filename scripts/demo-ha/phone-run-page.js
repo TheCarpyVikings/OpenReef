@@ -525,6 +525,7 @@
         // A drawing's spots sit where the drawing puts them, and a floating button passes over
         // the page as it scrolls: the press test above says whether either is ever in the way.
         if (inDrawing(a.el) || inDrawing(b.el)) continue;
+        if ([a.el, b.el].some((el) => el.matches(".ha-menu")) && [a.el, b.el].some((el) => el.matches(".tabs button:not(.ha-menu)"))) continue; // the page buttons slide under it
         if (Boolean(pinnedBy(a.el, null)) !== Boolean(pinnedBy(b.el, null))) continue;
         // Words in a sentence that wrap: each one's box spans both lines though the words never touch.
         if ([a.el, b.el].some((el) => getComputedStyle(el).display === "inline" && el.getClientRects().length > 1)) continue;
@@ -641,7 +642,8 @@
       const menu = root().querySelector("[data-action='ha-menu']");
       const there = Boolean(menu && shown(menu));
       if (!menuHidden() && there) add("wayout", "error", "a button for Home Assistant's menu, which is on show already", menu);
-      if (menuHidden()) for (const [name, frac] of [["top", 0], ["middle", 0.5], ["end", 1]]) {
+      // Up to 1024px the page buttons are pinned, and it is one of them; above that they scroll away with the page.
+      if (menuHidden()) for (const [name, frac] of W <= 1024 ? [["top", 0], ["middle", 0.5], ["end", 1]] : [["top", 0]]) {
         setAll(frac);
         const r = there && menu.getBoundingClientRect();
         if (!there || stripOf(r) || r.bottom <= 0 || !hitOk(menu).ok) { add("wayout", "error", `no button opens Home Assistant's own menu with the page at its ${name}`, menu); break; }

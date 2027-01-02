@@ -202,6 +202,7 @@ class OpenReefPanel extends HTMLElement {
 
   set hass(hass) {
     this._hass = hass;
+    this._showMenuButton();
     this._subscribeConfigEvents();
     if (this._config) this._recordLiveReadings();
     if (this._config) {
@@ -226,6 +227,29 @@ class OpenReefPanel extends HTMLElement {
 
     this._renderLoading();
     this._loadConfig();
+  }
+
+  // Home Assistant says whether its side menu has folded away.
+  set narrow(narrow) {
+    this._narrow = Boolean(narrow);
+    this._showMenuButton();
+  }
+
+  // Home Assistant shows no menu on a narrow screen, or when it is set to
+  // hidden, and a page is expected to offer a button for it. The same rule as
+  // Home Assistant's own button. It is drawn on every page and shown by an
+  // attribute on the panel, so that a change needs no redraw.
+  _showMenuButton() {
+    const hass = this._hass;
+    const wanted = Boolean(hass) && (this._narrow || hass.dockedSidebar === "always_hidden")
+      && !hass.kioskMode && hass.auth?.external?.config?.hasSidebar !== true;
+    this.toggleAttribute?.("data-ha-menu", wanted);
+  }
+
+  _menuButton() {
+    return `<button class="ha-menu" data-action="ha-menu" aria-label="Home Assistant menu" title="Home Assistant menu">
+            <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path fill="currentColor" d="M3 6h18v2H3zM3 11h18v2H3zM3 16h18v2H3z"/></svg>
+          </button>`;
   }
 
   _isEditingFormControl() {
@@ -1296,6 +1320,10 @@ class OpenReefPanel extends HTMLElement {
           ? "hatchery" : "";
       }
 
+      if (action === "ha-menu") {
+        this.dispatchEvent(new CustomEvent("hass-toggle-menu", { bubbles: true, composed: true, detail: {} }));
+        return;
+      }
       if (action === "tab") {
         this._stopCameraWebRTC();
         this._stopTimelapse();
@@ -8507,7 +8535,7 @@ class OpenReefPanel extends HTMLElement {
   _renderLoading() {
     this._lastRenderedSetupOpen = false;
     this._lastRenderedSetupStep = null;
-    this.shadowRoot.innerHTML = `${this._styles()}<main class="page"><div class="center-card"><div class="spinner"></div><p>Loading OpenReef...</p></div></main>`;
+    this.shadowRoot.innerHTML = `${this._styles()}<main class="page">${this._menuButton()}<div class="center-card"><div class="spinner"></div><p>Loading OpenReef...</p></div></main>`;
   }
 
   // The open dialog's scroll position, keyed on which dialog it is. A full
@@ -8648,7 +8676,9 @@ class OpenReefPanel extends HTMLElement {
     const active = rail && rail.querySelector("button.active");
     // Nothing to do on the desktop grid, where there is no overflow to scroll.
     if (!active || rail.scrollWidth <= rail.clientWidth + 1) return;
-    rail.scrollLeft = Math.max(0, active.offsetLeft - (rail.clientWidth - active.offsetWidth) / 2);
+    // The middle of what the pinned menu button leaves of the rail.
+    const pinned = rail.querySelector(".ha-menu")?.offsetWidth || 0;
+    rail.scrollLeft = Math.max(0, active.offsetLeft - pinned - (rail.clientWidth - pinned - active.offsetWidth) / 2);
   }
 
   // BETA-FEEDBACK: whole method is beta scaffolding — delete it, the two calls
@@ -18349,6 +18379,7 @@ const rigSteps = [
     const activeGroup = this._navGroupFor(this._activeTab).id;
     return `
       <nav class="tabs">
+        ${this._menuButton()}
         ${this._navGroups().map((group) => `
           <button class="${activeGroup === group.id ? "active" : ""}" data-action="tab"
             data-id="${group.id === "home" ? "mission" : group.id}" aria-label="${group.label}">
@@ -37966,6 +37997,10 @@ ${parts.buttons}
         .button-row.end { justify-content: flex-end; }
         .tabs { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; margin-bottom: 10px; }
         .tab-icon { opacity: 0.85; margin-right: 2px; }
+        .ha-menu { display: none; }
+        :host([data-ha-menu]) .ha-menu { display: grid; place-items: center; flex: 0 0 48px; width: 48px; height: 44px; padding: 0; border: 0; border-radius: 8px; color: #dcecff; background: transparent; }
+        :host([data-ha-menu]) .tabs { display: flex; }
+        :host([data-ha-menu]) .tabs button:not(.ha-menu) { flex: 1 1 120px; }
         /* The Helm's second deck: siblings of the current page, one tap away. */
         .subnav { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin: 0 0 14px; }
         .subnav button { border: 1px solid rgba(255,255,255,0.14); border-radius: 999px; background: transparent; color: #9fb3c0; padding: 5px 13px; font-size: 12.5px; min-height: 28px; }
@@ -39645,10 +39680,16 @@ ${parts.buttons}
             -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
           }
           .tabs::-webkit-scrollbar { display: none; }
-          /* The rail is pinned and 58px tall, so a bar that pins stops under
+          /* Home Assistant's menu keeps its corner while the chips slide
+             under it. 44px to press, and no taller than the rail was. */
+          :host([data-ha-menu]) .tabs { scroll-padding-left: 48px; }
+          :host([data-ha-menu]) .tabs button:not(.ha-menu) { flex: 0 0 auto; }
+          :host([data-ha-menu]) .tabs .ha-menu { position: sticky; left: calc(-1 * var(--or-page-pad, 12px)); z-index: 1; align-self: stretch; height: auto; min-height: 44px; margin: -2px 0 -2px calc(-1 * var(--or-page-pad, 12px)); border-radius: 0; background: #07111a; box-shadow: 6px 0 6px #07111a; scroll-snap-align: none; }
+          /* The rail is pinned and about 60px tall, so a bar that pins stops under
              it, not behind it, and a jump lands below them both. */
           .maint-notice { top: calc(70px + var(--or-safe-top)); }
-          .notice.dirty-bar, .settings-pinned { top: calc(58px + var(--or-safe-top)); }
+          .notice.dirty-bar { top: calc(58px + var(--or-safe-top)); }
+          .settings-pinned { top: calc(62px + var(--or-safe-top)); }
           .settings-save { top: calc(68px + var(--or-safe-top)); }
           .settings-group, .settings-section, [id^="or-dose-ch-"] { scroll-margin-top: calc(114px + var(--or-safe-top)); }
           .settings-pinned:has(.sticky-save-warning) ~ .settings-group,
