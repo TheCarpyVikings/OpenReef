@@ -38470,9 +38470,9 @@ ${parts.buttons}
         .mode-mini-row.missing { border-color: #a16207; }
         .mode-mini-row span { color: #67e8f9; font-weight: 800; text-transform: uppercase; }
         .mode-mini-row small { color: #8da2ba; }
-        /* Two side by side, where each has the 490px its timer row needs: with Home Assistant's
-           menu open a tablet has not, and the second one ran off the card. */
-        .grid.mode-editors { grid-template-columns: repeat(auto-fit, minmax(min(100%, max(490px, 50% - 8px)), 1fr)); }
+        /* Two side by side where each has 400px. A name row or a timer row that
+           has not the room for both its parts puts one under the other. */
+        .grid.mode-editors { grid-template-columns: repeat(auto-fit, minmax(min(100%, max(400px, 50% - 8px)), 1fr)); }
         .mode-name-grid { display: grid; grid-template-columns: minmax(160px, .35fr) minmax(240px, 1fr); gap: 12px; }
         .mode-timer-card { display: grid; grid-template-columns: minmax(160px, .45fr) minmax(260px, 1fr); gap: 12px; align-items: stretch; border: 1px solid #24364a; border-radius: 8px; padding: 12px; background: rgba(11, 23, 36, .72); }
         .mode-equip-row { display: grid; gap: 8px; border-top: 1px solid #1b2a3c; padding-top: 8px; }
@@ -39937,6 +39937,10 @@ ${parts.buttons}
          * here can change a phone.
          * ---------------------------------------------------------------- */
         @media (min-width: 1001px), (min-width: 701px) and (min-height: 451px), (min-width: 701px) and (pointer: fine) {
+          .mode-editors > .mapping-section { margin-top: 0; }
+          .mode-editors .mode-name-grid, .mode-editors .mode-timer-card { display: flex; flex-wrap: wrap; }
+          .mode-editors :is(.mode-name-grid, .mode-timer-card) > * { flex: 1 1 260px; min-width: 0; }
+          .mode-editors :is(.mode-name-grid, .mode-timer-card) > :first-child { flex: .45 1 160px; }
           /* A camera picture leaves room for the buttons under it. */
           .cam-dialog:not(.cam-dialog-fullscreen) .cam-stage { max-height: max(200px, calc(min(900px, 92vh) - 285px)); grid-template-rows: minmax(0, 1fr); }
         }

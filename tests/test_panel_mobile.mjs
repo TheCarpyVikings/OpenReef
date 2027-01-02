@@ -682,7 +682,11 @@ test("two mode editors share a row only when both fit", async () => {
   // A tablet with Home Assistant's menu open is over 900px wide and has no room for two.
   const panel = await makePanel({});
   const rule = baseRule(panel._styles(), ".grid.mode-editors");
-  assert(/auto-fit, minmax\(min\(100%,/.test(rule || ""), "the mode editors run off their card when it is narrow");
+  const least = /auto-fit, minmax\(min\(100%, max\((\d+)px,/.exec(rule || "");
+  assert(least, "the mode editors run off their card when it is narrow");
+  // A 1280 laptop: less 256px of menu, a scroll bar, and the page's, the section's and its own edges.
+  assert(Number(least[1]) * 2 + 16 <= 1280 - 256 - 15 - 48 - 38, "with Home Assistant's menu open a small laptop stacks them, half the width empty");
+  assert(/flex-wrap:\s*wrap/.test(lastBigRule(panel._styles(), ".mode-editors .mode-timer-card", "flex-wrap")?.body || ""), "the timer row needs 440px side by side, and runs off an editor of 400");
   assert(panel._modePreviewSettings.toString().includes("grid mode-editors"), "the mode editors are not in that grid");
 });
 
