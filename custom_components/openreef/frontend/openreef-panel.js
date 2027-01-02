@@ -38155,7 +38155,7 @@ ${parts.buttons}
         .settings-group { display: grid; gap: 12px; }
         .settings-group, .settings-section, [id^="or-dose-ch-"] { scroll-margin-top: calc(56px + var(--or-safe-top)); }
         .settings-pinned:has(.sticky-save-warning) ~ .settings-group,
-        .settings-pinned:has(.sticky-save-warning) ~ .settings-group :is(.settings-section, [id^="or-dose-ch-"]) { scroll-margin-top: calc(112px + var(--or-safe-top)); }
+        .settings-pinned:has(.sticky-save-warning) ~ .settings-group :is(.settings-section, [id^="or-dose-ch-"]) { scroll-margin-top: calc(128px + var(--or-safe-top)); }
         .settings-group-head { margin: 14px 0 0; font-size: 13px; letter-spacing: .08em; text-transform: uppercase; color: #8da2ba; display: flex; align-items: center; gap: 8px; }
         .settings-group-head span { font-size: 15px; }
         .how-it-works { display: grid; gap: 8px; justify-items: start; }
@@ -39696,7 +39696,7 @@ ${parts.buttons}
           .settings-save { top: calc(68px + var(--or-safe-top)); }
           .settings-group, .settings-section, [id^="or-dose-ch-"] { scroll-margin-top: calc(114px + var(--or-safe-top)); }
           .settings-pinned:has(.sticky-save-warning) ~ .settings-group,
-          .settings-pinned:has(.sticky-save-warning) ~ .settings-group :is(.settings-section, [id^="or-dose-ch-"]) { scroll-margin-top: calc(170px + var(--or-safe-top)); }
+          .settings-pinned:has(.sticky-save-warning) ~ .settings-group :is(.settings-section, [id^="or-dose-ch-"]) { scroll-margin-top: calc(190px + var(--or-safe-top)); }
           .subnav { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin: 0 calc(-1 * var(--or-page-pad, 12px)) 12px; padding: 0 var(--or-page-pad, 12px); }
           .subnav::-webkit-scrollbar { display: none; }
           .subnav button { flex: 0 0 auto; white-space: nowrap; }
@@ -39974,8 +39974,10 @@ ${parts.buttons}
           .feed-overview-editor .check-row input { flex: none; width: 20px; min-height: 20px; }
           .log-controls { margin-bottom: 10px; }
           .section-head + .log-controls { margin-top: 12px; }
-          /* A camera picture leaves room for the buttons under it. */
-          .cam-dialog:not(.cam-dialog-fullscreen) .cam-stage { max-height: max(200px, calc(min(900px, 92vh) - 285px)); grid-template-rows: minmax(0, 1fr); }
+          /* A camera picture is whole inside its frame, and leaves room for the
+             buttons under it. */
+          .cam-stage { grid-template-rows: minmax(0, 1fr); }
+          .cam-dialog:not(.cam-dialog-fullscreen) .cam-stage { max-height: max(200px, calc(min(900px, 92vh) - 285px)); }
         }
         /* A tablet is pressed with a finger too. What closes, saves or switches
            is 44px, as on a phone; the small buttons get a phone's 36px. */

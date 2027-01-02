@@ -627,6 +627,8 @@ test("a window's rows keep their own height, on a phone and on a laptop", async 
   }
   assert(/max-height:/.test(lastBigRule(css, ".cam-dialog:not(.cam-dialog-fullscreen) .cam-stage", "max-height")?.body || ""),
     "a camera picture as tall as the window leaves its buttons below the fold");
+  assert(/grid-template-rows:\s*minmax\(0, 1fr\)/.test(lastBigRule(css, ".cam-stage", "grid-template-rows")?.body || ""),
+    "a camera picture taller than its frame, full screen or not, loses its bottom edge");
 });
 
 test("a finger drag stays on the layer it starts on, and a window is above the feedback button", async () => {

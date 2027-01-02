@@ -908,7 +908,7 @@ class OpenReefBetaFab extends HTMLElement {
           min-width: 17px; height: 17px; font-size: 10.5px; font-weight: 800;
           display: inline-flex; align-items: center; justify-content: center; padding: 0 4px;
         }
-        .orb-body { overflow-y: auto; padding: 4px 20px 20px; -webkit-overflow-scrolling: touch; }
+        .orb-body { overflow-y: auto; overscroll-behavior: contain; padding: 4px 20px 20px; -webkit-overflow-scrolling: touch; }
 
         .orb-lede, .orb-fine { color: #8da2ba; line-height: 1.55; }
         .orb-lede { margin: 4px 0 14px; font-size: 14px; }
