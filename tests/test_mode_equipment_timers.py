@@ -426,6 +426,103 @@ def test_max_off_cap_cancelled_on_return():
     assert len(sched.pending()) == 0
 
 
+# --- an ATO on its own schedule waits for that schedule ------------------------
+
+def _scheduled_ato(minutes_to_window, **extra):
+    """An ATO that Maintenance switches off, with two-minute windows every hour."""
+    entry = FakeEntry(options={CONF_SETTINGS: integration._normalise_core_config(_cfg(
+        {"ato1": _equip("ato", "switch.ato", label="Top-off", **extra)},
+        {"maintenance": {"ato1": "off"}},
+        interlocks={"atoDutyCycleEnabled": True},
+    ))})
+    _window_starts(entry, minutes_to_window)
+    hass = FakeHass(states={"switch.ato": "on"}, entries=[entry])
+    return entry, hass
+
+
+def _window_starts(entry, in_minutes):
+    anchor = integration.dt_util.now() + timedelta(minutes=in_minutes)
+    entry.options[CONF_SETTINGS]["interlocks"].update(
+        atoDutyCycleAnchorTime=anchor.strftime("%H:%M"),
+        atoDutyCycleIntervalMinutes=60, atoDutyCycleOnSeconds=120)
+
+
+def _duty(hass, entry, target):
+    run(integration._async_set_ato_duty_cycle_state(hass, entry, target, f"window-{target}", "started"))
+
+
+def _messages(entry, text):
+    return [row["message"] for row in entry.options[CONF_SETTINGS]["activity"] if text in row["message"]]
+
+
+def test_the_max_off_limit_leaves_an_ato_off_outside_its_schedule_window():
+    sched = install_scheduler(integration)
+    entry, hass = _scheduled_ato(30, maxOffSeconds=600)
+    run(integration._async_apply_mode(hass, entry, "maintenance", None))
+    run(sched.fire_all())
+    assert hass.states.get("switch.ato").state == "off"
+    assert len(_messages(entry, "Top-off is past its max-off limit")) == 1
+    # The schedule has it back, so its next window tops up although Maintenance is still on,
+    # and the end of that window switches it off.
+    run(sched.fire_all())
+    assert len(_messages(entry, "Top-off is past its max-off limit")) == 1, "said once"
+    _duty(hass, entry, "on")
+    assert hass.states.get("switch.ato").state == "on"
+    _duty(hass, entry, "off")
+    assert hass.states.get("switch.ato").state == "off"
+
+
+def test_the_max_off_limit_restores_a_scheduled_ato_inside_its_window():
+    sched = install_scheduler(integration)
+    entry, hass = _scheduled_ato(0, maxOffSeconds=600)
+    run(integration._async_apply_mode(hass, entry, "maintenance", None))
+    run(sched.fire_all())
+    assert hass.states.get("switch.ato").state == "on"
+    _duty(hass, entry, "off")
+    assert hass.states.get("switch.ato").state == "off", "the window's end still counts"
+
+
+def test_the_schedule_leaves_an_ato_alone_until_its_max_off_limit_passes():
+    install_scheduler(integration)
+    entry, hass = _scheduled_ato(0, maxOffSeconds=600)
+    run(integration._async_apply_mode(hass, entry, "maintenance", None))
+    _duty(hass, entry, "on")
+    assert hass.states.get("switch.ato").state == "off"
+
+
+def test_the_max_off_limit_restores_the_ato_when_its_schedule_is_switched_off():
+    sched = install_scheduler(integration)
+    entry, hass = _scheduled_ato(30, maxOffSeconds=600)
+    run(integration._async_apply_mode(hass, entry, "maintenance", None))
+    run(sched.fire_all())
+    assert hass.states.get("switch.ato").state == "off"
+    entry.options[CONF_SETTINGS]["interlocks"]["atoDutyCycleEnabled"] = False
+    run(integration._async_schedule_max_off_timers(hass, entry))
+    run(sched.fire_all())
+    assert hass.states.get("switch.ato").state == "on"
+
+
+def test_a_restart_delay_leaves_an_ato_to_a_schedule_switched_on_since():
+    sched = install_scheduler(integration)
+    entry, hass = _scheduled_ato(30, powerOnDelaySeconds=120)
+    entry.options[CONF_SETTINGS]["interlocks"]["atoDutyCycleEnabled"] = False
+    run(integration._async_apply_mode(hass, entry, "maintenance", None))
+    run(integration._async_apply_mode(hass, entry, "running", None))
+    entry.options[CONF_SETTINGS]["interlocks"]["atoDutyCycleEnabled"] = True
+    run(sched.fire_all())
+    assert hass.states.get("switch.ato").state == "off"
+
+
+def test_the_end_of_a_mode_leaves_an_ato_to_its_schedule():
+    for extra in ({}, {"powerOnDelaySeconds": 120}, {"type": ""}):
+        sched = install_scheduler(integration)
+        entry, hass = _scheduled_ato(30, **extra)
+        run(integration._async_apply_mode(hass, entry, "maintenance", None))
+        run(integration._async_apply_mode(hass, entry, "running", None))
+        run(sched.fire_all())
+        assert hass.states.get("switch.ato").state == "off", extra
+
+
 # --- tiny standalone runner -------------------------------------------------
 
 def _main() -> int:

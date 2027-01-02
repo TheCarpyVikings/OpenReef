@@ -393,6 +393,8 @@ def guard_reasons(
 
     if guards.get("suspendDuringAwc", True) and live.get("awcActive"):
         block("awc_active", "Suspended — an automatic water change is active.")
+    if live.get("leakHold"):
+        block("leak_hold", live["leakHold"])
 
     suspended_until = _parse_iso(state.get("suspendedUntil"))
     now_dt = live.get("now") or now

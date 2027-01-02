@@ -54,6 +54,7 @@ const sensors = { temp: "demo_tank_temperature", sump_temp: "demo_sump_temperatu
   alkalinity: "demo_tank_alkalinity", calcium: "demo_tank_calcium", magnesium: "demo_tank_magnesium", nitrate: "demo_tank_nitrate",
   phosphate: "demo_tank_phosphate", orp: "demo_tank_orp" };
 for (const [id, ent] of Object.entries(sensors)) { cfg.sensors[id].entity_id = `sensor.${ent}`; cfg.sensors[id].enabled = true; }
+Object.assign(cfg.sensors.leak, { entity_id: "binary_sensor.demo_leak_sensor", enabled: true });
 const equip = { return_pump: ["Demo return pump", "return_pump", "demo_return_pump"], heater: ["Demo heater", "heater", "demo_heater"],
   skimmer: ["Demo skimmer", "skimmer", "demo_skimmer"], wavemaker: ["Demo wavemaker", "display_wavemaker", "demo_wavemaker"],
   ato: ["Demo ATO", "ato", "demo_ato"], light: ["Demo light", "lighting", "demo_light"] };

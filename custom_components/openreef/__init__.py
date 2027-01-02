@@ -125,8 +125,10 @@ from .const import (
     MODE_VERIFY_DEFAULT_DELAY_SECONDS,
     EQUIPMENT_HELD_RETRY_SECONDS,
     EQUIPMENT_MAX_OFF_MAX_SECONDS,
+    LEAK_HOLD_CHOSEN,
     LEAK_HOLD_RETURN_PUMP,
     LEAK_HOLD_SKIMMER,
+    LEAK_HOLD_WET,
     ICP_REPORTS_MAX,
     MANUAL_TEST_CADENCE_PRESETS,
     MANUAL_READINGS_MAX,
@@ -244,6 +246,7 @@ from . import dosing as dosing_engine
 from . import icp
 from . import mixing as mixing_engine
 from . import cultures as cultures_engine
+from . import leak_response
 from . import livestock as livestock_engine
 from . import report as report_engine
 from . import cooling as cooling_engine
@@ -336,7 +339,7 @@ EQUIPMENT_TIMER_UNSUBS = "equipment_timer_unsubs"
 MAX_OFF_UNSUBS = "max_off_unsubs"
 MAX_OFF_HELD = "max_off_held"  # caps past their time that the ATO or leak rules still hold off
 WATER_HELD_PROFILES = {"ato", "return_pump"}  # late timers for these switch under the water lock
-LEAK_HOLD_REASONS = {LEAK_HOLD_RETURN_PUMP, LEAK_HOLD_SKIMMER}
+LEAK_HOLD_REASONS = {LEAK_HOLD_RETURN_PUMP, LEAK_HOLD_SKIMMER, LEAK_HOLD_CHOSEN, LEAK_HOLD_WET}
 MODE_VERIFY_UNSUB = "mode_verify_unsub"
 WAVEMAKER_REMINDER_UNSUB = "wavemaker_reminder_unsub"
 WAVEMAKER_REMINDER_LAST = "wavemaker_reminder_last"
@@ -377,6 +380,13 @@ AWC_STATE_LOCK = "awc_state_lock"
 # demo mode's virtual pump states) — mirrors DOSING_RUNTIME; resetting on restart
 # just means at most one re-notify / a fresh sim sandbox.
 AWC_RUNTIME = "awc_runtime"
+LEAK_WATCH = "leak_watch"
+LEAK_TOLD = "leak_told"  # the held plugs the owner has been told are not off
+LEAK_CAME_BACK = "leak_came_back"  # when the log last said so of a held plug, by name
+LEAK_UNFINISHED = "leak_unfinished"  # a leak is being dealt with, or was when something went wrong
+LEAK_ORDER_TIMEOUT_S = 10.0
+LEAK_STOP_TIMEOUT_S = 20.0  # for a water change, the mixing station and dosing together
+AWC_LEAK_UNREAD_UNSUB = "awc_leak_unread_unsub"  # a leak sensor silent at a restart
 AWC_CALRUN_UNSUB = "awc_calrun_unsub"  # timed calibration-run stop timer
 NPS_DRAIN_UNSUB = "nps_drain_unsub"    # feed-exchange matched-drain stop timer
 # Mixing station: serialises batch-state transitions the same way AWC_STATE_LOCK
@@ -2956,6 +2966,7 @@ def _normalise_core_config(settings: Any) -> dict[str, Any]:
                     "switch_entity_id": _normalise_entity_id(
                         cap_state.get("switch_entity_id")
                     ),
+                    **({"onSchedule": True} if cap_state.get("onSchedule") is True else {}),
                 }
             mode["maxOffTimers"] = cleaned_caps
 
@@ -3629,6 +3640,12 @@ def _normalise_core_config(settings: Any) -> dict[str, Any]:
         reef_replay.get("incidentWindowMinutes"), 20, 5, 120
     )
     reef_replay["retention"] = _clamp_int(reef_replay.get("retention"), 25, 5, 100)
+
+    config["leakResponse"] = leak_response.normalise(config.get("leakResponse"))
+    for equipment_id in config["leakResponse"]["equipment"]:
+        named = (config.get("equipment") or {}).get(equipment_id)
+        if isinstance(named, dict):
+            config["leakResponse"]["equipment"][equipment_id] = _equipment_label(equipment_id, named)
 
     interlocks = config.setdefault("interlocks", {})
     if not isinstance(interlocks, dict):
@@ -6854,6 +6871,29 @@ def _ato_duty_cycle_window(
     return active, window_key, window_start + timedelta(seconds=on_seconds)
 
 
+def _ato_keeps_a_schedule(
+    config: dict[str, Any], equipment_id: str, mapped: dict[str, Any]
+) -> bool:
+    """The ATO safety schedule decides when this plug is on, and nothing else does."""
+    return bool((config.get("interlocks") or {}).get("atoDutyCycleEnabled")) and (
+        _equipment_profile_for_config(equipment_id, mapped) == "ato"
+    )
+
+
+def _ato_on_schedule_now(config: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+    """The ATOs the schedule switches now: all of them in Running, and in any other
+    mode only those whose max-off limit handed them back to it."""
+    mode = config.get("mode")
+    if not isinstance(mode, dict):
+        return []
+    armed = _armed_ato_equipment(config)
+    if mode.get("active") == "running":
+        return armed
+    caps = mode.get("maxOffTimers")
+    caps = caps if isinstance(caps, dict) else {}
+    return [item for item in armed if (caps.get(item[0]) or {}).get("onSchedule")]
+
+
 def _armed_ato_equipment(config: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
     return _armed_equipment_by_profile(config, "ato")
 
@@ -6918,18 +6958,67 @@ def _leak_stop_holds(hass: HomeAssistant, config: dict[str, Any]) -> bool:
     )
 
 
+def _leak_response_now(hass: HomeAssistant) -> tuple[dict[str, Any], dict[str, Any]]:
+    """What the owner chose for a leak and what one holds off now, with the settings it
+    came from. Read from the store every time: a leak can land between any two awaits."""
+    entry = _first_entry(hass)
+    settings = (entry.options.get(CONF_SETTINGS) if entry is not None else None) or {}
+    return leak_response.normalise(settings.get("leakResponse")), settings
+
+
+def _leak_sensor_wet(hass: HomeAssistant, settings: dict[str, Any]) -> bool:
+    return any(leak_response.reading(hass.states.get(row["entityId"])) == "wet"
+               for row in leak_response.sensors(settings))
+
+
+def _leak_keeps_off(hass: HomeAssistant, entity: str) -> str:
+    """Why a leak keeps this plug off, or "". Every switch-on that OpenReef makes by
+    itself asks this first, whatever the plug is for: one plug can have two jobs."""
+    response, settings = _leak_response_now(hass)
+    item = (response["hold"] or {}).get("items", {}).get(entity)
+    if item is not None:
+        return "" if item["byHand"] else LEAK_HOLD_CHOSEN
+    if not response["enabled"]:
+        return ""
+    # Wet, and still inside the wait: nothing that is about to go off comes on.
+    chosen = {row["entityId"] for row in leak_response.targets(
+        {**settings, "leakResponse": response}, hass.states.get) if row["would"] != "not_armed"}
+    return LEAK_HOLD_WET if entity in chosen and _leak_sensor_wet(hass, settings) else ""
+
+
+def _leak_holds(config: dict[str, Any], part: str) -> bool:
+    """A leak holds the ``mixing`` station or ``dosing`` stopped."""
+    return bool(((config.get("leakResponse") or {}).get("hold") or {}).get(part))
+
+
+def _leak_refuses(hass: HomeAssistant, part: str) -> str:
+    """Why nobody can start the mixing station, a dose or a water change just now."""
+    response, settings = _leak_response_now(hass)
+    chosen = {"mixing": response["stopMixing"], "dosing": response["stopDosing"], "water": True}[part]
+    if (response["hold"] or {}).get(part, part == "water" and response["hold"] is not None):
+        return "A leak stopped it. Clear the leak first, once everything is dry."
+    if response["enabled"] and chosen and _leak_sensor_wet(hass, settings):
+        return "A leak sensor is wet."
+    return ""
+
+
 def _leak_hold_reason(
     hass: HomeAssistant, config: dict[str, Any], profile: str, mapped: dict[str, Any]
 ) -> str:
-    """Why a leak keeps this return pump (or a skimmer that stops with it) off.
+    """Why a leak keeps this equipment off: because the owner chose it, or because it is
+    the return pump (or a skimmer that stops with it) and a leak stopped a water change.
 
     The leak stop used to be undone by the next timer: the end of a timed mode, a
     max-off limit or a restart delay switched the return pump on over a wet floor."""
+    entity = _normalise_entity_id(mapped.get("switch_entity_id"))
+    switch = hass.states.get(entity)
+    chosen = _leak_keeps_off(hass, entity)
+    if switch is not None and switch.state == "on" and chosen != LEAK_HOLD_CHOSEN:
+        return ""  # somebody switched it on by hand since: that is theirs to do
+    if chosen:  # held, and on: its order to go off has not landed yet
+        return chosen
     if profile not in {"return_pump", "skimmer"} or not _leak_stop_holds(hass, config):
         return ""
-    switch = hass.states.get(_normalise_entity_id(mapped.get("switch_entity_id")))
-    if switch is not None and switch.state == "on":
-        return ""  # somebody switched it on by hand since: that is theirs to do
     if profile == "return_pump":
         return LEAK_HOLD_RETURN_PUMP
     if (config.get("interlocks") or {}).get(
@@ -6952,11 +7041,12 @@ def _equipment_safety_block_reason(
     if desired_state != "on":
         return ""
     profile = _equipment_profile_for_config(equipment_id, mapped)
+    leak = "" if by_hand else _leak_hold_reason(hass, config, profile, mapped)
     if profile == "ato":
         if _awc_ato_suspended(config):
             return "ATO held: an automatic water change is in progress"
-        return _ato_return_pump_block_reason(hass, config)
-    return "" if by_hand else _leak_hold_reason(hass, config, profile, mapped)
+        return leak or _ato_return_pump_block_reason(hass, config)
+    return leak
 
 
 async def _async_auto_off_skimmers_for_return_pump(
@@ -7027,14 +7117,19 @@ async def _async_set_ato_duty_cycle_state_locked(
     if target_state == "on" and hass.data.get(DOMAIN, {}).get("unloading"):
         return
     latest_config = _config_from_entry(entry)
-    mode = latest_config.get("mode", {})
-    if not isinstance(mode, dict) or mode.get("active") != "running":
+    scheduled = _ato_on_schedule_now(latest_config)
+    if not scheduled:
         return
 
     if target_state == "on":
+        free = [item for item in scheduled
+                if not _leak_keeps_off(hass, _normalise_entity_id(item[1].get("switch_entity_id")))]
         block_reason = _ato_return_pump_block_reason(hass, latest_config)
         if not block_reason and _awc_ato_suspended(latest_config):
             block_reason = "automatic water change in progress"
+        if not block_reason and not free:
+            return  # the leak itself has been told, and every window would say it again
+        scheduled = free
         if block_reason:
             interlocks = latest_config.setdefault("interlocks", {})
             last_block = (
@@ -7055,7 +7150,7 @@ async def _async_set_ato_duty_cycle_state_locked(
 
     changed: list[str] = []
     unavailable: list[str] = []
-    for equipment_id, mapped in _armed_ato_equipment(latest_config):
+    for equipment_id, mapped in scheduled:
         switch_entity = _normalise_entity_id(mapped.get("switch_entity_id"))
         state = hass.states.get(switch_entity)
         if state is None or state.state in UNAVAILABLE_STATES:
@@ -7344,6 +7439,14 @@ def _preserve_unowned_automation(
     except RuntimeError:  # synchronous bookkeeping outside an event loop
         task = None
     awc_lock = hass.data.get(DOMAIN, {}).get(AWC_STATE_LOCK)
+    stored_leak = leak_response.normalise((entry.options.get(CONF_SETTINGS) or {}).get("leakResponse"))
+    incoming_leak = config.get("leakResponse")
+    if (task is None or getattr(awc_lock, "owner", None) is not task
+            or not isinstance(incoming_leak, dict)):
+        config["leakResponse"] = stored_leak
+    else:
+        # Only _save_leak_hold changes what a leak holds off, whoever saves.
+        incoming_leak["hold"] = stored_leak["hold"]
     if task is None or getattr(awc_lock, "owner", None) is not task:
         stored_awc = _awc_cfg(entry.options.get(CONF_SETTINGS) or {})
         if stored_awc:
@@ -7819,6 +7922,9 @@ async def _async_schedule_delayed_equipment_on(
         if state is None or state.state in UNAVAILABLE_STATES or state.state == "on":
             return
 
+        if _ato_keeps_a_schedule(latest_config, equipment_id, latest_mapped):
+            return  # the schedule was switched on since: its next window tops up
+
         # The tank has moved on since Running was pressed: ask again.
         block_reason = _equipment_safety_block_reason(
             hass, latest_config, equipment_id, latest_mapped, "on"
@@ -7988,8 +8094,9 @@ async def _async_switch_unless_leak(
 ) -> str:
     """Switch one device for a mode or a timer. Returns why not, if a leak holds it.
 
-    A leak can stop everything while a mode is part-way through its switches, so a
-    return pump is looked at again, and switched, under the water lock."""
+    A leak can stop everything while a mode is part-way through its switches, so each
+    device is looked at again just before it is switched, and a return pump under the
+    water lock."""
 
     async def _switch() -> None:
         await hass.services.async_call(
@@ -8002,8 +8109,11 @@ async def _async_switch_unless_leak(
 
     profile = _equipment_profile_for_config(equipment_id, mapped)
     if target_state != "on" or profile != "return_pump":
-        await _switch()
-        return ""
+        held = (_leak_hold_reason(hass, _config_from_entry(entry), profile, mapped)
+                if target_state == "on" else "")
+        if not held:
+            await _switch()
+        return held
     async with _awc_lock(hass):
         held = _leak_hold_reason(hass, _config_from_entry(entry), profile, mapped)
         if not held:
@@ -8289,6 +8399,22 @@ async def _async_arm_max_off_timer(
         switch_entity = _normalise_entity_id(mapped.get("switch_entity_id"))
         label = _equipment_label(equipment_id, mapped)
         sw_state = hass.states.get(switch_entity) if switch_entity else None
+        if _ato_keeps_a_schedule(latest_config, equipment_id, mapped):
+            # Back to the schedule, not straight on: an ATO left on between its
+            # windows is what the schedule is there to prevent.
+            cap_timers[equipment_id]["onSchedule"] = True
+            _append_activity(
+                latest_config,
+                f"{label} is past its max-off limit: it is back on its safety schedule, "
+                "and comes on at the next window",
+                "warning",
+            )
+            await _async_save_config(hass, latest_entry, latest_config)
+            active, window_key, _off_at = _ato_duty_cycle_window(latest_config, dt_util.now())
+            if active:
+                await _async_set_ato_duty_cycle_state_locked(
+                    hass, latest_entry, "on", window_key, "started")
+            return
         if switch_entity and (sw_state is None or sw_state.state != "on"):
             block_reason = _equipment_safety_block_reason(
                 hass, latest_config, equipment_id, mapped, "on"
@@ -8346,7 +8472,13 @@ async def _async_schedule_max_off_timers(
     cap_timers = mode.get("maxOffTimers", {})
     if not isinstance(cap_timers, dict):
         return
+    equipment = config.get("equipment") or {}
     for equipment_id, state in cap_timers.items():
+        if (
+            isinstance(state, dict) and state.get("onSchedule")
+            and _ato_keeps_a_schedule(config, equipment_id, equipment.get(equipment_id) or {})
+        ):
+            continue  # its limit has passed, and the schedule has it
         await _async_arm_max_off_timer(hass, entry, equipment_id, state)
 
 
@@ -8359,6 +8491,7 @@ async def _async_schedule_max_off_timers(
 _AWC_RUNNING_STATES = ("draining", "filling", "exchanging")
 _AWC_ON_STATES = {"on", "true", "1", "detected", "wet", "open", "problem"}
 _AWC_SAFE_METHOD = "batch_sequential"
+AWC_RESTART_WET = ". The leak sensor is wet"
 # Reference firmware stops each brushed AWC output after 180 s. Keep ten
 # seconds for command/feedback latency; larger changes need smaller slots.
 _AWC_SAFE_RUN_SECONDS = 170.0
@@ -8554,6 +8687,8 @@ def _awc_live_state(
         "wasteFull": _awc_binary_on(hass, waste.get("fullEntity")),
         # Fail-closed signal for the flood-hazard sensors: configured-but-unavailable.
         "leakUnknown": _awc_binary_unknown(hass, safety.get("leakEntity")),
+        "leakHold": _leak_refuses(hass, "water"),
+        "leakHeld": _leak_response_now(hass)[0]["hold"] is not None,
         "highLevelUnknown": _awc_binary_unknown(hass, safety.get("highLevelEntity")),
         "returnPumpIssue": bool(_return_pump_dependency_issues(hass, config)),
         "inFeedMode": isinstance(mode, dict) and mode.get("active") == "feed",
@@ -8603,6 +8738,8 @@ async def _async_awc_set_pump(
         raise RuntimeError(f"The {role} pump is unavailable")
     if on and hass.states.get(entity).state != "off":
         raise RuntimeError(f"The {role} pump is not confirmed off before starting")
+    if on and _leak_response_now(hass)[0]["hold"]:
+        raise RuntimeError("A leak is holding water changes off")
     await hass.services.async_call(
         "switch", "turn_on" if on else "turn_off",
         {ATTR_ENTITY_ID: entity}, blocking=True, context=context,
@@ -8717,10 +8854,13 @@ def _awc_ato_wait_reason(
         return "the high-level sensor says the tank is full", True
     if live.get("leakUnknown") or live.get("highLevelUnknown"):
         return "a leak or high-level sensor is not answering", True
+    switch_entity = _normalise_entity_id(mapped.get("switch_entity_id"))
+    if _leak_keeps_off(hass, switch_entity):
+        return "a leak is holding it off", False  # the leak has had its own alarm
     blocked = _ato_return_pump_block_reason(hass, config)
     if blocked:
         return blocked, True
-    switch = hass.states.get(_normalise_entity_id(mapped.get("switch_entity_id")))
+    switch = hass.states.get(switch_entity)
     if switch is None or switch.state in UNAVAILABLE_STATES:
         return f"{label} is not answering", True
     return "", False
@@ -8899,23 +9039,29 @@ async def _async_awc_leave_ato_off(hass: HomeAssistant, config: dict[str, Any], 
         hass, config, "pausedFault", "openreef_awc_ato_left_off", "The ATO is still off", message)
 
 
+def _stops_with_the_return_pump(config: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+    """The skimmers the owner has told to stop when OpenReef stops the return pump."""
+    follows = (config.get("interlocks") or {}).get("skimmerAutoOffWhenReturnPumpOff", False)
+    return _armed_equipment_by_profile(config, "skimmer") if follows else []
+
+
 async def _async_awc_say_what_the_leak_left_off(hass: HomeAssistant, config: dict[str, Any]) -> None:
     """The leak fault is cleared. Say which return pumps, and skimmers that stop with
     them, are still off, and whether they come back by themselves. Caller saves."""
+    told_elsewhere = (config["leakResponse"]["hold"] or {}).get("items", {})
     entry = _first_entry(hass)
     waiting = hass.data.setdefault(DOMAIN, {}).get(DELAYED_EQUIPMENT_UNSUBS) or {}
-    profiles = ["return_pump"]
-    if (config.get("interlocks") or {}).get("skimmerAutoOffWhenReturnPumpOff", False):
-        profiles.append("skimmer")
     back: list[str] = []
     left: list[str] = []
-    for profile in profiles:
-        for equipment_id, mapped in _armed_equipment_by_profile(config, profile):
-            live = hass.states.get(_normalise_entity_id(mapped.get("switch_entity_id")))
-            if (live is not None and live.state == "on") or _mode_keeping_off(config, equipment_id):
-                continue
-            restarts = entry is not None and _delayed_equipment_key(entry, equipment_id) in waiting
-            (back if restarts else left).append(_equipment_label(equipment_id, mapped))
+    for equipment_id, mapped in (*_armed_equipment_by_profile(config, "return_pump"),
+                                 *_stops_with_the_return_pump(config)):
+        switch_entity = _normalise_entity_id(mapped.get("switch_entity_id"))
+        live = hass.states.get(switch_entity)
+        if ((live is not None and live.state == "on") or switch_entity in told_elsewhere
+                or _mode_keeping_off(config, equipment_id)):
+            continue
+        restarts = entry is not None and _delayed_equipment_key(entry, equipment_id) in waiting
+        (back if restarts else left).append(_equipment_label(equipment_id, mapped))
     if back:
         _append_activity(
             config,
@@ -9614,6 +9760,18 @@ async def _async_awc_pause(
     await _async_save_config(hass, entry, config)
 
 
+async def _async_awc_leak_stop(hass: HomeAssistant, config: dict[str, Any], context: Any) -> str:
+    """A leak stops the return pump, and the skimmers that stop with it. Returns what
+    to add to the fault if the pump did not confirm. Caller holds the lock and saves."""
+    _awc_cfg(config)["state"]["leakStop"] = True
+    confirmed = await _async_awc_kill_equipment_profile(hass, config, "return_pump", context)
+    try:
+        await _async_auto_off_skimmers_for_return_pump(hass, config, context)
+    except Exception:  # noqa: BLE001 - the leak stop must still be latched and saved
+        _LOGGER.exception("Could not stop the skimmer after a leak")
+    return "" if confirmed else ", but the return pump did not confirm it is off: switch it off at its plug"
+
+
 async def _async_awc_abort(
     hass: HomeAssistant, entry: OpenReefConfigEntry, config: dict[str, Any],
     reason: str, latch: bool, master_kill: bool, context: Any,
@@ -9622,13 +9780,7 @@ async def _async_awc_abort(
         latch = True
         reason += "; pump stop could not be confirmed — disconnect pump power and inspect water levels"
     if master_kill and not _awc_sim_enabled(config):
-        _awc_cfg(config)["state"]["leakStop"] = True
-        if not await _async_awc_kill_equipment_profile(hass, config, "return_pump", context):
-            reason += ", but the return pump did not confirm it is off: switch it off at its plug"
-        try:
-            await _async_auto_off_skimmers_for_return_pump(hass, config, context)
-        except Exception:  # noqa: BLE001 - the leak stop must still be latched and saved
-            _LOGGER.exception("Could not stop the skimmer after a leak")
+        reason += await _async_awc_leak_stop(hass, config, context)
     if latch and _awc_cfg(config).get("ato", {}).get("suspendDuringChange", True):
         # A latched hazard must leave the ATO physically OFF. Normal changes killed
         # it at start; a micro-change deliberately skipped that — but a fault is not
@@ -11208,6 +11360,45 @@ async def _async_awc_latch_leak(hass: HomeAssistant, entry: OpenReefConfigEntry)
     return _awc_cfg(_config_from_entry(entry)).get("state", {}).get("status") == "fault"
 
 
+def _clear_awc_leak_unread(hass: HomeAssistant) -> None:
+    unsub = hass.data.setdefault(DOMAIN, {}).pop(AWC_LEAK_UNREAD_UNSUB, None)
+    if unsub is not None:
+        unsub()
+
+
+def _awc_ask_leak_sensor_later(
+    hass: HomeAssistant, entry: OpenReefConfigEntry, leak_entity: str,
+) -> None:
+    """A change was cut off by a restart, and its leak sensor has not answered yet.
+    Sensors are often slower to start than OpenReef: act on its first answer."""
+    _clear_awc_leak_unread(hass)
+    faulted = _awc_cfg(_config_from_entry(entry)).get("state", {}).get("faultSince")
+
+    async def _answered(_event: Any) -> None:
+        if _awc_binary_unknown(hass, leak_entity):
+            return
+        _clear_awc_leak_unread(hass)
+        if not _awc_binary_on(hass, leak_entity):
+            return
+        async with _awc_lock(hass):
+            latest = _config_from_entry(entry)
+            state = _awc_cfg(latest).get("state", {})
+            if (
+                state.get("status") != "fault" or state.get("faultSince") != faulted
+                or state.get("leakStop") or _awc_sim_enabled(latest)
+            ):
+                return
+            added = AWC_RESTART_WET + await _async_awc_leak_stop(hass, latest, None)
+            state["fault"] += added
+            _append_activity(latest, f"Water change FAULT: {state['fault']}", "warning")
+            await _async_awc_notify(
+                hass, latest, "pausedFault", "openreef_awc_fault", "Water change fault", state["fault"])
+            await _async_save_config(hass, entry, latest)
+
+    hass.data.setdefault(DOMAIN, {})[AWC_LEAK_UNREAD_UNSUB] = async_track_state_change_event(
+        hass, [leak_entity], _answered)
+
+
 async def _async_awc_resume_on_startup(
     hass: HomeAssistant, entry: OpenReefConfigEntry, config: dict[str, Any],
 ) -> None:
@@ -11230,11 +11421,16 @@ async def _async_awc_resume_on_startup(
             state["legStartedAt"] = ""
             state["legEndsAt"] = ""
             state["endsAt"] = {}
+            leak_entity = (_awc_cfg(latest).get("safety") or {}).get("leakEntity")
+            wet = not _awc_sim_enabled(latest) and _awc_binary_on(hass, leak_entity)
             await _async_awc_abort(
                 hass, entry, latest,
                 "Water change interrupted by restart — actual water movement is unknown; "
-                "check and correct tank, source and waste levels before clearing this fault",
-                True, False, None)
+                "check and correct tank, source and waste levels before clearing this fault"
+                + (AWC_RESTART_WET if wet else ""),
+                True, wet, None)
+            if not _awc_sim_enabled(latest) and _awc_binary_unknown(hass, leak_entity):
+                _awc_ask_leak_sensor_later(hass, entry, leak_entity)
     elif status == "paused":
         await _async_awc_try_resume(hass, entry, None)
 
@@ -11549,7 +11745,7 @@ async def _async_apply_mode(
     skipped_locked: list[dict[str, str]] = []
     skipped_missing: list[dict[str, str]] = []
     ato_held_by_change: list[str] = []
-    held_after_leak: list[str] = []
+    held_after_leak: dict[str, str] = {}  # equipment -> why
     return_pump_turned_off = False
     now = datetime.now(timezone.utc)
 
@@ -11604,6 +11800,10 @@ async def _async_apply_mode(
             should_capture_return_plan
             and equipment_key not in return_plan
             and state.state in {"on", "off"}
+            # Off because of a leak is not how the owner runs it: the end of this mode
+            # must not switch it off again after they switched it back on.
+            and (state.state == "on" or not _leak_hold_reason(
+                hass, config, _equipment_profile_for_config(equipment_key, mapped), mapped))
         ):
             return_plan[equipment_key] = state.state
 
@@ -11649,7 +11849,7 @@ async def _async_apply_mode(
                 }
             )
             if safety_block_reason in LEAK_HOLD_REASONS:
-                held_after_leak.append(equipment_key)
+                held_after_leak[equipment_key] = safety_block_reason
             elif mode_id == "running" and state.state == "off" and _awc_ato_suspended(config):
                 ato_held_by_change.append(equipment_key)
             continue
@@ -11712,7 +11912,7 @@ async def _async_apply_mode(
             hass, entry, equipment_key, mapped, desired_state, context
         )
         if held:
-            held_after_leak.append(equipment_key)
+            held_after_leak[equipment_key] = held
             skipped_locked.append(
                 {
                     "equipment_id": equipment_key,
@@ -11849,14 +12049,17 @@ async def _async_apply_mode(
         f"{mode_label} mode applied: {len(applied)} changed, {len(skipped_locked)} locked, {len(skipped_missing)} unavailable{safety_detail}{timer_detail}",
         "control",
     )
-    if held_after_leak:
-        labels = ", ".join(_equipment_label(key, equipment[key]) for key in held_after_leak)
-        _append_activity(
-            config,
-            f"{labels} {'stays' if len(held_after_leak) == 1 else 'stay'} off: a leak stopped the "
-            "water change. Clear that fault on the Water Change page once it's dry",
-            "warning",
-        )
+    for why, reasons in (
+        ("there was a leak. Clear it in OpenReef once it's dry", {LEAK_HOLD_CHOSEN}),
+        ("a leak sensor is wet", {LEAK_HOLD_WET}),
+        ("a leak stopped the water change. Clear that fault on the Water Change page once it's dry",
+         {LEAK_HOLD_RETURN_PUMP, LEAK_HOLD_SKIMMER}),
+    ):
+        labels = [_equipment_label(key, equipment[key])
+                  for key, reason in held_after_leak.items() if reason in reasons]
+        if labels:
+            _append_activity(
+                config, f"{', '.join(labels)} {'stays' if len(labels) == 1 else 'stay'} off: {why}", "warning")
     await _async_save_config(hass, entry, config)
     if ato_held_by_change:
         await _async_awc_owe_ato(hass, entry, ato_held_by_change)
@@ -13699,6 +13902,8 @@ async def websocket_toggle_equipment(
         blocking=True,
         context=connection.context(msg),
     )
+    if target_state == "on":
+        _leak_let_go(hass, entry, switch_entity)
 
     safety_actions: list[dict[str, str]] = []
     if target_state == "off" and _equipment_profile_for_config(equipment_id, mapped) == "return_pump":
@@ -13782,16 +13987,7 @@ async def websocket_awc_abort(
         status = _awc_cfg(config).get("state", {}).get("status")
         cal_state = _awc_cfg(config).get("state", {})
         if cal_state.get("calRunRole"):
-            if not await _async_awc_stop_pumps(hass, config, _awc_all_pump_roles(config), connection.context(msg)):
-                await _async_awc_emergency_fault(hass, entry, config, "Calibration stop was not confirmed", connection.context(msg))
-            else:
-                unsub = hass.data.setdefault(DOMAIN, {}).pop(AWC_CALRUN_UNSUB, None)
-                if unsub is not None:
-                    unsub()
-                cal_state["calRunRole"] = ""
-                cal_state["calRunEndsAt"] = ""
-                _append_activity(config, "Calibration run stopped by user", "control")
-                await _async_save_config(hass, entry, config)
+            await _async_awc_stop_calibration(hass, entry, config, "by user", connection.context(msg))
             _awc_send(connection, msg, hass, _config_from_entry(entry))
             return
         fx_state = (((config.get("nps") or {}).get("feedExchange") or {}).get("state") or {})
@@ -13857,6 +14053,68 @@ async def websocket_awc_acknowledge_flood(
     _awc_send(connection, msg, hass, config)
 
 
+async def _async_awc_clear_fault_locked(
+    hass: HomeAssistant, entry: OpenReefConfigEntry, config: dict[str, Any], context: Any,
+) -> tuple[str, str] | None:
+    """Clear a latched water change fault and save, or return why not (code, words).
+    Caller holds the water lock."""
+    state = _awc_cfg(config).get("state", {})
+    if state.get("status") != "fault":
+        return "no_fault", "There is no latched fault to clear"
+    live = _awc_live_state(hass, config)
+    active_hazards = []
+    if live.get("leak"):
+        active_hazards.append("leak sensor")
+    if live.get("highLevel"):
+        active_hazards.append("display high-level cutoff")
+    if active_hazards:
+        return "hazard_active", ("Clear the active AWC hazard before acknowledging: "
+                                 + ", ".join(active_hazards))
+    if live.get("leakUnknown") or live.get("highLevelUnknown"):
+        return ("hazard_unavailable",
+                "Restore the configured leak and high-level sensors before clearing this fault")
+    if not await _async_awc_stop_pumps(hass, config, _awc_all_pump_roles(config), context):
+        return "pump_stop_unconfirmed", "Pump OFF must be confirmed before clearing the fault"
+    leak_stop = _leak_stop_holds(hass, config)
+    # Record any partial progress the faulted change made before zeroing it.
+    # Abort-latched faults already recorded (and zeroed) at abort time, so this
+    # only fires for begin-failure faults, whose credited volume otherwise
+    # vanished from history/ledger while the reservoir models kept the debit.
+    ack_fill_role = _awc_fill_role(state)
+    drained_l = _awc_moved(state, "drain") / 1000.0
+    filled_l = _awc_moved(state, ack_fill_role) / 1000.0
+    if drained_l > 0 or filled_l > 0:
+        ack_awc = _awc_cfg(config)
+        _awc_record_history(
+            ack_awc, datetime.now(timezone.utc), drained_l, filled_l,
+            state.get("method", ""), True,
+            f"Fault acknowledged: {state.get('fault', '')}",
+            config=config,
+        )
+        ack_awc["history"][0]["source"] = ack_fill_role
+        ack_per = ack_awc["ledger"].setdefault("perSource", {})
+        ack_per[ack_fill_role] = round(
+            _awc_num(ack_per.get(ack_fill_role), 0, 0, 1e9) + filled_l, 3)
+        if filled_l > 0 and awc_engine.pump_reservoir_id(ack_awc, ack_fill_role) == "fresh":
+            _mixing_run_debit(hass, config, filled_l)
+    state.update({
+        "status": "idle", "fault": "", "faultSince": "", "atoSuspendedUntil": "",
+        "movedMl": {}, "activeSourceRole": "", "targetLitres": 0,
+        "legStartedAt": "", "legEndsAt": "", "endsAt": {},
+        "exchangeBaselineNetMl": 0, "method": "", "pausedReason": "",
+        "microChange": False, "calRunRole": "", "calRunEndsAt": "", "leakStop": False,
+    })
+    _append_activity(config, "Water change fault acknowledged and cleared", "control")
+    if leak_stop:
+        await _async_awc_say_what_the_leak_left_off(hass, config)
+    await _async_awc_leave_ato_off(
+        hass, config, "OpenReef kept it off for the water change that faulted.")
+    hass.data.setdefault(DOMAIN, {}).setdefault(AWC_RUNTIME, {}).pop("emergencyFault", None)
+    await _async_dosing_awc_suspend(hass, config, False, None)
+    await _async_save_config(hass, entry, config)
+    return None
+
+
 @websocket_api.websocket_command({vol.Required("type"): "openreef/awc_acknowledge"})
 @websocket_api.require_admin
 @websocket_api.async_response
@@ -13870,68 +14128,18 @@ async def websocket_awc_acknowledge(
         return
     async with _awc_lock(hass):
         config = _config_from_entry(entry)  # fetched INSIDE the lock (R1)
-        state = _awc_cfg(config).get("state", {})
-        if state.get("status") != "fault":
-            connection.send_error(msg["id"], "no_fault", "There is no latched fault to clear")
-            return
-        live = _awc_live_state(hass, config)
-        active_hazards = []
-        if live.get("leak"):
-            active_hazards.append("leak sensor")
-        if live.get("highLevel"):
-            active_hazards.append("display high-level cutoff")
-        if active_hazards:
-            connection.send_error(
-                msg["id"], "hazard_active",
-                "Clear the active AWC hazard before acknowledging: " + ", ".join(active_hazards),
-            )
-            return
-        if live.get("leakUnknown") or live.get("highLevelUnknown"):
-            connection.send_error(msg["id"], "hazard_unavailable",
-                                  "Restore the configured leak and high-level sensors before clearing this fault")
-            return
-        if not await _async_awc_stop_pumps(hass, config, _awc_all_pump_roles(config), connection.context(msg)):
-            connection.send_error(msg["id"], "pump_stop_unconfirmed",
-                                  "Pump OFF must be confirmed before clearing the fault")
-            return
-        leak_stop = _leak_stop_holds(hass, config)
-        # Record any partial progress the faulted change made before zeroing it.
-        # Abort-latched faults already recorded (and zeroed) at abort time, so this
-        # only fires for begin-failure faults, whose credited volume otherwise
-        # vanished from history/ledger while the reservoir models kept the debit.
-        ack_fill_role = _awc_fill_role(state)
-        drained_l = _awc_moved(state, "drain") / 1000.0
-        filled_l = _awc_moved(state, ack_fill_role) / 1000.0
-        if drained_l > 0 or filled_l > 0:
-            ack_awc = _awc_cfg(config)
-            _awc_record_history(
-                ack_awc, datetime.now(timezone.utc), drained_l, filled_l,
-                state.get("method", ""), True,
-                f"Fault acknowledged: {state.get('fault', '')}",
-                config=config,
-            )
-            ack_awc["history"][0]["source"] = ack_fill_role
-            ack_per = ack_awc["ledger"].setdefault("perSource", {})
-            ack_per[ack_fill_role] = round(
-                _awc_num(ack_per.get(ack_fill_role), 0, 0, 1e9) + filled_l, 3)
-            if filled_l > 0 and awc_engine.pump_reservoir_id(ack_awc, ack_fill_role) == "fresh":
-                _mixing_run_debit(hass, config, filled_l)
-        state.update({
-            "status": "idle", "fault": "", "faultSince": "", "atoSuspendedUntil": "",
-            "movedMl": {}, "activeSourceRole": "", "targetLitres": 0,
-            "legStartedAt": "", "legEndsAt": "", "endsAt": {},
-            "exchangeBaselineNetMl": 0, "method": "", "pausedReason": "",
-            "microChange": False, "calRunRole": "", "calRunEndsAt": "", "leakStop": False,
-        })
-        _append_activity(config, "Water change fault acknowledged and cleared", "control")
-        if leak_stop:
-            await _async_awc_say_what_the_leak_left_off(hass, config)
-        await _async_awc_leave_ato_off(
-            hass, config, "OpenReef kept it off for the water change that faulted.")
-        hass.data.setdefault(DOMAIN, {}).setdefault(AWC_RUNTIME, {}).pop("emergencyFault", None)
-        await _async_dosing_awc_suspend(hass, config, False, None)
-        config = await _async_save_config(hass, entry, config)
-    _awc_send(connection, msg, hass, config)
+        dosing_held = _leak_holds(config, "dosing")
+        if _leak_caused_the_fault(config) and config["leakResponse"]["hold"]:
+            # One leak, one clear: this fault and everything else it holds off.
+            error = await _async_leak_clear_locked(hass, entry, config, connection.context(msg))
+        else:
+            error = await _async_awc_clear_fault_locked(hass, entry, config, connection.context(msg))
+    if error is not None:
+        connection.send_error(msg["id"], *error)
+        return
+    if dosing_held:
+        await _async_leak_release_dosing(hass, entry)
+    _awc_send(connection, msg, hass, _config_from_entry(entry))
 
 
 @websocket_api.websocket_command(
@@ -14141,6 +14349,8 @@ def _sanitize_imported_config(incoming: dict[str, Any], current: dict[str, Any])
     if isinstance(fx, dict):
         fx["enabled"] = False
         fx["state"] = {}
+    # A backup from before this setting says nothing about it, so it stays as it is.
+    incoming.setdefault("leakResponse", deepcopy(current.get("leakResponse")))
     for key in _EXPORT_STRIP_KEYS:
         if key in current:
             incoming[key] = deepcopy(current[key])
@@ -14166,6 +14376,7 @@ async def websocket_config_export(
     config = _config_from_entry(entry)
     for key in _EXPORT_STRIP_KEYS:
         config.pop(key, None)
+    config["leakResponse"]["hold"] = None
     connection.send_result(msg["id"], {
         "kind": "openreef-config",
         "version": INTEGRATION_VERSION,
@@ -14240,6 +14451,21 @@ def _awc_role_configured(entry: OpenReefConfigEntry, role: str) -> bool:
     return "fill2" in _awc_cfg(_config_from_entry(entry)).get("pumps", {})
 
 
+async def _async_awc_stop_calibration(
+    hass: HomeAssistant, entry: OpenReefConfigEntry, config: dict[str, Any], by: str, context: Any,
+) -> None:
+    """Stop a pump's calibration run early. Caller holds the lock."""
+    if not await _async_awc_stop_pumps(hass, config, _awc_all_pump_roles(config), context):
+        await _async_awc_emergency_fault(hass, entry, config, "Calibration stop was not confirmed", context)
+        return
+    unsub = hass.data.setdefault(DOMAIN, {}).pop(AWC_CALRUN_UNSUB, None)
+    if unsub is not None:
+        unsub()
+    _awc_cfg(config)["state"].update(calRunRole="", calRunEndsAt="")
+    _append_activity(config, f"Calibration run stopped {by}", "control")
+    await _async_save_config(hass, entry, config)
+
+
 async def _async_awc_recover_orphaned_calrun(
     hass: HomeAssistant, entry: OpenReefConfigEntry
 ) -> None:
@@ -14308,6 +14534,9 @@ async def websocket_awc_calibration_run(
         if live.get("leak") or live.get("highLevel"):
             connection.send_error(msg["id"], "hazard_active",
                                   "Clear the leak / high-level hazard before running a pump")
+            return
+        if live.get("leakHold"):
+            connection.send_error(msg["id"], "hazard_active", live["leakHold"])
             return
         if live.get("leakUnknown") or live.get("highLevelUnknown"):
             connection.send_error(msg["id"], "hazard_unavailable", "Restore the configured safety sensors before running a pump")
@@ -14598,6 +14827,12 @@ def _dosing_channels(config: dict[str, Any]) -> dict[str, Any]:
     dosing = config.get("dosing") if isinstance(config.get("dosing"), dict) else {}
     channels = dosing.get("channels")
     return channels if isinstance(channels, dict) else {}
+
+
+def _dosing_held(config: dict[str, Any], channel: dict[str, Any]) -> bool:
+    """This channel has to stand still: for a leak, or for a water change it waits for."""
+    return _leak_holds(config, "dosing") or (
+        bool((channel.get("guards") or {}).get("suspendDuringAwc", True)) and _dosing_awc_suspended(config))
 
 
 def _dosing_awc_suspended(config: dict[str, Any]) -> bool:
@@ -14897,10 +15132,11 @@ def _dosing_desired_switches(channel: dict[str, Any], now: datetime | None = Non
     master_on = config is None or (config.get("dosing") or {}).get("enabled", True)
     suspended_until = _parse_datetime((channel.get("state") or {}).get("suspendedUntil"))
     panic = suspended_until is not None and suspended_until > (now or datetime.now(timezone.utc))
+    leak = config is not None and _leak_holds(config, "dosing")
     switches = {
         # mlPerDay 0 is a safety edit: the enable switch must go OFF with it, or
         # the firmware keeps executing its previous schedule (R2).
-        "enabledSwitch": bool(master_on and not panic and channel.get("enabled") and schedule_on and calibrated and ph_ok and has_volume and fresh_ok),
+        "enabledSwitch": bool(master_on and not panic and not leak and channel.get("enabled") and schedule_on and calibrated and ph_ok and has_volume and fresh_ok),
         "phGuardSwitch": bool(guards.get("phEntity")),
     }
     if dosing_engine.is_brushed(channel):
@@ -15136,7 +15372,7 @@ async def _async_dosing_sync_locked(
                 if enable:
                     await hass.services.async_call("switch", "turn_off", {ATTR_ENTITY_ID: enable}, blocking=True)
                 continue
-            if switches["enabledSwitch"]:
+            if switches["enabledSwitch"] and not _leak_keeps_off(hass, enable):
                 await hass.services.async_call("switch", "turn_on", {ATTR_ENTITY_ID: enable}, blocking=True)
                 if not await _async_dosing_wait_state(hass, enable, "on"):
                     raise ValueError("Device enable could not be verified")
@@ -15317,7 +15553,7 @@ async def _async_dosing_awc_suspend(hass: HomeAssistant, config: dict[str, Any],
                 continue
             if not active:
                 until = _parse_datetime((channel.get("state") or {}).get("suspendedUntil"))
-                if until is not None and until > datetime.now(timezone.utc):
+                if (until is not None and until > datetime.now(timezone.utc)) or _leak_holds(latest, "dosing"):
                     continue
             try:
                 await hass.services.async_call(
@@ -15329,6 +15565,32 @@ async def _async_dosing_awc_suspend(hass: HomeAssistant, config: dict[str, Any],
                 confirmed = False
                 _LOGGER.exception("Dosing: could not confirm AWC suspension switch %s", ent)
         return confirmed
+
+
+async def _async_dosing_stop_pump(hass: HomeAssistant, channel: dict[str, Any]) -> bool:
+    """Stop one dosing pump now, and say whether it confirmed. Caller holds the locks,
+    and has already stored why: every later sync leaves the pump stopped."""
+    generic = dosing_engine.is_ha_timed(channel)
+    entities = (channel.get("driver") or {}).get("entities") or {}
+    ent = entities.get("powerSwitch" if generic else "haSuspendSwitch")
+    confirmed = False
+    if ent:
+        try:
+            await hass.services.async_call(
+                "switch", "turn_off" if generic else "turn_on", {ATTR_ENTITY_ID: ent}, blocking=True)
+            confirmed = await _async_dosing_wait_state(hass, ent, "off" if generic else "on")
+        except Exception:
+            _LOGGER.exception("Dosing stop could not be confirmed for %s", ent)
+    if not confirmed and not generic and entities.get("enabledSwitch"):
+        # Revoke the firmware lease as a second stop route. What is stored
+        # also keeps every later sync from renewing that lease.
+        try:
+            enable = entities["enabledSwitch"]
+            await hass.services.async_call("switch", "turn_off", {ATTR_ENTITY_ID: enable}, blocking=True)
+            confirmed = await _async_dosing_wait_state(hass, enable, "off")
+        except Exception:
+            _LOGGER.exception("Dosing stop: enable revocation also failed")
+    return confirmed
 
 
 async def _async_dosing_reconcile_suspend(
@@ -15346,9 +15608,7 @@ async def _async_dosing_reconcile_suspend(
         if feedback is None or feedback.state in UNAVAILABLE_STATES:
             return
         until = _parse_datetime((channel.get("state") or {}).get("suspendedUntil"))
-        active = ((until is not None and until > datetime.now(timezone.utc))
-                  or (bool((channel.get("guards") or {}).get("suspendDuringAwc", True))
-                      and _dosing_awc_suspended(config)))
+        active = (until is not None and until > datetime.now(timezone.utc)) or _dosing_held(config, channel)
         if active or str(feedback.state).lower() == "on":
             await hass.services.async_call(
                 "switch", "turn_on" if active else "turn_off", {ATTR_ENTITY_ID: ent}, blocking=True)
@@ -15817,7 +16077,8 @@ async def _async_dosing_standing_care_tick_locked(
                 changed = True
         elif active and plug and every_h > 0 and until is None:
             last = _parse_datetime(state.get("lastStirredAt"))
-            if last is None or (now - last).total_seconds() >= every_h * 3600:
+            if ((last is None or (now - last).total_seconds() >= every_h * 3600)
+                    and not _leak_keeps_off(hass, plug)):
                 burst = int(_awc_num(stir.get("burstMinutes"), dosing_engine.STIR_BURST_MIN_DEFAULT,
                                      1, dosing_engine.STIR_BURST_MIN_MAX))
                 try:
@@ -15890,12 +16151,17 @@ async def _async_nps_truce_tick_locked(
             continue
         remaining: list[str] = []
         for switch_entity in turned_off:
+            if _leak_keeps_off(hass, switch_entity):
+                remaining.append(switch_entity)
+                continue
             try:
                 await hass.services.async_call(
                     "switch", "turn_on", {ATTR_ENTITY_ID: switch_entity},
                     blocking=True, context=None)
             except Exception:  # noqa: BLE001 — retry on the next tick
                 remaining.append(switch_entity)
+        if remaining == turned_off:
+            continue  # nothing came back, so there is nothing to file yet
         pstate["turnedOff"] = remaining
         changed = True
         if not remaining:
@@ -16024,6 +16290,9 @@ async def _async_dosing_ha_start_locked(
             return _HaRun(False, _HA_RUN_RESTARTING)
         latest = _config_from_entry(entry)
         current = _dosing_channels(latest).get(cid)
+        switch_entity = ((channel.get("driver") or {}).get("entities") or {}).get("powerSwitch")
+        if leak := _leak_refuses(hass, "dosing") or _leak_keeps_off(hass, str(switch_entity or "")):
+            return _HaRun(False, leak)
         if ((channel.get("guards") or {}).get("suspendDuringAwc", True)
                 and _dosing_awc_suspended(latest)):
             return _HaRun(False, "A water change is running or settling, and this pump waits for it to finish.")
@@ -16174,8 +16443,7 @@ async def _async_dosing_ha_executor(
             stop_requested = (not (config.get("dosing") or {}).get("enabled", True)
                               or not channel.get("enabled")
                               or (until is not None and until > now_utc)
-                              or ((channel.get("guards") or {}).get("suspendDuringAwc", True)
-                                  and _dosing_awc_suspended(config)))
+                              or _dosing_held(config, channel))
             if now_utc >= ends or stop_requested:
                 # The stop timer missed or a stop was requested: the finish
                 # path records uncertainty rather than guessing delivered water.
@@ -16227,6 +16495,7 @@ async def _async_dosing_ha_executor(
         live = _dosing_live_state(hass, channel, config)
         live["dosedTodayMl"] = dosed_today
         live["awcActive"] = _dosing_awc_suspended(config)
+        live["leakHold"] = _leak_refuses(hass, "dosing")
         live["now"] = now_utc
         reasons = dosing_engine.guard_reasons(channel, live, now_minutes, False, now_utc)
         if any(r.get("severity") == "block" for r in reasons):
@@ -16512,6 +16781,7 @@ async def _async_dosing_fire_queued(
         now_local = dt_util.now()
         live = _dosing_live_state(hass, channel, config)
         live["awcActive"] = _dosing_awc_suspended(config)
+        live["leakHold"] = _leak_refuses(hass, "dosing")
         live["now"] = datetime.now(timezone.utc)
         blocked = [
             r for r in dosing_engine.guard_reasons(
@@ -17226,6 +17496,7 @@ async def websocket_dosing_summary(
     for cid, channel in channels.items():
         live = _dosing_live_state(hass, channel, config)
         live["awcActive"] = awc_suspended
+        live["leakHold"] = _leak_refuses(hass, "dosing")
         live_map[cid] = live
         entities = channel.get("driver", {}).get("entities", {})
         entities = entities if isinstance(entities, dict) else {}
@@ -17292,6 +17563,9 @@ async def websocket_dosing_calibrate_start(
             await _async_dosing_save(hass, entry, config)
             config = _config_from_entry(entry)
             _awc_send(connection, msg, hass, config)
+            return
+        if leak := _leak_refuses(hass, "dosing"):
+            connection.send_error(msg["id"], "leak_hold", leak)
             return
         config = await _async_dosing_service_press(hass, entry, msg["channel_id"], "calibrateButton")
         if config is None:
@@ -17394,6 +17668,7 @@ async def websocket_dosing_dose_now(
         now_local = dt_util.now()
         live = _dosing_live_state(hass, channel, config)
         live["awcActive"] = _dosing_awc_suspended(config)
+        live["leakHold"] = _leak_refuses(hass, "dosing")
         live["now"] = datetime.now(timezone.utc)
         reasons = [
             r for r in dosing_engine.guard_reasons(
@@ -17495,6 +17770,9 @@ async def websocket_dosing_prime(
             await _async_dosing_save(hass, entry, config)
             config = _config_from_entry(entry)
             _awc_send(connection, msg, hass, config)
+            return
+        if leak := _leak_refuses(hass, "dosing"):
+            connection.send_error(msg["id"], "leak_hold", leak)
             return
         config = await _async_dosing_service_press(hass, entry, msg["channel_id"], "primeButton")
         if config is None:
@@ -21875,7 +22153,7 @@ async def _async_cultures_light_tick(hass: HomeAssistant, entry: OpenReefConfigE
                              if mode == "sun+lamp" and day.get("available") else "")
                 _append_activity(config, f"{name}: lamp off — {total_h:.1f} h on the plug today{sun_words}", "control")
                 changed = True
-        elif want_on and on_since is None:
+        elif want_on and on_since is None and not _leak_keeps_off(hass, plug):
             try:
                 await hass.services.async_call("switch", "turn_on", {ATTR_ENTITY_ID: plug}, blocking=True)
             except Exception:  # noqa: BLE001 — try again next tick
@@ -21890,7 +22168,7 @@ async def _async_cultures_light_tick(hass: HomeAssistant, entry: OpenReefConfigE
                                           if window.get("rule") in ("sunset", "latest_off")
                                           else f"{name}: lamp on ({when}) — {plan:.1f} h"), "control")
                 changed = True
-        if want_on and str(plug_state or "") != "on" and on_since is not None \
+        if want_on and str(plug_state or "") != "on" and on_since is not None and not _leak_keeps_off(hass, plug) \
                 and str(state.get("lightWatchAt") or "") != str(window.get("onAt") or ""):
             # The plug reads off or unavailable inside its window after we
             # switched it on: one warning per window; the risk line carries it.
@@ -25555,24 +25833,7 @@ async def websocket_dosing_suspend(
         # No awaited notification or hardware call can precede durable intent.
         _persist_entry_config(hass, entry, config)
         generic = dosing_engine.is_ha_timed(channel)
-        entities = (channel.get("driver") or {}).get("entities") or {}
-        ent = entities.get("powerSwitch" if generic else "haSuspendSwitch")
-        if ent:
-            try:
-                await hass.services.async_call(
-                    "switch", "turn_off" if generic else "turn_on", {ATTR_ENTITY_ID: ent}, blocking=True)
-                confirmed = await _async_dosing_wait_state(hass, ent, "off" if generic else "on")
-            except Exception:
-                _LOGGER.exception("Dosing panic: stop could not be confirmed for %s", ent)
-        if not confirmed and not generic and entities.get("enabledSwitch"):
-            # Revoke the firmware lease as a second stop route. The persisted
-            # panic also keeps every later sync from renewing that lease.
-            try:
-                enable = entities["enabledSwitch"]
-                await hass.services.async_call("switch", "turn_off", {ATTR_ENTITY_ID: enable}, blocking=True)
-                confirmed = await _async_dosing_wait_state(hass, enable, "off")
-            except Exception:
-                _LOGGER.exception("Dosing panic: enable revocation also failed")
+        confirmed = await _async_dosing_stop_pump(hass, channel)
         finish_generic = generic and confirmed and bool((channel.get("state") or {}).get("haRunEndsAt"))
         if not confirmed:
             _dosing_record_event(channel, "warn", "Panic saved, but pump stop is unconfirmed. Check the pump immediately.")
@@ -25606,7 +25867,7 @@ async def websocket_dosing_resume(
             return
         channel.setdefault("state", {})["suspendedUntil"] = ""
         ent = channel.get("driver", {}).get("entities", {}).get("haSuspendSwitch")
-        if ent and not _dosing_awc_suspended(config):
+        if ent and not _dosing_awc_suspended(config) and not _leak_holds(config, "dosing"):
             await hass.services.async_call("switch", "turn_off", {ATTR_ENTITY_ID: ent}, blocking=True)
         _dosing_record_event(channel, "resume", "Dosing lockout cleared")
         config = await _async_save_config(hass, entry, config)
@@ -25751,6 +26012,20 @@ def _mixing_plug_away(hass: HomeAssistant, plug: str) -> bool:
     return state is not None and str(state.state).lower() == "unavailable"
 
 
+def _mixing_must_stand(config: dict[str, Any]) -> bool:
+    """The mix run's plugs stay off for now: too little water, or a leak. The run keeps
+    its place, and gets its plugs back when that is over (_async_mixing_settle)."""
+    return bool(mixing_engine.low_water(_mixing_cfg(config))) or _mixing_leak_held(config)
+
+
+def _mixing_leak_refuses(hass: HomeAssistant, config: dict[str, Any]) -> str:
+    return "" if _mixing_sim_enabled(config) else _leak_refuses(hass, "mixing")
+
+
+def _mixing_leak_held(config: dict[str, Any]) -> bool:
+    return _leak_holds(config, "mixing") and not _mixing_sim_enabled(config)
+
+
 async def _async_mixing_set_switch(
     hass: HomeAssistant, config: dict[str, Any], role: str, on: bool, context: Any
 ) -> None:
@@ -25764,11 +26039,13 @@ async def _async_mixing_set_switch(
             plug = running.get(role, plug)  # the one it switched on, whatever is bound now
             if role in running and _mixing_plug_away(hass, plug):
                 raise HomeAssistantError(f"{plug} is not available")
-        elif plug and mixing_engine.low_water(_mixing_cfg(config)):
+        elif plug and (_mixing_must_stand(config) or _leak_keeps_off(hass, plug)):
             store.setdefault(MIXING_LOW_HELD, {})[role] = plug
             return
         elif plug:
             running[role] = plug  # noted first: an order that fails may still have been carried out
+    elif on and (leak := _leak_refuses(hass, "mixing") or _leak_keeps_off(hass, plug)):
+        raise HomeAssistantError(leak)
     if plug == MIXING_SIMULATED:
         store.setdefault(MIXING_RUNTIME, {}).setdefault("simSwitches", {})[role] = bool(on)
     elif plug:
@@ -25866,7 +26143,7 @@ async def _async_mixing_settle(hass: HomeAssistant, entry: OpenReefConfigEntry) 
     told = store.setdefault(MIXING_SETTLE_TOLD, set())
     config = _config_from_entry(entry)
     cfg = _mixing_cfg(config)
-    low = mixing_engine.low_water(cfg)
+    low = _mixing_must_stand(config)
     with_work = _mixing_roles_with_work(cfg)
     bound = {_mixing_plug(config, role) for role in with_work}
     stuck_on: list[str] = []
@@ -25910,7 +26187,7 @@ async def _async_mixing_settle(hass: HomeAssistant, entry: OpenReefConfigEntry) 
         await _async_send_mode_notification(
             hass, config, MIXING_STUCK_NOTICE, "Mixing station",
             f"{names[0].upper()}{names[1:]} did not switch off when told to"
-            + (", and the vessel is below your lowest level" if low else "")
+            + (", and the vessel is below your lowest level" if mixing_engine.low_water(cfg) else "")
             + ". Check the plug. OpenReef tries again every minute.")
     if not told or store.get("unloading"):
         return
@@ -25982,8 +26259,8 @@ async def _async_schedule_mixing_circulation(
 
         store[MIXING_CIRC_UNSUB] = async_track_point_in_time(hass, _stop, until)
         return
-    if not cfg.get("enabled") or every_h <= 0 or mixing_engine.low_water(cfg):
-        return  # too little water: the stamp keeps, and arms once there is enough
+    if not cfg.get("enabled") or every_h <= 0 or _mixing_must_stand(config):
+        return  # too little water, or a leak: the stamp keeps, and arms once that is over
     next_at = _parse_datetime(batch.get("nextCirculateAt"))
     if next_at is None:
         return  # stamped when the batch goes ready; absent = nothing scheduled
@@ -25997,7 +26274,7 @@ async def _async_schedule_mixing_circulation(
             cfg2 = _config_from_entry(latest)
             mix2 = _mixing_cfg(cfg2)
             batch2 = mix2.get("batch", {})
-            if (not mix2.get("enabled") or mixing_engine.low_water(mix2)
+            if (not mix2.get("enabled") or _mixing_must_stand(cfg2)
                     or str(batch2.get("state") or "idle") not in ("ready", "storing")):
                 return
             await _async_mixing_start_burst(hass, cfg2, None)
@@ -26599,7 +26876,7 @@ def _clear_mixing_alert_timer(hass: HomeAssistant) -> None:
 
 
 async def _async_mixing_finish_draw(
-    hass: HomeAssistant, config: dict[str, Any], context: Any, stopped_early: bool
+    hass: HomeAssistant, config: dict[str, Any], context: Any, stopped_early: bool, leak: bool = False,
 ) -> None:
     """End the active RODI run honestly: booster OFF, litres credited from
     the stamps. A TIMED draw credits rate x elapsed (at the scheduled stop
@@ -26608,7 +26885,7 @@ async def _async_mixing_finish_draw(
     credits rate x elapsed when a rate exists; without one the float valve is
     the only witness, so a keeper-confirmed fill reads as vessel-full — said
     out loud, one Set-level away from corrected — and a cap-expired fill
-    credits nothing but a warning. Vessel draws move the vessel's own anchor;
+    credits nothing but a warning, and so does one a ``leak`` stopped. Vessel draws move the vessel's own anchor;
     every run feeds the filter ledger. Caller holds the lock and saves."""
     cfg = _mixing_cfg(config)
     rodi = cfg.get("rodi") if isinstance(cfg.get("rodi"), dict) else {}
@@ -26636,7 +26913,7 @@ async def _async_mixing_finish_draw(
         if rate > 0:
             done = round(min(rate * elapsed_h, max(0.0, vol - level) if vol > 0
                              else rate * elapsed_h), 1)
-        elif stopped_early:
+        elif stopped_early and not leak:
             # Keeper says done and the float valve was the stop: full is the
             # honest reading available — announced, and one Set-level away.
             done = round(max(0.0, vol - level), 1)
@@ -26674,6 +26951,10 @@ async def _async_mixing_finish_draw(
         _append_activity(
             config, "Mixing station: fill hit its software cap — booster stopped; "
             "check the water and Set-level what actually arrived", "warning")
+    elif open_ended and rate <= 0 and leak:
+        _append_activity(
+            config, f"Mixing station: a leak stopped the fill {where}. How much arrived is not "
+            "known, so set the level yourself", "warning")
     elif open_ended and rate <= 0:
         _append_activity(
             config, f"Mixing station: fill confirmed {where} — read as full at the "
@@ -26796,16 +27077,17 @@ async def _async_mixing_recover_orphaned(
     doesn't, so then all three go off, whatever the batch says and even if
     OpenReef believes they are off already. (RODI runs need no branch here:
     their stamps re-arm the stop leg in the schedule pass.)"""
-    before = _mixing_cfg(_config_from_entry(entry))
+    config = _config_from_entry(entry)
+    before = _mixing_cfg(config)
     if (before.get("batch", {}).get("state") not in ("heating", "salting", "ready", "storing")
-            and not (before.get("enabled") and mixing_engine.low_water(before))):
+            and not (before.get("enabled") and _mixing_must_stand(config))):
         return
     async with _mixing_lock(hass):
         config = _config_from_entry(entry)
         cfg = _mixing_cfg(config)
         batch = cfg.get("batch", {})
         st = batch.get("state")
-        low = bool(cfg.get("enabled") and mixing_engine.low_water(cfg))
+        low = bool(cfg.get("enabled") and _mixing_must_stand(config))
         if low:
             # Most likely off already, so no alarm about a plug that isn't
             # answering yet this early: it gets its order when it does.
@@ -26851,7 +27133,8 @@ async def _async_mixing_recover_orphaned(
                 _LOGGER.exception("Could not re-start the mixing pumps after a restart")
             _append_activity(
                 config, "Mixing station: restart during the mix — "
-                + ("too little water for the pumps, so they stay off, and so does the heater"
+                + ("a leak is holding the pumps and the heater off" if _mixing_leak_held(config)
+                   else "too little water for the pumps, so they stay off, and so does the heater"
                    if low else "pumps re-started, heater stays off"),
                 "warning" if low else "info")
         await _async_save_config(hass, entry, config)
@@ -26952,6 +27235,8 @@ async def websocket_mixing_start_mix(
         config = _config_from_entry(entry)
         cfg = _mixing_cfg(config)
         reasons = mixing_engine.mix_guard_reasons(cfg)
+        if leak := _mixing_leak_refuses(hass, config):
+            reasons = [leak]
         if reasons:
             connection.send_result(msg["id"], {"success": False, "reasons": reasons})
             return
@@ -27047,7 +27332,7 @@ async def websocket_mixing_advance(
             connection.send_error(msg["id"], "invalid_state",
                                   f"Nothing to confirm while the run is '{state}'")
             return
-        if reason := mixing_engine.low_water_reason(cfg):
+        if reason := _mixing_leak_refuses(hass, config) or mixing_engine.low_water_reason(cfg):
             connection.send_result(msg["id"], {"success": False, "reasons": [reason]})
             return
         await _async_mixing_enter_stage(hass, config, "salting", connection.context(msg))
@@ -27204,6 +27489,8 @@ async def websocket_mixing_stir_now(
         config = _config_from_entry(entry)
         cfg = _mixing_cfg(config)
         reasons = mixing_engine.stir_guard_reasons(cfg, datetime.now(timezone.utc))
+        if leak := _mixing_leak_refuses(hass, config):
+            reasons = [leak]
         if reasons:
             connection.send_result(msg["id"], {"success": False, "reasons": reasons})
             return
@@ -27360,6 +27647,8 @@ async def websocket_mixing_rodi_draw(
             litres = mixing_engine.fill_to_full_litres(cfg, destination)
         reasons = mixing_engine.draw_guard_reasons(
             cfg, litres, destination, top_up=top_up, to_full=to_full)
+        if leak := _mixing_leak_refuses(hass, config):
+            reasons = [leak]
         if reasons:
             connection.send_result(msg["id"], {"success": False, "reasons": reasons})
             return
@@ -27470,6 +27759,8 @@ async def websocket_mixing_calibrate(
             busy = mixing_engine.rodi_busy_reason(cfg)
             if busy:
                 reasons.append(f"The booster is busy — {busy}")
+            if leak := _mixing_leak_refuses(hass, config):
+                reasons = [leak]
             if reasons:
                 connection.send_result(msg["id"], {"success": False, "reasons": reasons})
                 return
@@ -29038,6 +29329,9 @@ async def _async_cooling_actuator_reconcile(
                 activity.append((f"{label} switched off — OpenReef is no longer controlling it", "info"))
         state.clear()
         return
+    if _leak_keeps_off(hass, entity):
+        state.clear()  # off for the leak, not by hand: the plan starts again once it is cleared
+        return
     st = hass.states.get(entity)
     if st is None or st.state in UNAVAILABLE_STATES:
         issues[role] = f"{label.lower()} plug ({entity}) is unavailable"
@@ -29289,6 +29583,690 @@ async def _async_schedule_cooling_tick(
     _arm()
 
 
+# --------------------------------------------------------------------------- #
+# When there's a leak (leak_response.py decides; this switches, saves and tells)
+# --------------------------------------------------------------------------- #
+
+def _save_leak_hold(hass: HomeAssistant, entry: OpenReefConfigEntry, hold: dict[str, Any] | None) -> None:
+    """The only writer of the hold. It waits for nothing and needs no lock, so a leak is
+    on record before the first plug is told to go off; every other save keeps what is
+    stored (_preserve_unowned_automation)."""
+    settings = dict(entry.options.get(CONF_SETTINGS) or {})
+    settings["leakResponse"] = {**leak_response.normalise(settings.get("leakResponse")), "hold": hold}
+    hass.config_entries.async_update_entry(entry, options={**entry.options, CONF_SETTINGS: settings})
+    _fire_event(hass, CONFIG_UPDATED_EVENT, {"entry_id": entry.entry_id})
+
+
+def _leak_hold_now(entry: OpenReefConfigEntry) -> dict[str, Any] | None:
+    return leak_response.normalise((entry.options.get(CONF_SETTINGS) or {}).get("leakResponse"))["hold"]
+
+
+def _leak_log(hass: HomeAssistant, entry: OpenReefConfigEntry, message: str) -> None:
+    config = _config_from_entry(entry)
+    _append_activity(config, message, "warning")
+    _persist_entry_config(hass, entry, config)
+    _fire_event(hass, CONFIG_UPDATED_EVENT, {"entry_id": entry.entry_id})
+
+
+async def _async_leak_tell(hass: HomeAssistant, entry: OpenReefConfigEntry, title: str, message: str) -> None:
+    _leak_log(hass, entry, message)
+    await _async_send_mode_notification(
+        hass, _config_from_entry(entry), "openreef_leak_response", title, message)
+
+
+def _leak_station(config: dict[str, Any], ticked_only: bool = True) -> list[dict[str, str]]:
+    """The mixing station's own plugs, when a leak is to stop it."""
+    if ((ticked_only and not config["leakResponse"]["stopMixing"])
+            or not _mixing_cfg(config).get("enabled") or _mixing_sim_enabled(config)):
+        return []
+    labels = {**MIXING_ROLE_NAMES, "heater": "Mixing heater", "rodiBooster": "RODI booster"}
+    return [{"id": f"mixing:{role}", "label": labels[role], "entityId": plug, "kind": "mixing"}
+            for role in MIXING_SWITCH_ROLES if (plug := _mixing_plug(config, role))]
+
+
+def _leak_rows(hass: HomeAssistant, config: dict[str, Any]) -> list[dict[str, Any]]:
+    """What a leak does to each thing, the skimmers that stop with a ticked return pump
+    among them."""
+    ticked = config["leakResponse"]["equipment"]
+    follow = (_stops_with_the_return_pump(config) if any(
+        equipment_id in ticked for equipment_id, _mapped in _armed_equipment_by_profile(config, "return_pump"))
+        else [])
+    return leak_response.targets(config, hass.states.get, _leak_station(config),
+                                 [equipment_id for equipment_id, _mapped in follow])
+
+
+def _leak_plug_state(hass: HomeAssistant, entity: str) -> str:
+    state = hass.states.get(entity)
+    return state.state if state is not None and state.state in ("on", "off") else "silent"
+
+
+async def _async_leak_switch_off(hass: HomeAssistant, entry: OpenReefConfigEntry) -> list[str]:
+    """Send every held plug that isn't off its order, all at once, and read each one
+    back. Returns the names of those that had been off and were on again."""
+    hold = _leak_hold_now(entry)
+    if hold is None:
+        return []
+    returned = []
+    orders = []
+
+    async def order(entity: str) -> None:
+        try:
+            async with asyncio.timeout(LEAK_ORDER_TIMEOUT_S):
+                await hass.services.async_call(
+                    "switch", "turn_off", {ATTR_ENTITY_ID: entity}, blocking=True)
+        except Exception:  # noqa: BLE001 - one dead plug must not keep the others on
+            _LOGGER.warning("%s did not take its order to go off after a leak", entity, exc_info=True)
+
+    for entity, item in hold["items"].items():
+        live = _leak_plug_state(hass, entity)
+        if item["byHand"] or live == "off" or (live == "silent" and item["offAt"]):
+            continue
+        if item["offAt"]:
+            returned.append(item["label"])
+        orders.append(entity)
+    await asyncio.gather(*(order(entity) for entity in orders))
+    for _ in range(25):
+        if all(_leak_plug_state(hass, entity) != "on" for entity in orders):
+            break
+        await asyncio.sleep(0.2)
+
+    hold = _leak_hold_now(entry)
+    if hold is None:
+        return []  # cleared meanwhile
+    before = deepcopy(hold)
+    for entity, item in hold["items"].items():
+        live = _leak_plug_state(hass, entity)
+        if item["byHand"]:
+            continue
+        if live == "off" and (not item["offAt"] or item["label"] in returned):
+            leak_response.seen_off(item, datetime.now(timezone.utc))
+        elif live == "on":
+            item["offAt"] = ""
+    if hold != before:
+        _save_leak_hold(hass, entry, hold)
+    return returned
+
+
+def _leak_dosing_running(hass: HomeAssistant, config: dict[str, Any]) -> list[str]:
+    """The dosing pumps that have not confirmed that they stand still."""
+    running = []
+    for cid, channel in _dosing_channels(config).items():
+        entities = (channel.get("driver") or {}).get("entities") or {}
+        state = channel.get("state") or {}
+        if not channel.get("enabled") and not state.get("haRunEndsAt") and not state.get("serviceRunUntil"):
+            continue
+        if dosing_engine.is_ha_timed(channel):
+            stopped = _leak_plug_state(hass, str(entities.get("powerSwitch") or "")) == "off"
+        else:
+            stopped = (_leak_plug_state(hass, str(entities.get("haSuspendSwitch") or "")) == "on"
+                       or _leak_plug_state(hass, str(entities.get("enabledSwitch") or "")) == "off")
+        if not stopped:
+            running.append(str(channel.get("name") or cid))
+    return running
+
+
+async def _async_leak_stop_dosing(hass: HomeAssistant, entry: OpenReefConfigEntry) -> None:
+    """Stop every dosing pump the way "Stop dosing" on its own page does."""
+    runs = []
+    async with _awc_lock(hass), _dosing_lock(hass):
+        config = _config_from_entry(entry)
+        for cid, channel in _dosing_channels(config).items():
+            state = channel.get("state") or {}
+            if not (channel.get("enabled") or state.get("haRunEndsAt") or state.get("serviceRunUntil")):
+                continue
+            if await _async_dosing_stop_pump(hass, channel) and state.get("haRunEndsAt"):
+                runs.append((cid, channel))
+    for cid, channel in runs:
+        started = _parse_datetime((channel.get("state") or {}).get("haRunStartedAt"))
+        elapsed = max(0.0, (datetime.now(timezone.utc) - started).total_seconds()) if started else 0.0
+        await _async_dosing_ha_finish(hass, entry, config, cid, channel, actual_elapsed_s=elapsed)
+
+
+def _leak_note_mixing(hass: HomeAssistant, config: dict[str, Any]) -> None:
+    """Before the plugs go off: note which ones the mix was using, whoever switched
+    them on. Those it gets back. One that is off already is as the keeper left it."""
+    if not _leak_station(config, ticked_only=False):
+        return
+    store = hass.data.setdefault(DOMAIN, {})
+    with_work = _mixing_roles_with_work(_mixing_cfg(config))
+    for role in MIXING_RUN_SWITCH_ROLES:
+        plug = _mixing_plug(config, role)
+        if plug and _leak_plug_state(hass, plug) == "on":
+            store.setdefault(MIXING_ON, {})[role] = plug
+            if role in with_work:
+                store.setdefault(MIXING_LOW_HELD, {})[role] = plug
+
+
+async def _async_leak_stop_mixing_locked(hass: HomeAssistant, entry: OpenReefConfigEntry) -> None:
+    """End what the station is doing with water. A mix keeps its place: the hold takes
+    its plugs away as low water does, and clearing the leak gives them back."""
+    config = _config_from_entry(entry)
+    if not _leak_station(config, ticked_only=False):
+        return
+    cfg = _mixing_cfg(config)
+    rodi = cfg.get("rodi") or {}
+    calibration = rodi.get("calibration") or {}
+    if (rodi.get("draw") or {}).get("active"):
+        await _async_mixing_finish_draw(hass, config, None, stopped_early=True, leak=True)
+    elif calibration.get("active") and not calibration.get("stoppedAt"):
+        await _async_mixing_stop_switches(hass, config, ("rodiBooster",), None)
+        calibration["stoppedAt"] = datetime.now(timezone.utc).isoformat()
+        _append_activity(config, "Mixing station: a leak stopped the flow calibration", "warning")
+    await _async_save_config(hass, entry, config)  # settles the run's plugs
+
+
+def _leak_finds_water_moving(config: dict[str, Any]) -> bool:
+    """A water change, or a feed-exchange drain, that a leak has to stop."""
+    exchange = (((config.get("nps") or {}).get("feedExchange") or {}).get("state") or {})
+    return not _awc_sim_enabled(config) and (
+        _awc_cfg(config).get("state", {}).get("status") in (*_AWC_RUNNING_STATES, "paused")
+        or bool(exchange.get("drainStartedAt")))
+
+
+async def _async_leak_stop_water(hass: HomeAssistant, entry: OpenReefConfigEntry) -> list[str]:
+    """Stop whatever OpenReef is doing with water. Returns what it stopped, in words."""
+    stopped: list[str] = []
+    async with _awc_lock(hass):
+        config = _config_from_entry(entry)
+        state = _awc_cfg(config).get("state", {})
+        if _leak_finds_water_moving(config):
+            hold = _leak_hold_now(entry)
+            if hold is not None and not hold["waterChange"]:
+                _save_leak_hold(hass, entry, {**hold, "waterChange": True})
+            if state.get("status") in (*_AWC_RUNNING_STATES, "paused"):
+                # Its own sensor stops the return pump with it, as it always has.
+                wet = _awc_binary_on(hass, (_awc_cfg(config).get("safety") or {}).get("leakEntity"))
+                await _async_awc_abort(
+                    hass, entry, config,
+                    "Leak detected — all pumps stopped" if wet else "A leak stopped the water change",
+                    True, wet, None)
+                stopped.append("The water change was stopped.")
+            else:
+                await _async_nps_drain_fault(hass, entry, config, "a leak sensor is wet")
+                stopped.append("The feed-exchange drain was stopped.")
+        elif not _awc_sim_enabled(config) and state.get("calRunRole"):
+            await _async_awc_stop_calibration(hass, entry, config, "by a leak", None)
+            stopped.append("The pump calibration was stopped.")
+        if _leak_holds(_config_from_entry(entry), "mixing"):
+            await _async_leak_stop_mixing_locked(hass, entry)
+    if _leak_holds(_config_from_entry(entry), "dosing"):
+        await _async_leak_stop_dosing(hass, entry)
+    return stopped
+
+
+def _leak_clock(stamp: str) -> str:
+    at = _parse_datetime(stamp)
+    return dt_util.as_local(at).strftime("%H:%M") if at is not None else "an unknown time"
+
+
+def _leak_still_on(hass: HomeAssistant, entry: OpenReefConfigEntry) -> tuple[list[str], list[str]]:
+    """The held plugs that read on, and those that don't answer and were never seen off."""
+    on: list[str] = []
+    silent: list[str] = []
+    for entity, item in leak_response.still_on(_leak_hold_now(entry)).items():
+        (on if _leak_plug_state(hass, entity) == "on" else silent).append(item["label"])
+    return on, silent
+
+
+def _leak_words_not_off(on: list[str], silent: list[str]) -> list[str]:
+    words = []
+    if on:
+        words.append(f"STILL ON: {leak_response.names(on)}. Switch "
+                     f"{'it' if len(on) == 1 else 'them'} off at the plug now. OpenReef keeps trying.")
+    if silent:
+        words.append(f"Not answering: {leak_response.names(silent)}. Check "
+                     f"{'it' if len(silent) == 1 else 'them'} yourself. OpenReef keeps trying.")
+    return words
+
+
+async def _async_leak_act(
+    hass: HomeAssistant, entry: OpenReefConfigEntry, wet: list[dict[str, str]],
+) -> None:
+    """A leak sensor has been wet for as long as the owner said. Put the hold on record,
+    switch everything off, stop the water, read it all back, and tell the owner."""
+    config = _config_from_entry(entry)
+    had = config["leakResponse"]["hold"]
+    hold = leak_response.take(config, wet, _leak_rows(hass, config), datetime.now(timezone.utc))
+    hold["waterChange"] = hold["waterChange"] or _leak_finds_water_moving(config)
+    store = hass.data.setdefault(DOMAIN, {})
+    if leak_response.same_leak(hold, had) and not store.get(LEAK_UNFINISHED):
+        _save_leak_hold(hass, entry, hold)  # the same sensor, wet again
+        return
+    store[LEAK_UNFINISHED] = True
+    if _leak_stop_holds(hass, config):
+        # The water change did not wait: this same leak has stopped these already.
+        for _equipment_id, mapped in (*_armed_equipment_by_profile(config, "return_pump"),
+                                      *_stops_with_the_return_pump(config)):
+            if item := hold["items"].get(_normalise_entity_id(mapped.get("switch_entity_id"))):
+                item["wasOn"] = True
+    if hold["mixing"] and not (had or {}).get("mixing"):
+        _leak_note_mixing(hass, config)
+    new_items = {entity: item for entity, item in hold["items"].items()
+                 if entity not in (had or {}).get("items", {}) or had["items"][entity]["byHand"]}
+    _save_leak_hold(hass, entry, hold)
+    water = asyncio.create_task(_async_leak_stop_water(hass, entry))
+    await _async_leak_switch_off(hass, entry)
+    done, _pending = await asyncio.wait({water}, timeout=LEAK_STOP_TIMEOUT_S)
+    try:
+        stopped = water.result() if done else ["A water change, the mixing station or dosing has not "
+                                               "confirmed that it stopped. Check them yourself."]
+    except Exception:  # noqa: BLE001 - the owner must still be told about the rest
+        _LOGGER.exception("Could not stop everything that moves water after a leak")
+        stopped = ["A water change, the mixing station or dosing could not be stopped. Check them yourself."]
+
+    hold = _leak_hold_now(entry)
+    if hold is None:
+        store.pop(LEAK_UNFINISHED, None)
+        return
+    now = {entity: hold["items"][entity] for entity in new_items if entity in hold["items"]}
+    off = [item["label"] for item in now.values() if item["offAt"] and item["wasOn"]]
+    were_off = [item["label"] for item in now.values() if item["offAt"] and not item["wasOn"]]
+    on, silent = _leak_still_on(hass, entry)
+    words = [f"{leak_response.names(row['label'] for row in wet)} got wet at "
+             f"{_leak_clock(datetime.now(timezone.utc).isoformat())}."]
+    if off:
+        words.append(f"Switched off: {leak_response.names(off)}.")
+    if were_off:
+        words.append(f"Off already: {leak_response.names(were_off)}.")
+    words += _leak_words_not_off(on, silent) + stopped
+    station = {plug["entityId"] for plug in _leak_station(_config_from_entry(entry), ticked_only=False)}
+    if hold["mixing"] and station and not station & set(leak_response.still_on(hold)):
+        words.append("The mixing station is stopped.")
+    if hold["dosing"]:
+        running = _leak_dosing_running(hass, _config_from_entry(entry))
+        words.append(f"Dosing has not confirmed that it stopped: {leak_response.names(running)}. "
+                     "Check it yourself." if running else "Dosing is stopped.")
+    if not hold["items"] and not stopped and not hold["dosing"]:
+        words.append("Nothing is ticked that it could switch off.")
+    words.append("It stays this way until you clear the leak in OpenReef.")
+    store[LEAK_TOLD] = set(leak_response.still_on(hold))
+    store.pop(LEAK_UNFINISHED, None)
+    await _async_leak_tell(
+        hass, entry, "Leak: something is still on" if on or silent else "Leak", " ".join(words))
+
+
+async def _async_leak_settings_changed(hass: HomeAssistant, entry: OpenReefConfigEntry) -> None:
+    """Something was ticked, armed or moved to another plug while a leak stands."""
+    if _leak_hold_now(entry) is None:
+        return
+    config = _config_from_entry(entry)
+    had = config["leakResponse"]["hold"]
+    hold = leak_response.join(config, _leak_rows(hass, config), datetime.now(timezone.utc))
+    if hold is None:
+        return
+    if hold["mixing"] and not had["mixing"]:
+        _leak_note_mixing(hass, config)
+    _save_leak_hold(hass, entry, hold)
+    added = [item["label"] for entity, item in hold["items"].items() if entity not in had["items"]]
+    if added:
+        _leak_log(hass, entry, f"{leak_response.names(added)} {'joins' if len(added) == 1 else 'join'} "
+                  "what the leak holds off")
+    await _async_leak_switch_off(hass, entry)
+    if (hold["mixing"], hold["dosing"]) != (had["mixing"], had["dosing"]):
+        await _async_leak_stop_water(hass, entry)
+    watch = hass.data.get(DOMAIN, {}).get(LEAK_WATCH)
+    if watch is not None:
+        watch.check_soon(leak_response.CHECK_EVERY)
+
+
+async def _async_leak_check(hass: HomeAssistant, entry: OpenReefConfigEntry) -> bool:
+    """Look again at what a leak holds off. Returns True while something is not off yet."""
+    returned = await _async_leak_switch_off(hass, entry)
+    hold = _leak_hold_now(entry)
+    if hold is None:
+        return False
+    told = hass.data.setdefault(DOMAIN, {}).setdefault(LEAK_TOLD, set())
+    left = leak_response.still_on(hold)
+    logged = hass.data[DOMAIN].setdefault(LEAK_CAME_BACK, {})
+    now = datetime.now(timezone.utc)
+    returned = [label for label in returned if label not in logged or now - logged[label] > timedelta(minutes=1)]
+    if returned:
+        logged.update(dict.fromkeys(returned, now))
+        it = "it" if len(returned) == 1 else "them"
+        _leak_log(hass, entry, f"{leak_response.names(returned)} came on again while a leak holds {it} off. "
+                  f"OpenReef told {it} to switch off")
+    now_off = [hold["items"][entity]["label"] for entity in told - set(left)
+               if entity in hold["items"] and not hold["items"][entity]["byHand"]]
+    news = set(left) - told
+    told.clear()
+    told.update(left)
+    words = []
+    if now_off:
+        words.append(f"{leak_response.names(now_off)} {'is' if len(now_off) == 1 else 'are'} off now.")
+    if news or (now_off and left):
+        words += _leak_words_not_off(*_leak_still_on(hass, entry))
+    if words:
+        await _async_leak_tell(hass, entry, "Leak: something is still on" if left else "Leak", " ".join(words))
+    dosing = hold["dosing"] and bool(_leak_dosing_running(hass, _config_from_entry(entry)))
+    if dosing:
+        await _async_leak_stop_dosing(hass, entry)
+    return bool(left) or dosing
+
+
+async def _async_leak_plug_changed(
+    hass: HomeAssistant, entry: OpenReefConfigEntry, entity: str, old: Any, new: Any,
+) -> bool:
+    """A held plug reports something new. Returns True when it has to be looked at."""
+    hold = _leak_hold_now(entry)
+    item = (hold or {}).get("items", {}).get(entity)
+    if item is None or new is None or new.state == getattr(old, "state", None):
+        return False
+    now = datetime.now(timezone.utc)
+    if new.state == "off":
+        if item["byHand"] or not item["offAt"]:
+            item["byHand"] = False
+            leak_response.seen_off(item, now)
+            _save_leak_hold(hass, entry, hold)
+        return entity in hass.data.get(DOMAIN, {}).get(LEAK_TOLD, ())
+    if new.state != "on" or item["byHand"]:
+        return False
+    if not leak_response.switched_by_hand(item, old, getattr(new, "context", None), now):
+        return True
+    _leak_let_go(hass, entry, entity)
+    return False
+
+
+def _leak_sensor_dry(hass: HomeAssistant, entry: OpenReefConfigEntry, entity: str) -> None:
+    hold = _leak_hold_now(entry)
+    if leak_response.dried(hold, entity):
+        _save_leak_hold(hass, entry, hold)
+
+
+def _leak_let_go(hass: HomeAssistant, entry: OpenReefConfigEntry, entity: str) -> None:
+    """Somebody switched a held plug on. That is theirs to do: leave it on."""
+    hold = _leak_hold_now(entry)
+    item = (hold or {}).get("items", {}).get(entity)
+    if item is None or item["byHand"]:
+        return
+    item.update(byHand=True, offAt="", firstOffAt="")
+    _save_leak_hold(hass, entry, hold)
+    _leak_log(hass, entry, f"{item['label']} was switched on by hand, or by something outside OpenReef, "
+              "while a leak was holding it off. OpenReef leaves it on")
+
+
+def _leak_who_switches(config: dict[str, Any]) -> dict[str, str]:
+    """The plugs another part of OpenReef switches by itself, and when it next would."""
+    who: dict[str, str] = {}
+    cooling = _cooling_cfg(config)
+    for block in (cooling.get("dehumidifier") or {}, cooling.get("vent") or {}):
+        if block.get("mode") == "auto" and block.get("armed"):
+            who[str(block.get("switchEntity") or "")] = "when cooling next needs it"
+    execution = _spawning_execution_cfg(config)
+    if _spawning_execution_enabled(execution):
+        for key in ("lightEntity", "moonEntity"):
+            who[str(execution.get(key) or "")] = "when the spawning program wants it on"
+        temperature = execution.get("temp") or {}
+        if temperature.get("enabled"):
+            for key in ("heaterEntity", "coolEntity"):
+                who[str(temperature.get(key) or "")] = "when the spawning program wants it on"
+    for jar in ((config.get("cultures") or {}).get("vessels") or {}).values():
+        light = jar.get("light") if isinstance(jar, dict) else None
+        if isinstance(light, dict) and light.get("mode") in ("lamp", "sun+lamp"):
+            who[str(light.get("switchEntity") or "")] = "when its lamp hours next start"
+    for channel in _dosing_channels(config).values():
+        stir = (((channel.get("schedule") or {}).get("standing") or {}).get("stir") or {})
+        if channel.get("enabled") and stir.get("switchEntity"):
+            who[str(stir["switchEntity"])] = "when it next stirs"
+        power = ((channel.get("driver") or {}).get("entities") or {}).get("powerSwitch")
+        if channel.get("enabled") and (channel.get("schedule") or {}).get("enabled") and power:
+            who[str(power)] = "when its next dose is due"
+    truce = (((config.get("nps") or {}).get("truce") or {}).get("state") or {})
+    for profile, _minutes in _NPS_TRUCE_PROFILES:
+        for entity in (truce.get(profile) or {}).get("turnedOff") or []:
+            who[str(entity)] = "when the feed pause is over"
+    who.pop("", None)
+    return who
+
+
+def _leak_comes_back(
+    hass: HomeAssistant, entry: OpenReefConfigEntry, config: dict[str, Any], entity: str,
+) -> str:
+    """When OpenReef itself switches this plug on again once the leak is cleared, in
+    words that follow "comes back on". Empty means never: it is the owner's to do."""
+    role = next((role for role in MIXING_SWITCH_ROLES if _mixing_cfg(config).get("enabled")
+                 and _mixing_plug(config, role) == entity), "")
+    if role:
+        if role in _mixing_roles_with_work(_mixing_cfg(config)) and role in (
+                hass.data.get(DOMAIN, {}).get(MIXING_LOW_HELD) or {}):
+            return ("once the vessel is above its lowest level, and the mix carries on"
+                    if mixing_engine.low_water(_mixing_cfg(config)) else "straight away, and the mix carries on")
+        if role in ("mixPumpA", "mixPumpB") and _awc_num(
+                (_mixing_cfg(config).get("storage") or {}).get("circulateEveryH"), 0, 0, 1e6) > 0 and (
+                _mixing_cfg(config).get("batch") or {}).get("nextCirculateAt"):
+            return "at the next scheduled stir"
+        return ""
+    found = next(((equipment_id, mapped) for equipment_id, mapped in (config.get("equipment") or {}).items()
+                  if isinstance(mapped, dict) and mapped.get("armed")
+                  and _normalise_entity_id(mapped.get("switch_entity_id")) == entity), None)
+    if found is not None:
+        equipment_id, mapped = found
+        mode = config.get("mode") or {}
+        active = str(mode.get("active") or "running")
+        if _delayed_equipment_key(entry, equipment_id) in (
+                hass.data.get(DOMAIN, {}).get(DELAYED_EQUIPMENT_UNSUBS) or {}):
+            seconds = max(EQUIPMENT_HELD_RETRY_SECONDS, _equipment_power_on_delay(mapped))
+            return ("within a minute" if seconds <= 60 else
+                    f"within {math.ceil(seconds / 60)} minutes")
+        water = _awc_cfg(config).get("state", {})
+        if equipment_id in _awc_ato_turned_off(water) and water.get("status") != "fault":
+            return "when the water change and its settling time are over"
+        if _ato_keeps_a_schedule(config, equipment_id, mapped):
+            return ("at its next schedule window"
+                    if any(equipment_id == due for due, _mapped in _ato_on_schedule_now(config))
+                    else f"at its first schedule window after {_mode_label(config, active)} mode")
+        if active != "running":
+            label = _mode_label(config, active)
+            timer = (mode.get("equipmentTimers") or {}).get(equipment_id) or {}
+            if timer.get("phase") not in (None, "done"):
+                return f"when its timer in {label} mode says so"
+            ends = f"when {label} mode ends" if (mode.get("returnPlan") or {}).get(equipment_id) == "on" else ""
+            if equipment_id in (mode.get("maxOffTimers") or {}):
+                return f"when its Max off limit has passed{', or ' + ends if ends else ''}"
+            if ends:
+                return ends
+    return _leak_who_switches(config).get(entity, "")
+
+
+def _leak_runs_of_its_own(config: dict[str, Any]) -> set[str]:
+    """Plugs that only ever run for a measured time: the mixing station's, and the water
+    change and dosing pumps. Nobody is sent to switch one on, with nothing to stop it."""
+    own = [_mixing_plug(config, role) for role in MIXING_SWITCH_ROLES]
+    own += [pump.get("switchEntity") for pump in (_awc_cfg(config).get("pumps") or {}).values()
+            if isinstance(pump, dict)]
+    for channel in _dosing_channels(config).values():
+        own += ((channel.get("driver") or {}).get("entities") or {}).values()
+    return {_normalise_entity_id(entity) for entity in own if entity}
+
+
+def _leak_resumes(config: dict[str, Any]) -> list[str]:
+    """What else starts again by itself once the leak is cleared, a sentence each."""
+    hold = config["leakResponse"]["hold"] or {}
+    words = []
+    if hold.get("dosing") and any(channel.get("enabled") for channel in _dosing_channels(config).values()):
+        words.append("Dosing follows its own schedule again.")
+    awc = _awc_cfg(config)
+    if awc.get("enabled") and (awc.get("schedule") or {}).get("enabled"):
+        words.append("Water changes follow their schedule again.")
+    return words
+
+
+def _leak_hold_rows(
+    hass: HomeAssistant, entry: OpenReefConfigEntry, config: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """What a leak holds off, as it reads at this moment, and what becomes of it."""
+    rows = []
+    own = _leak_runs_of_its_own(config)
+    for entity, item in (config["leakResponse"]["hold"] or {}).get("items", {}).items():
+        live = _leak_plug_state(hass, entity)
+        back = "" if live == "on" else _leak_comes_back(hass, entry, config, entity)
+        rows.append({**item, "entityId": entity, "state": live, "comesBack": back,
+                     # the owner's to switch on again: nothing else will
+                     "yours": live != "on" and item["wasOn"] and not back and entity not in own})
+    return rows
+
+
+def _leak_caused_the_fault(config: dict[str, Any]) -> bool:
+    state = _awc_cfg(config).get("state", {})
+    return state.get("status") == "fault" and bool(
+        state.get("leakStop") or (config["leakResponse"]["hold"] or {}).get("waterChange"))
+
+
+def _leak_clear_refusal(hass: HomeAssistant, config: dict[str, Any]) -> tuple[str, str] | None:
+    """Why the leak cannot be cleared yet (code, words), or None."""
+    hold = config["leakResponse"]["hold"]
+    if hold is None:
+        return "no_leak", "There is no leak to clear."
+    bound = leak_response.sensors(config)
+    was_wet = {row["entityId"] for row in hold["wet"]}
+    wet = [row["label"] for row in bound
+           if leak_response.reading(hass.states.get(row["entityId"])) == "wet"]
+    if wet:
+        return "hazard_active", f"{leak_response.names(wet)} still {'reads' if len(wet) == 1 else 'read'} wet."
+    silent = [row["label"] for row in bound if row["entityId"] in was_wet
+              and leak_response.reading(hass.states.get(row["entityId"])) == "silent"]
+    if silent:
+        return "hazard_unavailable", (
+            f"{leak_response.names(silent)} is not answering, so OpenReef can't tell whether it is dry. "
+            "If it is broken, take it off in Settings first.")
+    return None
+
+
+async def _async_leak_clear_locked(
+    hass: HomeAssistant, entry: OpenReefConfigEntry, config: dict[str, Any], context: Any,
+) -> tuple[str, str] | None:
+    """Clear the leak, and the water change fault if the leak caused it. Switches nothing
+    on: it says what comes back by itself and what is left for the owner. Returns why
+    not (code, words) instead. Caller holds the water lock."""
+    if refusal := _leak_clear_refusal(hass, config):
+        return refusal
+    if _leak_caused_the_fault(config):
+        if error := await _async_awc_clear_fault_locked(hass, entry, config, context):
+            return error
+        config = _config_from_entry(entry)
+        if refusal := _leak_clear_refusal(hass, config):
+            return refusal  # wet again while the pumps were read back
+    rows, resumes = _leak_hold_rows(hass, entry, config), _leak_resumes(config)
+    _save_leak_hold(hass, entry, None)
+    for key in (LEAK_TOLD, LEAK_CAME_BACK):
+        hass.data.setdefault(DOMAIN, {}).pop(key, None)
+    words = ["The leak is cleared."]
+    words += [f"{row['label']} comes back on {row['comesBack']}." for row in rows if row["comesBack"]]
+    words += resumes
+    if left := [row["label"] for row in rows if row["yours"]]:
+        words.append(f"Switch {leak_response.names(left)} on yourself, once you are sure it is safe.")
+    latest = _config_from_entry(entry)
+    _append_activity(latest, " ".join(words), "control")
+    await _async_save_config(hass, entry, latest)
+    try:
+        await hass.services.async_call(
+            "persistent_notification", "dismiss", {"notification_id": "openreef_leak_response"}, blocking=False)
+    except Exception:  # noqa: BLE001 - a notice must not undo the clearing
+        _LOGGER.debug("Could not dismiss the leak notification", exc_info=True)
+    return None
+
+
+async def _async_leak_release_dosing(hass: HomeAssistant, entry: OpenReefConfigEntry) -> None:
+    """Let the dosing pumps follow their own rules again, unless a water change fault
+    that wasn't cleared still holds them. Takes the locks itself."""
+    if _leak_holds(_config_from_entry(entry), "dosing"):
+        return
+    for cid in _dosing_channels(_config_from_entry(entry)):
+        try:
+            await _async_dosing_reconcile_suspend(hass, entry, cid)
+        except Exception:  # noqa: BLE001 - the next pass over the dosing pumps does it
+            _LOGGER.exception("Could not give dosing pump %s back after a leak", cid)
+
+
+def _leak_status_payload(
+    hass: HomeAssistant, entry: OpenReefConfigEntry, config: dict[str, Any],
+) -> dict[str, Any]:
+    """Everything the page says about leaks: the sensors, what would happen now ("Try
+    it" switches nothing), and what a leak holds off."""
+    hold = config["leakResponse"]["hold"]
+    refusal = _leak_clear_refusal(hass, config)
+    return {
+        "sensors": [{**row, "reading": leak_response.reading(state := hass.states.get(row["entityId"])),
+                     "state": str(getattr(state, "state", "") or "")}
+                    for row in leak_response.sensors(config)],
+        "rows": _leak_rows(hass, config),
+        "mixing": ("simulated" if _mixing_sim_enabled(config) else
+                   "ready" if _leak_station(config, ticked_only=False) else "none"),
+        "dosing": "ready" if any(channel.get("enabled") for channel in _dosing_channels(config).values()) else "none",
+        "waterChange": _awc_cfg(config).get("state", {}).get("status") in (*_AWC_RUNNING_STATES, "paused"),
+        "hold": None if hold is None else {
+            "since": hold["since"], "wet": hold["wet"], "items": _leak_hold_rows(hass, entry, config),
+            "mixing": hold["mixing"], "dosing": hold["dosing"],
+            "dosingRunning": _leak_dosing_running(hass, config) if hold["dosing"] else [],
+            "waterChange": _leak_caused_the_fault(config),
+            "resumes": _leak_resumes(config),
+            "cannotClear": refusal[1] if refusal else "",
+        },
+    }
+
+
+@websocket_api.websocket_command({vol.Required("type"): "openreef/leak_status"})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def websocket_leak_status(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    entry = _first_entry(hass)
+    if entry is None:
+        connection.send_error(msg["id"], "not_configured", "OpenReef is not configured")
+        return
+    connection.send_result(msg["id"], _leak_status_payload(hass, entry, _config_from_entry(entry)))
+
+
+@websocket_api.websocket_command({vol.Required("type"): "openreef/leak_clear"})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def websocket_leak_clear(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Clear a leak once everything is dry. Switches nothing on."""
+    entry = _first_entry(hass)
+    if entry is None:
+        connection.send_error(msg["id"], "not_configured", "OpenReef is not configured")
+        return
+    async with _awc_lock(hass):
+        config = _config_from_entry(entry)
+        dosing_held = _leak_holds(config, "dosing")
+        error = await _async_leak_clear_locked(hass, entry, config, connection.context(msg))
+    if error is not None:
+        connection.send_error(msg["id"], *error)
+        return
+    if dosing_held:
+        await _async_leak_release_dosing(hass, entry)
+    config = _config_from_entry(entry)
+    _awc_send(connection, msg, hass, config, leak=_leak_status_payload(hass, entry, config))
+
+
+async def _async_start_leak_watch(hass: HomeAssistant, entry: OpenReefConfigEntry) -> None:
+    watch = leak_response.Watch(
+        hass, entry, lambda: _config_from_entry(entry),
+        functools.partial(_async_leak_act, hass, entry),
+        functools.partial(_async_leak_settings_changed, hass, entry),
+        functools.partial(_async_leak_plug_changed, hass, entry),
+        functools.partial(_async_leak_check, hass, entry),
+        functools.partial(_leak_sensor_dry, hass, entry))
+    hass.data.setdefault(DOMAIN, {})[LEAK_WATCH] = watch
+    if _leak_hold_now(entry) is not None:
+        try:
+            await _async_leak_stop_water(hass, entry)  # what the restart cut short
+        except Exception:  # noqa: BLE001 - the plugs must still be watched
+            _LOGGER.exception("Could not stop the water again after a restart during a leak")
+    await watch.start()
+
+
+def _stop_leak_watch(hass: HomeAssistant) -> None:
+    store = hass.data.setdefault(DOMAIN, {})
+    watch = store.pop(LEAK_WATCH, None)
+    if watch is not None:
+        watch.stop()
+    for key in (LEAK_TOLD, LEAK_CAME_BACK, LEAK_UNFINISHED):
+        store.pop(key, None)
+
+
 def _start_health_monitor(hass: HomeAssistant, entry: OpenReefConfigEntry) -> None:
     health_monitor.start(
         hass, entry, CONF_SETTINGS, lambda: _config_from_entry(entry),
@@ -29409,6 +30387,10 @@ async def _async_cooling_manual(
     if not await _async_cooling_set_plug(hass, entity, on):
         connection.send_error(msg["id"], "switch_failed", f"Could not switch {entity}")
         return
+    if on:
+        _leak_let_go(hass, entry, entity)
+    config = _config_from_entry(entry)
+    block = _cooling_cfg(config)[block_key]
     now = datetime.now(timezone.utc)
     planned, _reason = _cooling_desired(runtime.get("snapshot") or {}, role)
     state.update({"asserted": "on" if on else "off", ("lastOn" if on else "lastOff"): now.isoformat()})
@@ -29744,6 +30726,9 @@ async def _async_spawning_set_plug(
     desired = "on" if on else "off"
     key = f"temp_output_{entity}"
     issues = runtime.setdefault("issues", {})
+    if on and (leak := _leak_keeps_off(hass, entity)):
+        issues[key] = f"Temperature plug ({entity}): {leak}"
+        return False
     if _spawning_reported_plug(hass, entity) != desired:
         try:
             async with asyncio.timeout(SPAWNING_COMMAND_TIMEOUT_SECONDS):
@@ -30041,6 +31026,12 @@ async def _async_spawning_reconcile(
                     "Spawn-window night — lights are on",
                     "The daylight plug is manually held ON during a predicted spawn night. Check the tank's darkness.",
                 )
+            continue
+
+        if desired and (leak := _leak_keeps_off(hass, entity)):
+            asserted.pop(channel, None)
+            mismatches.pop(channel, None)
+            issues[channel] = f"{label} plug ({entity}): {leak}"
             continue
 
         if not unavailable and actual == desired:
@@ -31146,6 +32137,8 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     websocket_api.async_register_command(hass, websocket_awc_abort)
     websocket_api.async_register_command(hass, websocket_awc_resume)
     websocket_api.async_register_command(hass, websocket_awc_acknowledge)
+    websocket_api.async_register_command(hass, websocket_leak_status)
+    websocket_api.async_register_command(hass, websocket_leak_clear)
     websocket_api.async_register_command(hass, websocket_awc_acknowledge_flood)
     websocket_api.async_register_command(hass, websocket_awc_calibrate)
     websocket_api.async_register_command(hass, websocket_awc_reset_reservoir)
@@ -31335,6 +32328,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: OpenReefConfigEntry) -> 
     await _async_setup_vision(hass, entry, normalised)
     await beta_feedback.async_start(hass, entry)  # BETA-FEEDBACK: remove after beta
     _start_health_monitor(hass, entry)
+    await _async_start_leak_watch(hass, entry)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     await small_screens.async_start(hass)
     return True
@@ -31474,6 +32468,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: OpenReefConfigEntry) ->
         return False
     await small_screens.async_stop(hass)
     health_monitor.stop(hass)
+    _stop_leak_watch(hass)
     _clear_mode_timer(hass)
     _clear_equipment_timers(hass)
     _clear_max_off_timers(hass)
@@ -31503,6 +32498,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: OpenReefConfigEntry) ->
     _awc_restore = _store.pop(AWC_ATO_RESTORE_UNSUB, None)
     if _awc_restore is not None:
         _awc_restore()
+    _clear_awc_leak_unread(hass)
     # Cancel a pending calibration-run stop timer; the persisted calRunRole stamp
     # lets the next setup stop the pump (reload path).
     _awc_calrun = _store.pop(AWC_CALRUN_UNSUB, None)

@@ -839,6 +839,8 @@ def start_guard_reasons(
                                "without a flood failsafe in Settings → Water Change → Safety"})
     if _live(live, "leak"):
         out.append({"code": "leak", "severity": "fault", "message": "Leak detected"})
+    if live.get("leakHold"):
+        out.append({"code": "leak_hold", "severity": "block", "message": live["leakHold"]})
     if _live(live, "highLevel"):
         out.append({"code": "high_level", "severity": "fault",
                     "message": "Display high-level cutoff is active"})
@@ -931,6 +933,9 @@ def in_run_safety(
         # running makes it worse.
         return {"action": "fault", "reason": "Leak detected — all pumps stopped",
                 "latch": True, "masterKill": True}
+    if _live(live, "leakHeld"):
+        return {"action": "fault", "reason": "A leak stopped the water change",
+                "latch": True, "masterKill": False}
     if _live(live, "highLevel"):
         return {"action": "fault", "reason": "Display high-level cutoff — change aborted",
                 "latch": True, "masterKill": False}
