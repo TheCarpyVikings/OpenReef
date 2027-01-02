@@ -594,6 +594,13 @@
       if (cs.clipPath !== "none" || el.offsetWidth <= 1) continue;
       add("hidden", "error", `squeezed to nothing: ${el.scrollHeight}px of content inside cannot be seen`, el);
     }
+    // A camera picture bigger than its frame loses an edge: the frame hides what sticks out.
+    for (const el of opts.screen ? all(scope, ".cam-dialog .cam-stage > :is(img, video)") : []) {
+      if (!el.checkVisibility?.()) continue;
+      const f = el.parentElement.getBoundingClientRect(); const r = el.getBoundingClientRect();
+      const lost = Math.round(Math.max(f.top - r.top, r.bottom - f.bottom, f.left - r.left, r.right - f.right));
+      if (lost > 2) add("cutoff", "error", "the picture is bigger than its frame", el, `${lost}px lost`);
+    }
     if (lay.kind !== "page") {
       if (sc.length > 1 && sc.some((a) => sc.some((b) => a !== b && a.contains(b)))) {
         add("stuck", "error", "two scrolling areas, one inside the other", sc[0], sc.map(describe).join(" > "));
