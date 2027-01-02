@@ -39727,6 +39727,25 @@ ${parts.buttons}
         .spawn-master { border-color: var(--openreef-accent-border); background: var(--openreef-accent-soft); }
         .spawn-channel-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 9px 12px; border: 1px solid #24364a; border-radius: 8px; background: #101d2c; }
         .spawn-channel-row strong { color: #e5edf5; }
+        /* --- Windows and full-screen layers, on every screen ------------- */
+        /* The heading beside a window's cross stops short of it. */
+        .close + .section-head, .close + div:not([class]) { padding-right: 40px; }
+        /* A finger or a wheel on a full-screen layer moves that layer, never
+           the page behind it. */
+        .modal, .pulse-root, .pulse-focus, .panel.diagram-stage.is-full { touch-action: none; overscroll-behavior: contain; }
+        .pulse-wall, .pulse-focus-card, .pulse-root.pulse-merged .pulse-diagram-zone { overscroll-behavior: contain; }
+        /* Nothing floats over a window's buttons: the feedback button waits
+           underneath until the window closes. */
+        .modal { z-index: 910; }
+        /* Rows keep their own height. Sharing out the window's made giant
+           buttons of a short one, and in a full one laid the camera picture
+           over the buttons below it and squeezed a wide table to nothing. The
+           column may shrink, so one wide row cannot push the window sideways. */
+        .wizard { align-content: start; grid-auto-rows: max-content; grid-template-columns: minmax(0, 1fr); }
+        /* One scrolling area in a window, not a list that scrolls inside it. */
+        .report-events { max-height: none; overflow: visible; }
+        /* The last row of a page scrolls clear of the floating feedback button. */
+        .page { padding-bottom: calc(var(--or-page-pad) + var(--or-gap-bottom) + 64px); }
         /* --- Phones, upright or sideways -------------------------------- *
          * Last in the sheet so that it outranks every rule above it. The
          * second leg is a phone on its side: too wide for the phone tiers,
@@ -39740,23 +39759,9 @@ ${parts.buttons}
           /* The Present cross rests faint for a wall screen; on a phone it is
              the only way out and has to be seen. */
           .pulse-close { opacity: .85; }
-          /* The heading beside a window's cross stops short of it. */
-          .close + .section-head, .close + div:not([class]) { padding-right: 40px; }
           /* An iPhone zooms into any box whose words are under 16px, and
              stays zoomed. */
           input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]), select, textarea { font-size: 16px !important; }
-          /* A finger dragged on a full-screen layer moves that layer, never
-             the page behind it. */
-          .modal, .pulse-root, .pulse-focus, .panel.diagram-stage.is-full { touch-action: none; overscroll-behavior: contain; }
-          .pulse-wall, .pulse-focus-card, .pulse-root.pulse-merged .pulse-diagram-zone { overscroll-behavior: contain; }
-          /* A window fills a phone, so nothing floats over its buttons: the
-             round feedback button waits underneath until the window closes. */
-          .modal { z-index: 910; }
-          /* A window as tall as the phone stretched its rows to fill it,
-             which made giant buttons of short windows, and squeezed any row
-             that scrolls sideways (a wide table) to no height at all. The
-             column may shrink, so one wide row cannot push the window sideways. */
-          .wizard { align-content: start; grid-auto-rows: max-content; grid-template-columns: minmax(0, 1fr); }
           /* The nav rail is pinned on a phone, so a bar that pins has to stop
              under it, not behind it. */
           .notice.dirty-bar { top: calc(58px + var(--or-safe-top)); }
@@ -39775,12 +39780,8 @@ ${parts.buttons}
           .page:has(.notice.dirty-bar) .maint-notice { position: static; }
           /* The pinned Save is a save: 44px. */
           .notice.dirty-bar .compact-button { min-height: 44px; }
-          /* One scrolling area in a window, not a list that scrolls inside it. */
-          .report-events { max-height: none; overflow: visible; }
           /* A count in a heading row keeps its one line; the words beside it wrap. */
           .section-head > .pill, summary > .pill { flex: none; }
-          /* The last row of a page scrolls clear of the floating feedback button. */
-          .page { padding-bottom: calc(var(--or-page-pad) + var(--or-gap-bottom) + 64px); }
           /* The head grows with a long tank name or an alert, so on a phone
              the data wall follows it in a column; it used to start at a fixed
              distance and slide over the mode chip. */
@@ -39861,6 +39862,14 @@ ${parts.buttons}
              the top so that all of it can be scrolled to, and stops short of
              the cross, Share and Arrange. */
           .pulse-root:has(> .pulse-wall) > .pulse-wall { align-content: start; margin: 10px 76px 0; }
+        }
+        /* --- Tablets and computers --------------------------------------- *
+         * Everything the phone block above does not match, so that nothing
+         * here can change a phone.
+         * ---------------------------------------------------------------- */
+        @media (min-width: 1001px), (min-width: 701px) and (min-height: 451px), (min-width: 701px) and (pointer: fine) {
+          /* A camera picture leaves room for the buttons under it. */
+          .cam-dialog:not(.cam-dialog-fullscreen) .cam-stage { max-height: max(200px, calc(min(900px, 92vh) - 250px)); }
         }
       </style>
     `;

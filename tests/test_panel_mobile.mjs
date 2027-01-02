@@ -292,8 +292,26 @@ function rules(css) {
   return out;
 }
 const rulesFor = (css, selector) => rules(css).filter((r) => r.selectors.includes(selector));
-/** Rules inside the phone tiers only, in sheet order. */
-const phoneRules = (css) => tiersUpTo(bare(css), 700).flatMap((b) => rules(b.body).map((r) => ({ ...r, query: b.query })));
+/** The sheet in order, as stretches outside any @media (query "") and the blocks between them. */
+function stretches(css) {
+  const out = [];
+  let rest = bare(css);
+  for (const block of mediaBlocks(rest)) {
+    const at = rest.indexOf(`@media ${block.query}`);
+    out.push({ query: "", body: rest.slice(0, at) }, block);
+    rest = rest.slice(rest.indexOf(block.body, at) + block.body.length + 1);
+  }
+  return [...out, { query: "", body: rest }];
+}
+/** Every rule an upright phone reads, in sheet order: those for every screen, and the phone tiers. */
+const phoneRules = (css) => stretches(css).filter((b) => !b.query || tiersUpTo(`@media ${b.query} {${b.body}}`, 700).length)
+  .flatMap((b) => rules(b.body).map((r) => ({ ...r, query: b.query })));
+/** Every rule a tablet or a computer reads, whatever its width: those for every screen, and the block at the end. */
+const NOT_A_PHONE = "(min-width: 1001px), (min-width: 701px) and (min-height: 451px), (min-width: 701px) and (pointer: fine)";
+const bigRules = (css) => stretches(css).filter((b) => !b.query || b.query === NOT_A_PHONE)
+  .flatMap((b) => rules(b.body).map((r) => ({ ...r, query: b.query })));
+const lastBigRule = (css, selector, property) => bigRules(css)
+  .filter((r) => r.selectors.includes(selector) && new RegExp(`(?<![-\\w])${property}:`).test(r.body)).pop();
 const lastPhoneRule = (css, selector, property) => phoneRules(css)
   .filter((r) => r.selectors.includes(selector) && new RegExp(`(?<![-\\w])${property}:`).test(r.body)).pop();
 const px = (body, property) => {
@@ -474,29 +492,37 @@ test("no box is under 16px on a phone, so an iPhone does not zoom into it", asyn
   assert(box.length === 2 && px(box[1].body, "font-size") >= 16, "the feedback window's boxes must be 16px on a phone");
 });
 
-test("a window's rows keep their own height on a phone", async () => {
-  // The window is a grid as tall as the phone. Stretched rows made giant
-  // buttons, and a row that scrolls sideways (a wide table) shrank to nothing.
-  const rule = lastPhoneRule(await sheet(), ".wizard", "align-content");
-  assert(rule && /align-content:\s*start/.test(rule.body), "rows must not stretch to fill a phone-tall window");
-  assert(/grid-auto-rows:\s*max-content/.test(rule.body), "a scrolling row must keep its content's height");
+test("a window's rows keep their own height, on a phone and on a laptop", async () => {
+  // Stretched rows made giant buttons on a phone, and a row that scrolls sideways (a wide table)
+  // shrank to nothing. In a window 660px tall on a laptop the camera picture lay over its buttons.
+  const css = await sheet();
+  for (const last of [lastPhoneRule, lastBigRule]) {
+    const rule = last(css, ".wizard", "align-content");
+    assert(rule && /align-content:\s*start/.test(rule.body), "rows must not stretch to fill a tall window");
+    assert(/grid-auto-rows:\s*max-content/.test(rule.body), "a row must keep its content's height");
+  }
+  assert(/max-height:/.test(lastBigRule(css, ".cam-dialog:not(.cam-dialog-fullscreen) .cam-stage", "max-height")?.body || ""),
+    "a camera picture as tall as the window leaves its buttons below the fold");
 });
 
 test("a finger drag stays on the layer it starts on, and a window is above the feedback button", async () => {
   const css = await sheet();
   const layers = [".modal", ".pulse-root", ".pulse-focus", ".panel.diagram-stage.is-full"];
   for (const layer of layers) {
-    const rule = lastPhoneRule(css, layer, "touch-action");
-    assert(rule && /touch-action:\s*none/.test(rule.body) && /overscroll-behavior:\s*contain/.test(rule.body),
-      `a drag on ${layer} scrolls the page behind it on a phone`);
+    for (const last of [lastPhoneRule, lastBigRule]) {
+      const rule = last(css, layer, "touch-action");
+      assert(rule && /touch-action:\s*none/.test(rule.body) && /overscroll-behavior:\s*contain/.test(rule.body),
+        `a drag on ${layer} scrolls the page behind it`);
+    }
   }
   const beta = await betaSheet();
   const scrim = rulesFor(beta, ".orb-scrim").pop().body;
   assert(/touch-action:\s*none/.test(scrim) && /overscroll-behavior:\s*contain/.test(scrim), "a drag on the feedback window scrolls the page behind it");
   // The round feedback button floats over every page; a window fills a phone and must cover it.
   const fab = Number(/z-index:\s*(\d+)/.exec(rulesFor(beta, ".orb-fab")[0].body)[1]);
-  const modal = Number(/z-index:\s*(\d+)/.exec(lastPhoneRule(css, ".modal", "z-index")?.body || "")?.[1]);
-  assert(modal > fab, `a phone window (z-index ${modal}) must be above the feedback button (${fab}), which otherwise covers its buttons`);
+  const [phoneModal, modal] = [lastPhoneRule, lastBigRule].map((last) => Number(/z-index:\s*(\d+)/.exec(last(css, ".modal", "z-index")?.body || "")?.[1]));
+  assertEqual(phoneModal, modal, "a window sits at one height on every screen");
+  assert(modal > fab, `a window (z-index ${modal}) must be above the feedback button (${fab}), which otherwise covers its buttons`);
   const scrimZ = Number(/z-index:\s*(\d+)/.exec(rulesFor(beta, ".orb-scrim")[0].body)[1]);
   assert(scrimZ > modal, "the feedback window itself must still open above a window");
 });

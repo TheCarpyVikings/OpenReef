@@ -874,6 +874,7 @@ class OpenReefBetaFab extends HTMLElement {
           display: flex; align-items: center; justify-content: center;
           padding: calc(16px + var(--or-safe-top, env(safe-area-inset-top, 0px))) calc(16px + var(--or-safe-right, env(safe-area-inset-right, 0px))) calc(16px + var(--or-safe-bottom, env(safe-area-inset-bottom, 0px))) calc(16px + var(--or-safe-left, env(safe-area-inset-left, 0px)));
           font-family: var(--ha-font-family-body, Arial, sans-serif);
+          touch-action: none; overscroll-behavior: contain; overflow: hidden;
         }
         .orb-sheet {
           width: 100%; max-width: 560px; max-height: min(88vh, 780px);
@@ -1009,8 +1010,6 @@ class OpenReefBetaFab extends HTMLElement {
           .orb-icon { width: 44px; height: 44px; }
           .orb-actions .orb-primary, .orb-actions .orb-secondary:not(.small) { min-height: 44px; }
           .orb-input { font-size: 16px; }
-          .orb-scrim { touch-action: none; overscroll-behavior: contain; }
-          .orb-body { overscroll-behavior: contain; }
         }
       </style>
     `;
