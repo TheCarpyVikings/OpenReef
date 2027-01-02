@@ -95,9 +95,9 @@ test("something switched on by hand is not called still on, and dosing is only s
   assert(words.includes("On by hand: Heater. OpenReef leaves it on."), words);
   assert(!words.includes("Still on"), words);
   assert(words.includes("Dosing may still be running: Alk pump."), words);
-  assert(!words.includes("Stopped: Dosing"), words);
+  assert(!words.includes("Stopped: dosing"), words);
   panel._leak.hold.dosingRunning = [];
-  assert(text(panel._leakCard()).includes("Stopped: Dosing."));
+  assert(text(panel._leakCard()).includes("Stopped: dosing."));
 });
 
 test("it says what comes back by itself, what is the owner's, and why it can't be cleared", async () => {
@@ -131,6 +131,7 @@ test("it turns up at once on a page that isn't being redrawn", async () => {
   const box = { innerHTML: "" };
   panel.shadowRoot = { querySelector: (query) => query === "[data-leak-card]" ? box : null };
   panel._configDirty = true;
+  panel._activeTab = "settings";
   panel._entryId = "one";
   panel._queueExternalConfigRefresh = () => {};
   panel._leakCardHtml = "";
@@ -182,10 +183,11 @@ test("clearing keeps unsaved settings, and a refusal says why", async () => {
   assert(text(panel._leakCard()).includes("Not cleared. Water change leak sensor still reads wet."));
   panel._callWS = async ({ type }) => {
     assertEqual(type, "openreef/leak_clear");
-    return { config: { replaced: true }, leak: { hold: null } };
+    return { config: { activity: [{ message: "The leak is cleared. Switch Heater on yourself." }] }, leak: { hold: null } };
   };
   await panel._clearLeak();
   assertEqual(panel._leakCard(), "");
+  assertEqual(panel._message, "The leak is cleared. Switch Heater on yourself.");
   assertEqual(panel._config.leakResponse.waitSeconds, 42);
   assertEqual(panel._config.leakResponse.hold, null);
 });

@@ -36969,13 +36969,14 @@ const rigSteps = [
     this._showLeak();
   }
 
-  // The card is swapped in place, so that it turns up on a page that isn't being
-  // redrawn: unsaved settings, somebody typing, a camera, the diagram, the wall.
+  // Where the page can't be redrawn (Settings, somebody typing, a camera, the
+  // diagram), the card is swapped in place, so that it still turns up.
   _showLeak() {
     if (this._pulseActive) { this._updatePulse(); return; }
     const box = this.shadowRoot?.querySelector?.("[data-leak-card]");
     const html = this._leakCard();
     if (!box || html === this._leakCardHtml) return;
+    if (this._shouldRenderForHassUpdate()) { this._render(); return; }
     this._leakCardHtml = html;
     box.innerHTML = html;
   }
@@ -37002,7 +37003,7 @@ const rigSteps = [
       [wet.filter((row) => ["silent", "unclear"].includes(row.reading)), "Not answering"],
     ].filter(([rows]) => rows.length);
     const running = hold.dosingRunning || [];
-    const also = [hold.mixing ? "Mixing" : "", hold.dosing && !running.length ? "Dosing" : "", hold.waterChange ? "Water changes" : ""].filter(Boolean);
+    const also = [hold.mixing ? "mixing" : "", hold.dosing && !running.length ? "dosing" : "", hold.waterChange ? "water changes" : ""].filter(Boolean);
     const back = hold.items.filter((item) => item.comesBack && item.state !== "on");
     const yours = held.filter((item) => item.state !== "on" && item.wasOn && !item.comesBack);
     const line = (strong, text) => `<li><strong>${strong}</strong> ${text}</li>`;
@@ -37042,7 +37043,8 @@ const rigSteps = [
       if (this._configDirty) this._config.leakResponse = { ...this._leakResponse(), hold: null };
       else this._config = result.config || this._config;
       this._leakFor = this._config;
-      this._message = "The leak is cleared. The log says what comes back by itself.";
+      // The line it put in the log: what comes back by itself, and what doesn't.
+      this._message = result.config?.activity?.[0]?.message || "The leak is cleared.";
     } catch (err) {
       this._leakError = `Not cleared. ${this._errorText(err, "Try again.")}`;
     } finally {
@@ -37108,7 +37110,7 @@ const rigSteps = [
       `
         <div class="notice warning-notice">This works only while Home Assistant, your network and the plugs do. It is not a flood alarm and doesn't replace one.</div>
         ${tick('data-field="enabled"', leak.enabled, "Switch things off when there's a leak",
-          "Off until you turn it on. A leak on the water change's own sensor always stops a water change, with this on or off.")}
+          "A leak on the water change's own sensor always stops a water change, with this on or off.")}
         ${sensors.length ? `<ul class="leak-list">${sensors.map((row) => `<li><strong>${esc(row.label)}:</strong> ${reads[row.reading]}.</li>`).join("")}</ul>`
           : `<div class="notice ${leak.enabled ? "danger-notice" : "warning-notice"}">You have no leak sensor in OpenReef, so nothing can set this off. Add one under Sensors, or in the water change settings.</div>`}
         <label class="leak-wait">Seconds to wait
