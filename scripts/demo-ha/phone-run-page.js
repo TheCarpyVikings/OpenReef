@@ -153,6 +153,12 @@
     return { tank: p._config?.tank?.name, version: p._integrationVersion };
   };
 
+  // ---- Home Assistant's own menu -------------------------------------------------------------
+  /** Home Assistant shows no menu of its own: it is narrow, or its menu is set to hidden. */
+  const menuHidden = () => window.matchMedia("(max-width: 870px)").matches || panel()._hass?.dockedSidebar === "always_hidden";
+  /** Whether the menu is open as a drawer over the page. */
+  const menuOpen = () => { const d = deepQuery(document, "ha-drawer"); return Boolean(d && (d.open === true || d.hasAttribute("open"))); };
+
   // ---- driving the panel ---------------------------------------------------------------------
   /** Press a data-action the way the panel's own click handler hears it. */
   const act = (action, data = {}) => {
@@ -294,6 +300,8 @@
   /**
    * Measure whatever is open. `opts.keyboard` is the height the on-screen keyboard takes off
    * the bottom (the caller has already shortened the page by it on Android-style phones).
+   * `opts.screen` is a tablet or a computer: no zooming, and the faults of a wide screen are
+   * looked for too. `opts.touch` is false when it is worked with a mouse.
    */
   const audit = (opts = {}) => {
     const findings = [];
@@ -539,6 +547,7 @@
       // offsetWidth is the size as laid out: a card that is still easing in is drawn a few percent smaller for a moment.
       const min = Math.round(Math.min(Math.max(r.width, el.offsetWidth || 0), Math.max(r.height, el.offsetHeight || 0)) * 10) / 10;
       const vital = isCloser(el) || isSwitch(el);
+      if (opts.screen && !opts.touch) continue; // a mouse can press something small
       if (vital && min < 43.5) { // half a pixel of grace: a card that is still easing in measures 43.9
         const key = `small${describe(el)}`;
         if (!seen.has(key)) add("small", "error", `${isSwitch(el) ? "switches equipment" : "closes, goes back or saves"}, but is ${Math.round(r.width)}x${Math.round(r.height)}px`, el);
@@ -566,7 +575,7 @@
         const gy = Math.max(a.r.top, b.r.top) - Math.min(a.r.bottom, b.r.bottom);
         const sameRow = gy < 0 && gx >= 0;
         const sameCol = gx < 0 && gy >= 0;
-        if ((sameRow && gx < 6) || (sameCol && gy < 6)) {
+        if ((!opts.screen || opts.touch) && ((sameRow && gx < 6) || (sameCol && gy < 6))) {
           const key = `close${describe(a.el)}${describe(b.el)}`;
           if (!seen.has(key)) add("small", "error", `only ${Math.round(sameRow ? gx : gy)}px from ${describe(b.el)}; a slip switches the wrong one`, a.el);
           seen.add(key);
@@ -613,9 +622,10 @@
       }
     }
 
-    // 6. Zooming. An iPhone zooms in on any box whose text is under 16px, and stays zoomed.
+    // 6. Zooming. An iPhone zooms in on any box whose text is under 16px, and stays zoomed. Only an
+    //    iPhone does: an iPad and a computer do not.
     const boxesSeen = new Set();
-    for (const el of all(scope, "input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=range]):not([type=color]):not([type=file]):not([type=button]):not([type=submit]), select, textarea")) {
+    for (const el of opts.screen ? [] : all(scope, "input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=range]):not([type=color]):not([type=file]):not([type=button]):not([type=submit]), select, textarea")) {
       if (!shown(el) || !inLayer(el)) continue;
       const size = parseFloat(getComputedStyle(el).fontSize);
       const key = describe(el).replace(/ ".*$/, "");
@@ -625,11 +635,155 @@
       }
     }
 
-    // 7. The way out: Home Assistant's own menu, from every page.
+    // 7. The way out: Home Assistant's own menu, from every page, when Home Assistant itself shows
+    //    no menu. When it does, a second button for it would only be in the way.
     if (lay.kind === "page") {
-      const menu = deepQuery(document, "ha-menu-button") || root().querySelector("[data-action='ha-menu']");
-      const ok = menu && shown(menu) && !stripOf(menu.getBoundingClientRect());
-      if (!ok) add("wayout", "error", "no button on this page opens Home Assistant's own menu", null);
+      const menu = root().querySelector("[data-action='ha-menu']");
+      const there = Boolean(menu && shown(menu));
+      if (!menuHidden() && there) add("wayout", "error", "a button for Home Assistant's menu, which is on show already", menu);
+      if (menuHidden()) for (const [name, frac] of [["top", 0], ["middle", 0.5], ["end", 1]]) {
+        setAll(frac);
+        const r = there && menu.getBoundingClientRect();
+        if (!there || stripOf(r) || r.bottom <= 0 || !hitOk(menu).ok) { add("wayout", "error", `no button opens Home Assistant's own menu with the page at its ${name}`, menu); break; }
+        if (Math.min(r.width, r.height) < 43.5) add("wayout", "error", `the button for Home Assistant's menu is ${Math.round(r.width)}x${Math.round(r.height)}px`, menu);
+        const near = candidates().filter((el) => isSwitch(el) && !pinnedBy(el, null)).find((el) => {
+          const b = el.getBoundingClientRect();
+          return frac === 0 && Math.max(b.left - r.right, r.left - b.right) < 12 && Math.max(b.top - r.bottom, r.top - b.bottom) < 12;
+        });
+        if (near) add("wayout", "error", "the button for Home Assistant's menu crowds one that switches equipment", near);
+      }
+      setAll(0);
+    }
+
+    // 8. What any screen can do wrong beside a coloured line or a browser's own button.
+    for (const el of texty) {
+      if (inDrawing(el) || el.localName === "button") continue;
+      const words = wordsBox(el);
+      if (!words) continue;
+      for (let n = el, up = 0; n && up < 4 && n !== panel(); n = parentOf(n), up++) {
+        const cs = getComputedStyle(n);
+        const line = parseFloat(cs.borderLeftWidth) || 0;
+        const inset = /inset/.test(cs.boxShadow) ? parseFloat(/(-?[\d.]+)px 0px 0px 0px inset/.exec(cs.boxShadow)?.[1]) || 0 : 0;
+        const coloured = (line >= 2 && line > (parseFloat(cs.borderRightWidth) || 0) ? line : 0) || inset;
+        if (!coloured) continue;
+        const gap = words.left - n.getBoundingClientRect().left - coloured;
+        const key = `line${describe(n)}`;
+        if (gap < 5 && gap > -coloured - 2 && !seen.has(key)) { add("cramped", "error", `${Math.round(gap)}px from the coloured line beside it`, el, describe(n)); seen.add(key); }
+        break;
+      }
+      // The same inside a box drawn all the way round: its words keep off its edge.
+      for (let n = el, up = 0; n && up < 3 && n !== panel(); n = parentOf(n), up++) {
+        const cs = getComputedStyle(n);
+        if (!["Left", "Top", "Bottom"].every((side) => parseFloat(cs[`border${side}Width`]) >= 0.5 && cs[`border${side}Style`] !== "none")) continue;
+        if (n.matches("button, summary, [role=button], svg *") || cs.textAlign === "center") break;
+        const gap = words.left - n.getBoundingClientRect().left - parseFloat(cs.borderLeftWidth);
+        const key = `edge${describe(n).replace(/ ".*$/, "")}`;
+        if (gap < 4 && gap > -3 && !seen.has(key)) { add("cramped", "error", `${Math.round(gap)}px from the edge of the box it is in`, el, describe(n)); seen.add(key); }
+        break;
+      }
+    }
+    // A pill or a word that lies under a window's own cross.
+    if (lay.kind !== "page") {
+      setAll(0);
+      const cross = all(lay.el, ".close, .pulse-focus-close, .orb-icon").find((el) => shown(el));
+      const c = cross?.getBoundingClientRect();
+      if (c) for (const el of texty) {
+        if (containsDeep(cross, el)) continue;
+        const w = el.matches(".pill") ? el.getBoundingClientRect() : wordsBox(el);
+        if (w && Math.min(w.right, c.right) - Math.max(w.left, c.left) > 3 && Math.min(w.bottom, c.bottom) - Math.max(w.top, c.top) > 3) add("overlap", "error", "lies under the cross that closes this window", el);
+      }
+    }
+    const plain = document.createElement("button");
+    plain.style.cssText = "all:revert;position:absolute";
+    root().append(plain);
+    const plainFill = getComputedStyle(plain).backgroundColor;
+    plain.remove();
+    for (const el of all(scope, "button")) {
+      const cs = getComputedStyle(el);
+      if (shown(el) && inLayer(el) && cs.borderTopStyle === "outset" && cs.backgroundColor === plainFill && !seen.has(`bare${describe(el)}`)) {
+        add("bare", "error", "a button with no style of its own", el); seen.add(`bare${describe(el)}`);
+      }
+    }
+
+    if (opts.screen) {
+      // 9. What only a wide screen does.
+      const innerWidth_ = (el) => { const cs = getComputedStyle(el); return el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight); };
+      // One short thing stretched right across.
+      for (const el of candidates()) {
+        if (!el.matches("button, input:not([type=range]), select") || inDrawing(el)) continue;
+        const r = el.getBoundingClientRect();
+        const key = `stretch${describe(el).replace(/ ".*$/, "")}`;
+        if (r.width <= 700 || seen.has(key)) continue;
+        if (el.localName === "button" && (wordsBox(el)?.width || 0) > r.width * 0.4) continue;
+        if (el.localName === "button" && el.childElementCount > 1) continue; // a row or a card that is pressed whole
+        add("wide", "note", `${Math.round(r.width)}px wide for a short ${el.localName === "button" ? "label" : "answer"}`, el); seen.add(key);
+      }
+      // Lines too long to read easily: the eye loses its place past about 100 letters.
+      const long = new Map();
+      for (const el of all(scope, "p, li, small, span, strong, div, td, summary")) {
+        if (!shown(el) || !inLayer(el) || inDrawing(el)) continue;
+        const own = [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim().length > 20);
+        const text = (el.textContent || "").replace(/\s+/g, " ").trim();
+        if (!own || text.length < 110 || /^(inline)/.test(getComputedStyle(el).display) && parentOf(el)?.matches?.("p, li, small")) continue;
+        const lines = Math.max(1, textLines(el));
+        const letters = Math.round(lines === 1 ? text.length : (wordsBox(el).width / (parseFloat(getComputedStyle(el).fontSize) * 0.48)));
+        if (letters > 110) { const key = describe(el).replace(/ ".*$/, ""); if (!long.has(key) || long.get(key).letters < letters) long.set(key, { el, letters }); }
+      }
+      for (const { el, letters } of long.values()) add("wide", "note", `about ${letters} letters to a line`, el);
+      // A grid whose every row stops well short of the right: a hole where nothing is.
+      for (const el of all(scope, "*")) {
+        if (!inLayer(el) || inDrawing(el) || !/^(grid|flex)$/.test(getComputedStyle(el).display) || !shown(el)) continue;
+        const cs = getComputedStyle(el);
+        const width = innerWidth_(el);
+        const kids = [...el.children].filter((k) => shown(k) && !/(fixed|absolute)/.test(getComputedStyle(k).position));
+        if (width < 560 || kids.length < 2) continue;
+        const left = el.getBoundingClientRect().left + parseFloat(cs.borderLeftWidth) + parseFloat(cs.paddingLeft);
+        const right = Math.max(...kids.map((k) => k.getBoundingClientRect().right)) - left;
+        const cards = kids.filter((k) => k.matches(".panel, .stat, .mapping-card, .mode-editor, article, section, .summary-card") || k.getBoundingClientRect().height > 120);
+        if (cards.length && right < width * 0.6) add("wide", "note", `its ${kids.length} parts stop at ${Math.round((right / width) * 100)}% of ${Math.round(width)}px`, el);
+        // A card stretched to match a tall neighbour, and empty below.
+        for (const k of cards) {
+          const kr = k.getBoundingClientRect();
+          const inner = all(k, "*").filter((c) => c.childElementCount === 0 && shown(c)).map((c) => c.getBoundingClientRect().bottom);
+          if (!inner.length || kr.width < 200) continue;
+          const empty = Math.round(kr.bottom - Math.max(...inner));
+          const key = `empty${describe(k)}`;
+          if (empty > 240 && empty > kr.height * 0.5 && !seen.has(key)) { add("wide", "note", `${empty}px of its ${Math.round(kr.height)}px is empty`, k); seen.add(key); }
+        }
+      }
+      // A window lost to one side. Its middle belongs in the middle of the screen, or of what
+      // Home Assistant's menu leaves of it.
+      if (lay.kind !== "page") {
+        const card = lay.el.querySelector(".wizard, .orb-sheet, .pulse-focus-card");
+        if (card) {
+          const c = card.getBoundingClientRect(); const held = panel().getBoundingClientRect();
+          const middle = c.left + c.width / 2;
+          const off = Math.round(Math.min(Math.abs(middle - W / 2), Math.abs(middle - (held.left + held.right) / 2)));
+          if (off > 40) add("wide", "error", `this window sits ${off}px off the middle of the screen`, card);
+        }
+      }
+      // Words with "…" although the line they are on has room for them.
+      for (const el of texty) {
+        const cs = getComputedStyle(el);
+        const lost_ = el.scrollWidth - el.clientWidth;
+        if (cs.textOverflow !== "ellipsis" || !/(hidden|clip)/.test(cs.overflowX) || lost_ < 2) continue;
+        const row = parentOf(el); const rr = row.getBoundingClientRect();
+        const used = [...row.children].filter(shown).reduce((sum, k) => sum + (k === el ? 0 : (wordsBox(k)?.width || k.getBoundingClientRect().width)), 0);
+        const free = Math.round(innerWidth_(row) - used - el.clientWidth);
+        if (getComputedStyle(row).display === "flex" && free > lost_ + 10 && rr.width > 0) add("cutoff", "error", "shortened with … although its line has room", el, `${lost_}px lost, ${free}px free`);
+      }
+    }
+    // The note that says there are changes to save, without the button that saves them.
+    if (lay.kind === "page") {
+      const note = root().querySelector(".sticky-save-warning");
+      if (note && shown(note)) for (const [name, frac] of [["middle", 0.5], ["end", 1]]) {
+        setAll(frac);
+        const on = (el) => { const r = el.getBoundingClientRect(); return shown(el) && r.bottom > 0 && r.top < H && hitOk(el).ok; };
+        const save = all(scope, "[data-action=save-settings], [data-action=save]").some(on);
+        const n = note.getBoundingClientRect();
+        if (n.bottom > 0 && n.top < H && !save) { add("stuck", "error", `says there are changes, and with the page at its ${name} no Save is on the screen`, note); break; }
+      }
+      setAll(0);
     }
 
     for (const [s, top, left] of saved) { s.scrollTop = top; s.scrollLeft = left; }
@@ -673,7 +827,7 @@
     panel, root, deepQuery, deepHit, describe,
     setStrips, readStrips, drawStrips, clearStrips,
     showroom, act, press, openDetails, layer: () => layer().kind,
-    audit, scrollTo, behindScroll, behindRoom, growText,
+    audit, scrollTo, behindScroll, behindRoom, growText, menuHidden, menuOpen,
     answers: {},
   };
 })();
