@@ -55,7 +55,7 @@ const WITH_DISCLOSURES = ["mission", "awc", "mixing", "dosing", "maintenance", "
 
 // Every section of Settings, opened on its own (a phone starts them all closed).
 export const SETTINGS_SECTIONS = ["profile", "mission", "sensors", "manualTests", "maintenance", "mixing", "equipment", "modes",
-  "alerts", "lighting", "interlocks", "energy", "pulse", "system", "guide", "live-stats", "overlay", "diagram", "corals",
+  "alerts", "lighting", "leakResponse", "interlocks", "energy", "pulse", "system", "guide", "live-stats", "overlay", "diagram", "corals",
   "cooling", "dosing", "awc", "nps", "hatchery", "cultures", "cameras", "capture", "timelapse", "feedwatch", "vision",
   "small-screens", "backup"];
 const settingsSection = (id) => ({
@@ -100,6 +100,20 @@ const waterChange = (status, more = "") => (t) => t.answer("openreef/awc_summary
 const rodiDraw = (t) => t.answer("openreef/mixing_summary",
   `a.summary.rodi.draw = { active: true, destination: "store", litres: 20, litresDone: 7.5, minutesLeft: 125, openEnded: false, toFull: false }; a.summary.batch.status = "heating"`,
   "p._mixingLoadSummary(true)");
+// Most of the tank's equipment ticked; with `holding`, a leak that holds it off, one plug of it
+// still on and one not answering.
+const leak = async (t, holding = true) => {
+  await t.state(`const eq = Object.entries(p._config.equipment).filter(([, e]) => e.switch_entity_id);
+    p._config.leakResponse = { enabled: true, waitSeconds: 10, stopMixing: true, stopDosing: true, hold: null,
+      equipment: Object.fromEntries([...eq.map(([id, e]) => [id, e.label]), ["old_pump", "Old return pump"]]) }`);
+  await t.answer("openreef/leak_status", `const p = window.__orRun.panel(); const eq = Object.entries(p._config.equipment).filter(([, e]) => e.switch_entity_id);
+    a.rows = [...eq.map(([id, e], i) => ({ id, label: e.label, entityId: e.switch_entity_id, kind: e.type, would: ["switch_off", "switch_off", "already_off", "unavailable"][i % 4] })),
+      { id: "old_pump", label: "Old return pump", entityId: "", kind: "", would: "gone" }];
+    a.hold = ${holding} ? { since: ${at(-95)}, wet: [{ id: "water", label: "Water change leak sensor", entityId: "binary_sensor.leak", at: ${at(-95)} }],
+      items: eq.map(([id, e], i) => ({ id, label: e.label, entityId: e.switch_entity_id, wasOn: true, offAt: ${at(-95)}, byHand: false, comesBack: i % 2 ? "at its next schedule window" : "" })),
+      mixing: true, dosing: true, dosingRunning: [], waterChange: true, cannotClear: "Water change leak sensor is not answering, so OpenReef can't tell whether it is dry. If it is broken, take it off in Settings first." } : null`,
+    "p._loadLeak()");
+};
 const feedbackView = (view) => ({
   id: `feedback:window+${view}`, from: `the feedback window once enrolled, its "${view}" view`, layer: "feedback", settle: 500, shootEnd: true,
   open: (t) => t.eval(`const fab = p.shadowRoot.querySelector("openreef-beta-fab");
@@ -120,6 +134,17 @@ export const SURFACES = [
     open: (t) => t.state(`p._config.tank.name = "The Really Rather Long Named Mixed Reef Display Tank"; p._config.tank.owner = "An owner with a very long name indeed, and a subtitle"; p._activeTab = "mission"`) },
   { id: "page:controls+alert", from: "Controls, with a leak alert showing and Feed mode running", layer: "page",
     open: async (t) => { await t.tab("controls"); await t.state(`p._config.mode = { ...(p._config.mode || {}), active: "feed", startedAt: new Date(Date.now() - 120000).toISOString(), endsAt: new Date(Date.now() + 480000).toISOString() }; p._error = "Leak sensor is wet: return pump held off."`); } },
+  { id: "page:mission+leak", from: "any page, while a leak holds things off (the card under the header)", layer: "page",
+    open: async (t) => { await t.tab("mission"); await leak(t); } },
+  { id: "page:settings+leak-try", from: "Settings › When there's a leak › Try it", layer: "page", shootEnd: true,
+    open: async (t) => {
+      await leak(t, false);
+      await t.tab("settings");
+      await t.state(`for (const k of p._allSettingsSectionIds()) p._settingsSections[k] = false; p._settingsSections.leakResponse = true; p._healthSections["how-leak"] = true`);
+      await t.eval(`p._tryLeak()`);
+      await t.wait(200);
+      await t.eval(`p.shadowRoot.getElementById("or-section-leakResponse")?.scrollIntoView({ block: "start", behavior: "instant" })`);
+    } },
   { id: "page:corals+unsaved", from: "any page but Settings, with a change not yet saved (the pinned Save bar)", layer: "page",
     open: async (t) => { await t.tab("corals"); await t.state(`p._setDirty(true)`); } },
   { id: "page:settings+unsaved", from: "Settings, after changing a field (the unsaved-changes bar)", layer: "page",
@@ -267,6 +292,8 @@ export function madeUp(fixtures) {
   ];
   cfg.vision = { ...(cfg.vision || {}), enabled: true };
   cfg.feedWatch = { ...(cfg.feedWatch || {}), enabled: true, cameraId: "display" };
+  fx.ws["openreef/leak_status"] = { sensors: [{ id: "water", label: "Water change leak sensor", entityId: "binary_sensor.leak", reading: "dry", state: "off" }],
+    rows: [], mixing: "ready", dosing: "ready", waterChange: false, hold: null };
   fx.ws["openreef/list_feed_sessions"] = { baseUrl: "/openreef_captures", sessions: [
     { id: "feed-1", startedAt: at, endedAt: at, cameraId: "display", frameCount: 3, trigger: "feed" }] };
   fx.ws["openreef/list_feed_frames"] = { baseUrl: "/openreef_captures", frames: [

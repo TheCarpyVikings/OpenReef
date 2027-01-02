@@ -15,7 +15,7 @@ const SECTION_METHODS = ["_profileSettings", "_guideSettings", "_missionSettings
   "_coolingSettings", "_manualTestSettings", "_maintenanceSettings", "_dosingSettings", "_awcSettings", "_mixingSettings",
   "_npsSettings", "_hatcherySettings", "_culturesSettings", "_equipmentSettings", "_cameraSettings", "_captureSettings",
   "_timelapseSettings", "_overlaySettings", "_feedWatchSettings", "_visionSettings", "_pulseSettings", "_diagramSettings", "_coralsSettings",
-  "_modePreviewSettings", "_alertsSettings", "_lightingScheduleSettings", "_interlockSettings", "_energySettings",
+  "_modePreviewSettings", "_alertsSettings", "_lightingScheduleSettings", "_leakSettings", "_interlockSettings", "_energySettings",
   "_smallScreensSettings", "_systemCheckSettings", "_backupRestoreSettings"];
 
 async function shell() {

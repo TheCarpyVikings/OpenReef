@@ -204,7 +204,10 @@ class OpenReefPanel extends HTMLElement {
     this._hass = hass;
     this._showMenuButton();
     this._subscribeConfigEvents();
-    if (this._config) this._recordLiveReadings();
+    if (this._config) {
+      this._recordLiveReadings();
+      this._watchLeak();
+    }
     if (this._config) {
       if (this._shouldRenderForHassUpdate()) {
         this._render();
@@ -393,6 +396,7 @@ class OpenReefPanel extends HTMLElement {
       modes: false,
       alerts: false,
       lighting: false,
+      leakResponse: false,
       interlocks: false,
       energy: false,
       pulse: false,
@@ -503,6 +507,9 @@ class OpenReefPanel extends HTMLElement {
     const event = msg?.event || msg || {};
     const data = event.data || msg?.data || {};
     if (data.entry_id && this._entryId && data.entry_id !== this._entryId) return;
+    // The settings that are about to be read bring a leak with them. When they can't be
+    // (unsaved changes, somebody typing, the wall), ask for the leak by itself.
+    if (!quiet && (this._leakResponse().enabled || !this._canRefreshFromConfigEvent())) this._loadLeak();
     this._queueExternalConfigRefresh(quiet);
   }
 
@@ -827,7 +834,9 @@ class OpenReefPanel extends HTMLElement {
       const leakHeld = (result.skipped_locked || []).some(
         (item) => String(item?.reason || "").startsWith("Return pump held after a leak"),
       );
-      this._message = `Mode applied: ${applied} changed${delayed ? `, ${delayed} delayed restart` : ""}, ${locked} locked, ${unavailable} unavailable${wavemakerBlocked ? `, ${wavemakerBlocked} display wavemaker restart blocked` : ""}${leakHeld ? ". The return pump stays off until you clear the leak fault" : ""}`;
+      // LEAK_HOLD_CHOSEN and LEAK_HOLD_WET.
+      const keptOff = (result.skipped_locked || []).filter((item) => String(item?.reason || "").startsWith("Held off")).length;
+      this._message = `Mode applied: ${applied} changed${delayed ? `, ${delayed} delayed restart` : ""}, ${locked} locked, ${unavailable} unavailable${wavemakerBlocked ? `, ${wavemakerBlocked} display wavemaker restart blocked` : ""}${leakHeld ? ". The return pump stays off until you clear the leak fault" : ""}${keptOff ? `. ${keptOff} stay${keptOff === 1 ? "s" : ""} off because of a leak` : ""}`;
       this._modeConfirm = null;
     } catch (err) {
       this._error = this._errorText(err, "Could not apply mode");
@@ -1404,6 +1413,8 @@ class OpenReefPanel extends HTMLElement {
         this._saveConfig();
       }
       if (action === "validate") this._validateConfig();
+      if (action === "leak-clear") this._clearLeak();
+      if (action === "leak-try") this._tryLeak();
       if (action === "spawn-generate") this._generateSpawningProgram();
       if (action === "spawn-reload") { this._spawning.presets = null; this._loadReefPresets(); }
       if (action === "spawn-copy") {
@@ -2674,6 +2685,7 @@ class OpenReefPanel extends HTMLElement {
         this._config.interlocks = this._config.interlocks || {};
         this._config.interlocks[field] = value;
       }
+      if (scope === "leakResponse" && target.value !== "") this._setLeakField(field, value, id);
       if (scope === "capture") {
         this._config.capture = this._config.capture || {};
         this._config.capture[field] = value;
@@ -3358,7 +3370,7 @@ class OpenReefPanel extends HTMLElement {
       if (scope) this._setDirty(true);
       if (scope === "display" && field === "themeColor") this._render();
       if (
-        (scope === "mode-schedule" || scope === "mode-schedule-time" || scope === "mode-schedule-global" || scope === "manual-tests" || (scope === "manual-test" && ["enabled", "cadenceDays", "criticalAfterDays"].includes(field)) || scope === "maintenance" || scope === "maintenance-reminders" || scope === "pulse" || scope === "diagram" || (scope === "maintenance-task" && ["enabled", "cadenceDays", "criticalAfterDays", "scheduleMode", "scheduleDay", "notify", "logsVolume"].includes(field)) || scope === "dosing-system" || (scope === "dosing" && field === "productPreset") || (scope === "equipment" && field === "type") || (scope === "mode-preview") || (scope === "mode-equip-timer" && field === "enabled") || (scope === "tank" && field === "profile") || scope === "watchdog" || (scope === "quiet-hours" && field === "enabled") || scope === "sensor-health" || scope === "alert-escalation" || scope === "trust-check" || scope === "edge-failsafes" || scope === "lighting" || (scope === "awc" && field === "enabled") || (scope === "mixing" && ["enabled", "layout"].includes(field)) || (scope === "mixing-salt" && ["brand", "unit"].includes(field)) || (scope === "mixing-heat" && field === "enabled") || (scope === "vision" && field === "enabled") || (scope === "nps" && field === "enabled") || (scope === "nps-exchange" && ["enabled", "channelId"].includes(field)) || (scope === "nps-truce" && field === "enabled") || (scope === "nps-hatchery" && ["eggType", "enabled"].includes(field)) || (scope === "nps-cultures" && field === "enabled") || (scope === "nps-culture-jar" && field === "species") || (scope === "nps-hatch-vessel" && field === "volumePreset") || scope === "nps-species" || (scope === "consumable" && ["category", "shelfLifeDaysOpened", "bottleMl", "doseEveryUnit"].includes(field)) || (scope === "awc-schedule" && ["method", "amountUnit", "period", "enabled", "mode"].includes(field)) || (scope === "awc-policy" && field === "mode") || (scope === "dosing-spacing" && field === "enabled") || (scope === "dosing" && field === "enabled") || (scope === "dosing-channel" && ["chemical", "enabled"].includes(field)) || (scope === "dosing-channel-schedule" && ["mode", "enabled"].includes(field)) || (scope === "dosing-channel-night" && ["enabled", "useLightingSchedule"].includes(field)) || (scope === "dosing-channel-guards" && ["phEntity", "quietHoursEnabled"].includes(field)) || (scope === "dosing-channel-ramp" && field === "enabled") || (scope === "dosing-channel-standing" && field === "enabled") || ((scope === "dosing-channel-standing-skimmer" || scope === "dosing-channel-standing-uv") && field === "policy") || (scope === "dosing-channel-reservoir" && field === "refrigerated"))
+        (scope === "mode-schedule" || scope === "mode-schedule-time" || scope === "mode-schedule-global" || scope === "manual-tests" || (scope === "manual-test" && ["enabled", "cadenceDays", "criticalAfterDays"].includes(field)) || scope === "maintenance" || scope === "maintenance-reminders" || scope === "pulse" || scope === "diagram" || (scope === "maintenance-task" && ["enabled", "cadenceDays", "criticalAfterDays", "scheduleMode", "scheduleDay", "notify", "logsVolume"].includes(field)) || scope === "dosing-system" || (scope === "dosing" && field === "productPreset") || (scope === "equipment" && field === "type") || (scope === "mode-preview") || (scope === "mode-equip-timer" && field === "enabled") || (scope === "tank" && field === "profile") || scope === "watchdog" || (scope === "quiet-hours" && field === "enabled") || scope === "sensor-health" || scope === "alert-escalation" || scope === "trust-check" || scope === "edge-failsafes" || scope === "leakResponse" || scope === "lighting" || (scope === "awc" && field === "enabled") || (scope === "mixing" && ["enabled", "layout"].includes(field)) || (scope === "mixing-salt" && ["brand", "unit"].includes(field)) || (scope === "mixing-heat" && field === "enabled") || (scope === "vision" && field === "enabled") || (scope === "nps" && field === "enabled") || (scope === "nps-exchange" && ["enabled", "channelId"].includes(field)) || (scope === "nps-truce" && field === "enabled") || (scope === "nps-hatchery" && ["eggType", "enabled"].includes(field)) || (scope === "nps-cultures" && field === "enabled") || (scope === "nps-culture-jar" && field === "species") || (scope === "nps-hatch-vessel" && field === "volumePreset") || scope === "nps-species" || (scope === "consumable" && ["category", "shelfLifeDaysOpened", "bottleMl", "doseEveryUnit"].includes(field)) || (scope === "awc-schedule" && ["method", "amountUnit", "period", "enabled", "mode"].includes(field)) || (scope === "awc-policy" && field === "mode") || (scope === "dosing-spacing" && field === "enabled") || (scope === "dosing" && field === "enabled") || (scope === "dosing-channel" && ["chemical", "enabled"].includes(field)) || (scope === "dosing-channel-schedule" && ["mode", "enabled"].includes(field)) || (scope === "dosing-channel-night" && ["enabled", "useLightingSchedule"].includes(field)) || (scope === "dosing-channel-guards" && ["phEntity", "quietHoursEnabled"].includes(field)) || (scope === "dosing-channel-ramp" && field === "enabled") || (scope === "dosing-channel-standing" && field === "enabled") || ((scope === "dosing-channel-standing-skimmer" || scope === "dosing-channel-standing-uv") && field === "policy") || (scope === "dosing-channel-reservoir" && field === "refrigerated"))
         && event.type === "change"
       ) this._render();
     };
@@ -8349,6 +8361,7 @@ class OpenReefPanel extends HTMLElement {
       `- ATO return-pump warning: ${interlocks.atoReturnPumpWarning !== false ? "on" : "off"}`,
       `- ATO block if return pump off: ${interlocks.atoBlockWhenReturnPumpOff ? "on" : "off"}`,
       `- ATO duty cycle: ${check.atoDutyCycle}`,
+      `- when there's a leak: ${this._leakResponse().enabled ? `on, ${Object.keys(this._leakResponse().equipment).length} ticked, waits ${this._leakResponse().waitSeconds}s` : "off"}`,
       `- skimmer auto-off with return pump: ${interlocks.skimmerAutoOffWhenReturnPumpOff ? "on" : "off"}`,
       `- wavemaker reminders: ${alerts.wavemakerReminders !== false ? "on" : "off"} (${alerts.wavemakerReminderMinutes || 10}m)`,
       `- HA persistent notifications: ${alerts.persistentNotifications ? "on" : "off"}`,
@@ -8620,6 +8633,7 @@ class OpenReefPanel extends HTMLElement {
           </div>
         </header>
 
+        ${this._leakCardBox()}
         ${this._messages()}
         ${this._tabs()}
         ${this._subNav()}
@@ -22992,6 +23006,7 @@ const rigSteps = [
 
   _pulseAlertState() {
     const summary = this._sensorSummaryState(this._sensorAlerts());
+    if (this._leakHold()) return { status: "critical", label: "Leak: clear it in OpenReef" };
     const first = summary.scoringCritical[0] || summary.scoringWarning[0] || null;
     const label = first ? (first.sensor?.label || first.id || "Alert") : "";
     return {
@@ -29034,6 +29049,11 @@ const rigSteps = [
       ? equipment.filter(([id, item]) => this._isDisplayWavemaker(id, item) && item.armed && item.switch_entity_id && this._stateValue(item.switch_entity_id) === "off")
       : [];
 
+    const leak = this._leakHold();
+    if (leak) {
+      issues.push(["critical", "A leak is holding things off",
+        this._leakNames(leak.items.filter((item) => !item.byHand).map((item) => item.label)) || "Clear it at the top of the page.", "controls"]);
+    }
     sensorAlerts.forEach((alert) => {
       const impact = this._sensorAlertImpact(alert.id, alert.sensor, alert.status);
       if (alert.status === "unknown") {
@@ -30553,6 +30573,7 @@ const rigSteps = [
     const action = this._controlActionLabel(item);
     const target = current === "on" ? "off" : "on";
     const displayRestart = this._isDisplayWavemaker(id, item) && target === "on";
+    const leak = target === "on" && this._leakHold()?.items.some((held) => held.entityId === item.switch_entity_id && !held.byHand);
     return `
       <div class="modal">
         <section class="wizard confirm-dialog">
@@ -30566,6 +30587,7 @@ const rigSteps = [
             <span class="pill risk-${risk}">${this._escape(riskLabel)}</span>
           </div>
           <div class="notice warning-notice">${this._escape(riskDetail)} OpenReef will only continue if this device is still mapped, available, and armed.</div>
+          ${leak ? `<div class="notice danger-notice"><strong>A leak is holding this off.</strong> If you switch it on, OpenReef leaves it on.</div>` : ""}
           ${displayRestart ? `<div class="notice danger-notice"><strong>Check the display wavemaker before restarting.</strong> Fish can be inside stopped display wavemakers. Inspect the tank first, then restart manually when livestock are clear.</div>` : ""}
           <div class="mode-confirm-list">
             <div class="mode-confirm-row ready">
@@ -33118,7 +33140,7 @@ const rigSteps = [
       { id: "watch", label: "Watch", icon: "📷",
         sections: () => [this._cameraSettings(), this._captureSettings(), this._timelapseSettings(), this._feedWatchSettings(), this._visionSettings()] },
       { id: "system", label: "Safety & system", icon: "🛡️",
-        sections: () => [this._equipmentSettings(), this._modePreviewSettings(), this._alertsSettings(), this._interlockSettings(),
+        sections: () => [this._equipmentSettings(), this._modePreviewSettings(), this._alertsSettings(), this._leakSettings(), this._interlockSettings(),
           this._energySettings(), this._smallScreensSettings(), this._systemCheckSettings(), this._backupRestoreSettings()] },
     ];
   }
@@ -36868,6 +36890,309 @@ const rigSteps = [
     );
   }
 
+  // --- When there's a leak -------------------------------------------------
+  // The backend decides and switches (leak_response.py). The page says what a
+  // leak would do, what one is holding off, and clears it.
+  _leakResponse() {
+    return { enabled: false, waitSeconds: 10, equipment: {}, stopMixing: false, stopDosing: false, hold: null,
+      ...(this._config?.leakResponse || {}) };
+  }
+
+  _leakSensors() {
+    const own = this._config?.sensors?.leak || {};
+    const rows = [
+      ["Water change leak sensor", this._config?.automaticWaterChange?.safety?.leakEntity],
+      [own.label || "Leak sensor", own.enabled ? own.entity_id : ""],
+    ].filter(([, entity]) => entity);
+    return rows.filter(([, entity], i) => rows.findIndex((row) => row[1] === entity) === i)
+      .map(([label, entityId]) => ({ label, entityId, reading: this._leakReading(entityId) }));
+  }
+
+  // The same four answers as leak_response.reading().
+  _leakReading(entityId) {
+    const value = String(this._state(entityId)?.state ?? "").trim().toLowerCase();
+    if (["", "unavailable", "unknown"].includes(value)) return "silent";
+    if (value === "open") return "wet";
+    return { critical: "wet", ok: "dry" }[this._binarySensorStatus(value)] || "unclear";
+  }
+
+  _leakNames(labels) {
+    return labels.length < 2 ? (labels[0] || "") : `${labels.slice(0, -1).join(", ")} and ${labels[labels.length - 1]}`;
+  }
+
+  // What a leak holds off. The plugs are read live, so that the page never calls
+  // something off that isn't. When each comes back is the backend's to say.
+  _leakHold() {
+    const saved = this._leakResponse().hold;
+    const answer = this._leak;
+    // Settings read since that answer know better than it does.
+    const hold = !answer || (this._leakFor !== this._config && answer.hold?.since !== saved?.since) ? saved : answer.hold;
+    if (!hold) return null;
+    const items = Array.isArray(hold.items) ? hold.items
+      : Object.entries(hold.items || {}).map(([entityId, item]) => ({ ...item, entityId }));
+    return { ...hold, items: items.map((item) => {
+      const live = this._stateValue(item.entityId);
+      return { ...item, state: ["on", "off"].includes(live) ? live : "silent" };
+    }) };
+  }
+
+  // Ask again when a leak sensor, or a plug a leak holds or would switch off, says
+  // something new. A screen that slept through the event catches up this way.
+  _watchLeak() {
+    const hold = this._leakHold();
+    const leak = this._leakResponse();
+    if (!hold && !leak.enabled) return;
+    const plugs = [...(hold?.items || []).map((item) => item.entityId),
+      ...Object.keys(leak.equipment).map((id) => this._config.equipment?.[id]?.switch_entity_id)];
+    const seen = JSON.stringify([hold?.since, ...this._leakSensors().map((row) => row.reading),
+      ...(hold?.wet || []).map((row) => this._leakReading(row.entityId)), ...plugs.map((plug) => this._stateValue(plug))]);
+    if (seen === this._leakSeen) return;
+    this._leakSeen = seen;
+    this._showLeak();
+    this._loadLeak();
+  }
+
+  async _loadLeak() {
+    if (!this._hass) return;
+    if (this._leakLoading) { this._leakAgain = true; return; }
+    this._leakLoading = true;
+    try {
+      this._leak = await this._callWS({ type: "openreef/leak_status" });
+    } catch {
+      // The saved record still says what is held off, and the plugs are read live.
+      this._leak = null;
+    } finally {
+      this._leakLoading = false;
+      this._leakFor = this._config;
+    }
+    if (this._leakAgain) { this._leakAgain = false; this._loadLeak(); return; }
+    this._showLeak();
+  }
+
+  // The card is swapped in place, so that it turns up on a page that isn't being
+  // redrawn: unsaved settings, somebody typing, a camera, the diagram, the wall.
+  _showLeak() {
+    if (this._pulseActive) { this._updatePulse(); return; }
+    const box = this.shadowRoot?.querySelector?.("[data-leak-card]");
+    const html = this._leakCard();
+    if (!box || html === this._leakCardHtml) return;
+    this._leakCardHtml = html;
+    box.innerHTML = html;
+  }
+
+  _leakCardBox() {
+    this._leakCardHtml = this._leakCard();
+    return `<div data-leak-card>${this._leakCardHtml}</div>`;
+  }
+
+  _leakCard() {
+    const hold = this._leakHold();
+    if (!hold) return "";
+    const esc = (value) => this._escape(value);
+    const names = (rows) => esc(this._leakNames(rows.map((row) => row.label)));
+    const held = hold.items.filter((item) => !item.byHand);
+    const on = held.filter((item) => item.state === "on");
+    const off = held.filter((item) => item.state === "off");
+    const silent = held.filter((item) => item.state === "silent");
+    const byHand = hold.items.filter((item) => item.byHand && item.state === "on");
+    const wet = (hold.wet || []).map((row) => ({ ...row, reading: this._leakReading(row.entityId) }));
+    const now = [
+      [wet.filter((row) => row.reading === "wet"), "Still wet"],
+      [wet.filter((row) => row.reading === "dry"), "Dry now"],
+      [wet.filter((row) => ["silent", "unclear"].includes(row.reading)), "Not answering"],
+    ].filter(([rows]) => rows.length);
+    const running = hold.dosingRunning || [];
+    const also = [hold.mixing ? "Mixing" : "", hold.dosing && !running.length ? "Dosing" : "", hold.waterChange ? "Water changes" : ""].filter(Boolean);
+    const back = hold.items.filter((item) => item.comesBack && item.state !== "on");
+    const yours = held.filter((item) => item.state !== "on" && item.wasOn && !item.comesBack);
+    const line = (strong, text) => `<li><strong>${strong}</strong> ${text}</li>`;
+    return `
+      <section class="notice danger-notice leak-card">
+        <h3>${wet.length ? `Leak: ${names(wet)}` : "Leak"}</h3>
+        <p>Wet since ${esc(this._formatActivityTime(hold.since))}. ${now.length === 1 ? `${now[0][1]}.`
+          : now.map(([rows, words]) => `${words}: ${names(rows)}.`).join(" ")}</p>
+        <ul>
+          ${on.length ? line("Still on:", `${names(on)}. Switch ${on.length === 1 ? "it" : "them"} off at the plug. OpenReef keeps trying.`) : ""}
+          ${running.length ? line("Dosing may still be running:", `${esc(this._leakNames(running))}. Check it yourself.`) : ""}
+          ${silent.length ? line("Not answering:", `${names(silent)}. Check ${silent.length === 1 ? "it" : "them"} yourself.`) : ""}
+          ${off.length ? line("Off:", `${names(off)}.`) : ""}
+          ${also.length ? line("Stopped:", `${esc(this._leakNames(also))}.`) : ""}
+          ${byHand.length ? line("On by hand:", `${names(byHand)}. OpenReef leaves ${byHand.length === 1 ? "it" : "them"} on.`) : ""}
+        </ul>
+        ${back.length || yours.length ? `<p>Clearing switches nothing on.</p>
+        <ul>
+          ${back.map((item) => line(esc(item.label), `comes back on ${esc(item.comesBack)}.`)).join("")}
+          ${yours.length ? line("For you to switch on:", `${names(yours)}.`) : ""}
+        </ul>` : ""}
+        ${this._leakError ? `<p class="error-text">${esc(this._leakError)}</p>` : ""}
+        ${hold.cannotClear ? `<p>You can't clear it yet. ${esc(hold.cannotClear)}</p>` : ""}
+        <div class="button-row"><button class="primary" data-action="leak-clear" ${hold.cannotClear || this._leakClearing ? "disabled" : ""}>${this._leakClearing ? "Clearing…" : "Clear the leak"}</button></div>
+      </section>`;
+  }
+
+  async _clearLeak() {
+    if (this._leakClearing) return;
+    this._leakClearing = true;
+    this._leakError = "";
+    this._showLeak();
+    try {
+      const result = await this._callWS({ type: "openreef/leak_clear" });
+      this._leak = result.leak;
+      // Unsaved settings stay as they are: only the record of the leak is gone.
+      if (this._configDirty) this._config.leakResponse = { ...this._leakResponse(), hold: null };
+      else this._config = result.config || this._config;
+      this._leakFor = this._config;
+      this._message = "The leak is cleared. The log says what comes back by itself.";
+    } catch (err) {
+      this._leakError = `Not cleared. ${this._errorText(err, "Try again.")}`;
+    } finally {
+      this._leakClearing = false;
+    }
+    if (this._pulseActive) this._updatePulse();
+    else this._render();
+  }
+
+  _setLeakField(field, value, id = "") {
+    const leak = this._config.leakResponse = this._leakResponse();
+    if (field === "equipment") {
+      leak.equipment = { ...leak.equipment };
+      if (value) leak.equipment[id] = this._config.equipment?.[id]?.label || id;
+      else delete leak.equipment[id];
+    } else if (field === "waitSeconds") {
+      leak.waitSeconds = Math.max(0, Math.min(300, Math.round(Number(value)) || 0));
+    } else {
+      leak[field] = Boolean(value);
+    }
+    this._leakTry = null;
+  }
+
+  // What to think about before ticking a kind. Only where it matters.
+  _leakAdvice(kind) {
+    return {
+      return_pump: "The sump level changes when this stops, and a top-up can then overfill it. Tick the top-up as well.",
+      heater: "A heater must never run in a sump that has drained. If yours is in the sump, tick it. The tank cools while it is off.",
+      ato: "A top-up keeps adding water to what is leaking.",
+      skimmer: "A skimmer can overflow when the sump level changes.",
+      display_wavemaker: "Your fish and corals need this flow. Leave it on unless it can be part of a leak.",
+      flow_pump: "If this moves water inside the tank, your fish and corals need it. Leave it on unless it can be part of a leak.",
+      air_pump: "This gives your fish oxygen. Leave it on unless water can reach it.",
+      filtration: "A filter outside the tank can be what leaks. One left off for hours can foul the water when it starts again.",
+      uv: "A UV lamp can overheat when its water stops. If the return pump feeds it, tick it too.",
+    }[kind] || "";
+  }
+
+  _leakSettings() {
+    const leak = this._leakResponse();
+    const esc = (value) => this._escape(value);
+    const equipment = this._config.equipment || {};
+    const armed = Object.entries(equipment).filter(([, item]) => item.armed && item.switch_entity_id);
+    const ticked = leak.equipment || {};
+    const idle = Object.entries(ticked).filter(([id]) => !armed.some(([key]) => key === id));
+    const tick = (attributes, checked, title, note) => `
+          <label class="toggle-card">
+            <input type="checkbox" data-scope="leakResponse" ${attributes} ${checked ? "checked" : ""}>
+            <span><strong>${esc(title)}</strong>${note ? `<small>${esc(note)}</small>` : ""}</span>
+          </label>`;
+    const sensors = this._leakSensors();
+    const reads = {
+      wet: "wet", dry: "dry",
+      silent: "not answering. OpenReef can't rely on it, and can't see a leak there",
+      unclear: "gives an answer OpenReef can't read as wet or dry, so it can't be relied on",
+    };
+    const dosing = Object.values(this._config.dosing?.channels || {}).some((channel) => channel?.enabled);
+    const mixing = this._mixingEnabled();
+    return this._settingsPanel(
+      "leakResponse",
+      "When there's a leak",
+      "Choose what switches off when a leak sensor gets wet.",
+      `
+        <div class="notice warning-notice">This works only while Home Assistant, your network and the plugs do. It is not a flood alarm and doesn't replace one.</div>
+        ${tick('data-field="enabled"', leak.enabled, "Switch things off when there's a leak",
+          "Off until you turn it on. A leak on the water change's own sensor always stops a water change, with this on or off.")}
+        ${sensors.length ? `<ul class="leak-list">${sensors.map((row) => `<li><strong>${esc(row.label)}:</strong> ${reads[row.reading]}.</li>`).join("")}</ul>`
+          : `<div class="notice ${leak.enabled ? "danger-notice" : "warning-notice"}">You have no leak sensor in OpenReef, so nothing can set this off. Add one under Sensors, or in the water change settings.</div>`}
+        <label class="leak-wait">Seconds to wait
+          <input type="number" min="0" max="300" step="1" data-scope="leakResponse" data-field="waitSeconds" value="${esc(leak.waitSeconds)}">
+          <small>OpenReef acts if the sensor is still wet after this, so that a splash doesn't stop your tank. A running water change doesn't wait for its own sensor.</small>
+        </label>
+        <h4>What switches off</h4>
+        <div class="grid two compact">
+          ${armed.map(([id, item]) => tick(`data-field="equipment" data-id="${esc(id)}"`, id in ticked, item.label || id, this._leakAdvice(item.type))).join("")}
+          ${idle.map(([id, label]) => tick(`data-field="equipment" data-id="${esc(id)}"`, true, equipment[id]?.label || label,
+            !equipment[id] ? "No longer in OpenReef, so a leak can't switch it off."
+              : !equipment[id].switch_entity_id ? "It has no plug, so a leak can't switch it off."
+              : "Not armed, so a leak can't switch it off.")).join("")}
+          ${mixing || leak.stopMixing ? tick('data-field="stopMixing"', leak.stopMixing, "The mixing station", mixing
+            ? "Stops its pumps, its heater and any water it is moving. A mix carries on after you clear the leak." : "The mixing station is turned off.") : ""}
+          ${dosing || leak.stopDosing ? tick('data-field="stopDosing"', leak.stopDosing, "All dosing", dosing
+            ? "Stops every dosing pump, as Stop does on its page. Missed doses are not made up." : "No dosing pump is turned on.") : ""}
+        </div>
+        ${armed.length ? "" : `<p class="muted">Only armed equipment can be ticked. Arm it in Equipment first.</p>`}
+        ${this._howItWorks("leak", `
+          <ul>
+            <li>What switched off stays off until you clear the leak, even if the floor dries or Home Assistant restarts. No mode, schedule or timer switches it back on. You still can, by hand.</li>
+            <li>Turning this setting off, or unticking something, doesn't clear a leak. Clear it on the card at the top of the page.</li>
+            <li>A sensor that is already wet when OpenReef starts, or when you turn this on, counts as a leak after the wait.</li>
+            <li>What you tick or arm while there is a leak switches off at once.</li>
+            <li>A sensor that isn't answering is not a leak.</li>
+          </ul>`)}
+        <div class="button-row">
+          <button class="secondary" data-action="leak-try" ${this._configDirty || this._leakTrying ? "disabled" : ""}>${this._leakTrying ? "Looking…" : "Try it"}</button>
+          <small>${this._configDirty ? "Save first. It answers for what is saved." : "Says what a leak would do now. Switches nothing."}</small>
+        </div>
+        ${this._leakTry && !this._configDirty ? this._leakTryAnswer(this._leakTry) : ""}
+      `,
+    );
+  }
+
+  async _tryLeak() {
+    if (this._leakTrying) return;
+    this._leakTrying = true;
+    this._leakTry = null;
+    this._render();
+    try {
+      this._leakTry = await this._callWS({ type: "openreef/leak_status" });
+    } catch (err) {
+      this._leakTry = { error: this._errorText(err, "Could not ask OpenReef. Try again.") };
+    } finally {
+      this._leakTrying = false;
+      this._render();
+    }
+  }
+
+  _leakTryAnswer(answer) {
+    if (answer.error) return `<div class="notice error" role="alert">${this._escape(answer.error)}</div>`;
+    const leak = this._leakResponse();
+    const names = (would) => this._escape(this._leakNames(answer.rows.filter((row) => row.would === would).map((row) => row.label)));
+    const why = [
+      ["switch_off", "Would switch off:", ""],
+      ["already_off", "Off already, and would be kept off:", ""],
+      ["unavailable", "Might stay on:", "No answer from the plug. OpenReef would keep trying."],
+      ["missing", "Might stay on:", "Home Assistant doesn't have the plug any more."],
+      ["not_armed", "Would not switch off:", "Not armed."],
+      ["no_switch", "Would not switch off:", "No plug chosen."],
+      ["gone", "Would not switch off:", "No longer in OpenReef."],
+    ].filter(([would]) => names(would)).map(([would, strong, reason]) => `<li><strong>${strong}</strong> ${names(would)}.${reason ? ` ${reason}` : ""}</li>`);
+    if (leak.stopMixing && answer.mixing !== "ready") {
+      why.push(`<li><strong>Would not stop:</strong> the mixing station. ${answer.mixing === "simulated" ? "It is in demo mode, so it has no plugs to switch." : "It has no plugs to switch."}</li>`);
+    }
+    if (leak.stopDosing) {
+      why.push(answer.dosing === "ready" ? "<li><strong>Would stop:</strong> all dosing.</li>" : "<li><strong>Would not stop:</strong> dosing. No dosing pump is turned on.</li>");
+    }
+    if (answer.waterChange) why.push("<li><strong>Would stop:</strong> the water change that is running.</li>");
+    const silent = answer.sensors.filter((row) => !["wet", "dry"].includes(row.reading)).map((row) => row.label);
+    const off = !leak.enabled ? "This is turned off, so a leak would switch nothing off. Turned on, this is what it would do."
+      : !answer.sensors.length ? "You have no leak sensor in OpenReef, so nothing can set this off."
+      : silent.length ? `${this._leakNames(silent)} can't be relied on right now.` : "";
+    return `
+        <div class="notice leak-try" role="status">
+          <strong>If there were a leak now</strong>
+          ${off ? `<p>${this._escape(off)}</p>` : ""}
+          <ul class="leak-list">${why.join("") || "<li>Nothing would switch off. Nothing is ticked.</li>"}</ul>
+          <p>Nothing was switched.</p>
+        </div>`;
+  }
+
   _interlockSettings() {
     const interlocks = this._config.interlocks || {};
     const atoDutySummary = this._atoDutyCycleSummary();
@@ -38109,6 +38434,10 @@ ${parts.buttons}
         .notice { padding: 12px 14px; border-radius: 8px; margin-bottom: 12px; background: #0f2c3d; border: 1px solid #075985; }
         .notice.error, .error-text { color: #fecaca; border-color: #7f1d1d; }
         .notice.warning-notice { color: #fde68a; border-color: #a16207; background: #2f2614; }
+        .leak-card h3 { margin: 0 0 6px; overflow-wrap: anywhere; }
+        .leak-card p { margin: 6px 0; }
+        .leak-card ul, .leak-try ul, .leak-list { display: grid; gap: 6px; margin: 8px 0; padding-left: 18px; }
+        .leak-card li, .leak-try li, .leak-list li { overflow-wrap: anywhere; }
         .notice.danger-notice { color: #fecaca; border-color: #ef4444; background: #2b171c; }
         .notice.compact-notice { margin-bottom: 0; }
         .notice.dirty-bar { position: sticky; top: var(--or-safe-top); z-index: 30; display: flex;
