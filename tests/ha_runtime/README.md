@@ -40,3 +40,9 @@ remove an older public static route from an already running HTTP router.
 network and made-up sensors. It checks the sensor from start-up to unload and
 prints what the work costs. The command is at the top of the file. Pass a number
 of sensors, and `raw` for sensors that have no statistics.
+
+## When there's a leak
+
+`leak_checks.py` starts a real Home Assistant with no network, made-up plugs and a
+made-up leak sensor. It checks the setting from the first wet reading to clearing it.
+The command is at the top of the file.
