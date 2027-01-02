@@ -378,6 +378,8 @@
     // 1. Hidden or unreachable. Bring each thing to the middle of the screen, as a thumb would,
     //    and ask the page what is really there.
     const seen = new Set();
+    const rail = lay.kind === "page" ? root().querySelector(".tabs") : null;
+    const railAt = rail?.scrollLeft;
     for (const el of candidates()) {
       if (el.disabled) continue;
       el.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
@@ -404,6 +406,7 @@
         seen.add("cover" + key);
       }
     }
+    if (rail) rail.scrollLeft = railAt; // as the page left it, with the page an owner is on in view
 
     // The same again at the top, the middle and the end, for what does not move with the page
     // (a cross pinned to a corner, a sticky bar) and for what the page starts and ends with.
@@ -430,7 +433,9 @@
         } else if (still && !el.matches(HEADING) && !el.disabled && !inDrawing(el)) {
           const hit = hitOk(el);
           const key = `pin${describe(el)}`;
-          if (!hit.ok && !seen.has(key)) {
+          // The page buttons slide under the pinned menu button; the one an owner is on must not be there.
+          const slid = hit.by?.closest?.(".ha-menu") && el.matches(".tabs button:not(.active)");
+          if (!hit.ok && !slid && !seen.has(key)) {
             add("hidden", "error", `pinned, and covered by ${describe(hit.by)} with the page at its ${name}`, el);
             seen.add(key);
           }
@@ -653,6 +658,7 @@
       if (menuHidden()) for (const [name, frac] of W <= 1024 ? [["top", 0], ["middle", 0.5], ["end", 1]] : [["top", 0]]) {
         setAll(frac);
         const r = there && menu.getBoundingClientRect();
+        if (there && frac === 0 && (r.top >= H || stripOf(r) === "bottom")) continue; // messages can push the page buttons below a low screen: one scroll away
         if (!there || stripOf(r) || r.bottom <= 0 || !hitOk(menu).ok) { add("wayout", "error", `no button opens Home Assistant's own menu with the page at its ${name}`, menu); break; }
         if (Math.min(r.width, r.height) < 43.5) add("wayout", "error", `the button for Home Assistant's menu is ${Math.round(r.width)}x${Math.round(r.height)}px`, menu);
         const near = candidates().filter((el) => isSwitch(el) && !pinnedBy(el, null)).find((el) => {
