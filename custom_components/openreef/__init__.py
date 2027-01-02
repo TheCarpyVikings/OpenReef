@@ -2956,6 +2956,7 @@ def _normalise_core_config(settings: Any) -> dict[str, Any]:
                     "switch_entity_id": _normalise_entity_id(
                         cap_state.get("switch_entity_id")
                     ),
+                    **({"onSchedule": True} if cap_state.get("onSchedule") is True else {}),
                 }
             mode["maxOffTimers"] = cleaned_caps
 
@@ -6854,6 +6855,29 @@ def _ato_duty_cycle_window(
     return active, window_key, window_start + timedelta(seconds=on_seconds)
 
 
+def _ato_keeps_a_schedule(
+    config: dict[str, Any], equipment_id: str, mapped: dict[str, Any]
+) -> bool:
+    """The ATO safety schedule decides when this plug is on, and nothing else does."""
+    return bool((config.get("interlocks") or {}).get("atoDutyCycleEnabled")) and (
+        _equipment_profile_for_config(equipment_id, mapped) == "ato"
+    )
+
+
+def _ato_on_schedule_now(config: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+    """The ATOs the schedule switches now: all of them in Running, and in any other
+    mode only those whose max-off limit handed them back to it."""
+    mode = config.get("mode")
+    if not isinstance(mode, dict):
+        return []
+    armed = _armed_ato_equipment(config)
+    if mode.get("active") == "running":
+        return armed
+    caps = mode.get("maxOffTimers")
+    caps = caps if isinstance(caps, dict) else {}
+    return [item for item in armed if (caps.get(item[0]) or {}).get("onSchedule")]
+
+
 def _armed_ato_equipment(config: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
     return _armed_equipment_by_profile(config, "ato")
 
@@ -7027,8 +7051,8 @@ async def _async_set_ato_duty_cycle_state_locked(
     if target_state == "on" and hass.data.get(DOMAIN, {}).get("unloading"):
         return
     latest_config = _config_from_entry(entry)
-    mode = latest_config.get("mode", {})
-    if not isinstance(mode, dict) or mode.get("active") != "running":
+    scheduled = _ato_on_schedule_now(latest_config)
+    if not scheduled:
         return
 
     if target_state == "on":
@@ -7055,7 +7079,7 @@ async def _async_set_ato_duty_cycle_state_locked(
 
     changed: list[str] = []
     unavailable: list[str] = []
-    for equipment_id, mapped in _armed_ato_equipment(latest_config):
+    for equipment_id, mapped in scheduled:
         switch_entity = _normalise_entity_id(mapped.get("switch_entity_id"))
         state = hass.states.get(switch_entity)
         if state is None or state.state in UNAVAILABLE_STATES:
@@ -7819,6 +7843,9 @@ async def _async_schedule_delayed_equipment_on(
         if state is None or state.state in UNAVAILABLE_STATES or state.state == "on":
             return
 
+        if _ato_keeps_a_schedule(latest_config, equipment_id, latest_mapped):
+            return  # the schedule was switched on since: its next window tops up
+
         # The tank has moved on since Running was pressed: ask again.
         block_reason = _equipment_safety_block_reason(
             hass, latest_config, equipment_id, latest_mapped, "on"
@@ -8289,6 +8316,22 @@ async def _async_arm_max_off_timer(
         switch_entity = _normalise_entity_id(mapped.get("switch_entity_id"))
         label = _equipment_label(equipment_id, mapped)
         sw_state = hass.states.get(switch_entity) if switch_entity else None
+        if _ato_keeps_a_schedule(latest_config, equipment_id, mapped):
+            # Back to the schedule, not straight on: an ATO left on between its
+            # windows is what the schedule is there to prevent.
+            cap_timers[equipment_id]["onSchedule"] = True
+            _append_activity(
+                latest_config,
+                f"{label} is past its max-off limit: it is back on its safety schedule, "
+                "and comes on at the next window",
+                "warning",
+            )
+            await _async_save_config(hass, latest_entry, latest_config)
+            active, window_key, _off_at = _ato_duty_cycle_window(latest_config, dt_util.now())
+            if active:
+                await _async_set_ato_duty_cycle_state_locked(
+                    hass, latest_entry, "on", window_key, "started")
+            return
         if switch_entity and (sw_state is None or sw_state.state != "on"):
             block_reason = _equipment_safety_block_reason(
                 hass, latest_config, equipment_id, mapped, "on"
@@ -8346,7 +8389,13 @@ async def _async_schedule_max_off_timers(
     cap_timers = mode.get("maxOffTimers", {})
     if not isinstance(cap_timers, dict):
         return
+    equipment = config.get("equipment") or {}
     for equipment_id, state in cap_timers.items():
+        if (
+            isinstance(state, dict) and state.get("onSchedule")
+            and _ato_keeps_a_schedule(config, equipment_id, equipment.get(equipment_id) or {})
+        ):
+            continue  # its limit has passed, and the schedule has it
         await _async_arm_max_off_timer(hass, entry, equipment_id, state)
 
 
