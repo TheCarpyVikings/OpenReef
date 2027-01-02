@@ -933,6 +933,9 @@ def in_run_safety(
         # running makes it worse.
         return {"action": "fault", "reason": "Leak detected — all pumps stopped",
                 "latch": True, "masterKill": True}
+    if _live(live, "leakHeld"):
+        return {"action": "fault", "reason": "A leak stopped the water change",
+                "latch": True, "masterKill": False}
     if _live(live, "highLevel"):
         return {"action": "fault", "reason": "Display high-level cutoff — change aborted",
                 "latch": True, "masterKill": False}
