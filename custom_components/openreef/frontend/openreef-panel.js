@@ -39958,6 +39958,15 @@ ${parts.buttons}
           .section-head:has(> .quick-add) { flex-wrap: wrap; }
           /* A button or a pill in a column is as wide as its words. */
           :is(.page, .modal) :is(button, label).secondary:not(.feed-overview-portion), :is(.page, .modal) :is(.primary, .danger-text, .pill) { justify-self: start; }
+          /* Long enough to read, short enough to find the next line. */
+          :is(.page, .modal) :is(p, small, li) { max-width: 100ch; text-wrap: pretty; }
+          .notice { padding-right: max(14px, calc(100% - 100ch)); text-wrap: pretty; }
+          .notice:has(button) { padding-right: 14px; }
+          .page input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), .page select { max-width: 640px; }
+          /* A very wide monitor: the page keeps a 1920 one's width, in the middle. */
+          .page { padding-left: max(calc(var(--or-page-pad) + var(--or-gap-left)), calc((100% - 1820px) / 2)); padding-right: max(calc(var(--or-page-pad) + var(--or-gap-right)), calc((100% - 1820px) / 2)); }
+          .panel.diagram-stage:not(.is-full) { width: min(100%, calc(74vh * 1.6)); margin-inline: auto; }
+          .cam-dialog-fullscreen { max-width: none; }
           /* Centred while it fits; a wall taller than the screen starts at its
              top, or what is above it could never be scrolled to. */
           .pulse-wall { align-content: safe center; }

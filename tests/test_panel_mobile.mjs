@@ -729,4 +729,16 @@ test("a tablet keeps a heading and its buttons side by side", async () => {
   }
 });
 
+test("a very wide monitor gets a page in the middle, and lines short enough to read", async () => {
+  const css = await sheet();
+  const page = lastBigRule(css, ".page", "padding-left")?.body || "";
+  for (const side of ["left", "right"]) {
+    assert(new RegExp(`padding-${side}:[^;]*\\(100% - 1820px\\) / 2`).test(page), `the page has no widest size on the ${side}`);
+    assert(new RegExp(`padding-${side}:[^;]*--or-gap-${side}`).test(page), `the page forgets the strip a screen keeps on its ${side}`);
+  }
+  assert(/:is\(\.page, \.modal\) :is\(p, small, li\) \{[^}]*max-width:\s*100ch/.test(css), "a sentence runs the whole width of the monitor");
+  assert(/max-width:\s*none/.test(lastBigRule(css, ".cam-dialog-fullscreen", "max-width")?.body || ""), "a full-screen camera is a column in the middle of a monitor");
+  assert(/width:\s*min\(100%, calc\(74vh \* 1\.6\)\)/.test(lastBigRule(css, ".panel.diagram-stage:not(.is-full)", "width")?.body || ""), "the diagram is no wider than its height allows, and sits against the left edge");
+});
+
 await runTests();

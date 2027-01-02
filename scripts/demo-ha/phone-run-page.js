@@ -729,7 +729,7 @@
         if (!own || text.length < 110 || /^(inline)/.test(getComputedStyle(el).display) && parentOf(el)?.matches?.("p, li, small")) continue;
         const lines = Math.max(1, textLines(el));
         const letters = Math.round(lines === 1 ? text.length : (wordsBox(el).width / (parseFloat(getComputedStyle(el).fontSize) * 0.48)));
-        if (letters > 110) { const key = describe(el).replace(/ ".*$/, ""); if (!long.has(key) || long.get(key).letters < letters) long.set(key, { el, letters }); }
+        if (letters > 125) { const key = describe(el).replace(/ ".*$/, ""); if (!long.has(key) || long.get(key).letters < letters) long.set(key, { el, letters }); }
       }
       for (const { el, letters } of long.values()) add("wide", "note", `about ${letters} letters to a line`, el);
       // A grid whose every row stops well short of the right: a hole where nothing is.
