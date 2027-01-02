@@ -303,8 +303,8 @@ function stretches(css) {
   }
   return [...out, { query: "", body: rest }];
 }
-/** Every rule an upright phone reads, in sheet order: those for every screen, and the phone tiers. */
-const phoneRules = (css) => stretches(css).filter((b) => !b.query || tiersUpTo(`@media ${b.query} {${b.body}}`, 700).length)
+/** Every rule an upright phone reads, in sheet order: those for every screen, the tablet tiers and the phone's own. */
+const phoneRules = (css) => stretches(css).filter((b) => !b.query || /^\(max-width: \d+px\)$/.test(b.query) || tiersUpTo(`@media ${b.query} {${b.body}}`, 700).length)
   .flatMap((b) => rules(b.body).map((r) => ({ ...r, query: b.query })));
 /** Every rule a tablet or a computer reads, whatever its width: those for every screen, and the block at the end. */
 const NOT_A_PHONE = "(min-width: 1001px), (min-width: 701px) and (min-height: 451px), (min-width: 701px) and (pointer: fine)";
@@ -380,7 +380,7 @@ test("every full-screen layer and window leaves room for the strips", async () =
 
 test("a pinned bar stops under the clock strip, in every tier", async () => {
   const css = await sheet();
-  const bars = [".notice.dirty-bar", ".settings-jump", ".settings-save", ".sticky-save-warning", ".maint-notice", ".tabs"];
+  const bars = [".notice.dirty-bar", ".settings-pinned", ".settings-save", ".sticky-save-warning", ".maint-notice", ".tabs"];
   const sticky = [...new Set(rules(css).filter((r) => /position:\s*sticky/.test(r.body)).flatMap((r) => r.selectors))].sort();
   assertEqual(sticky.join(" "), [...bars].sort().join(" "), "a new pinned bar: add it here and give its top the strip");
   for (const rule of rules(css)) {
@@ -394,11 +394,40 @@ test("a pinned bar stops under the clock strip, in every tier", async () => {
     assert(top && Number(top[1]) >= 58, `${bar} pins behind the nav rail on a phone`);
   }
   // The jump row does not pin on a phone, and what it jumps to lands below the strip and the rail.
-  assert(/position:\s*static/.test(lastPhoneRule(css, ".settings-jump", "position")?.body || ""), "the Settings jump row must scroll with the page on a phone");
+  assert(/display:\s*contents/.test(lastPhoneRule(css, ".settings-pinned", "display")?.body || ""), "the Settings jump row must scroll with the page on a phone");
   for (const target of [".settings-group", ".settings-section"]) {
     const margin = /scroll-margin-top:\s*calc\((\d+)px \+ var\(--or-safe-top\)\)/.exec(lastPhoneRule(css, target, "scroll-margin-top")?.body || "");
     assert(margin && Number(margin[1]) >= 58, `${target} is scrolled to behind the strip and the rail on a phone`);
   }
+});
+
+test("up to 1024px a bar that pins stops under the row of page buttons, not behind it", async () => {
+  // On a tablet the jump row, the unsaved bar and the maintenance note all pinned at the top edge,
+  // where the page buttons are pinned already and lie over them.
+  const rail = tiersUpTo(bare(await sheet()), 1024).filter((b) => b.query === "(max-width: 1024px)").flatMap((b) => rules(b.body));
+  const pad = /padding:\s*(\d+)px [^;]*?(\d+)px;/.exec(rail.find((r) => r.selectors.includes(".tabs") && /position:\s*sticky/.test(r.body)).body);
+  const tall = Number(pad[1]) + px(rail.find((r) => r.selectors.includes(".tabs button")).body, "min-height") + Number(pad[2]);
+  for (const bar of [".notice.dirty-bar", ".settings-pinned", ".settings-save", ".maint-notice"]) {
+    const top = /(?<![-\w])top:\s*calc\((\d+)px \+ var\(--or-safe-top\)\)/.exec(rail.filter((r) => r.selectors.includes(bar)).pop()?.body || "");
+    assert(top && Number(top[1]) >= tall, `${bar} pins at ${top?.[1]}px on a tablet, behind page buttons ${tall}px tall`);
+  }
+  for (const target of [".settings-group", ".settings-section"]) {
+    const margin = /scroll-margin-top:\s*calc\((\d+)px/.exec(rail.find((r) => r.selectors.includes(target))?.body || "");
+    assert(margin && Number(margin[1]) >= tall + 44, `${target} is scrolled to behind the page buttons and the jump row`);
+  }
+});
+
+test("the note that says there are changes carries the Save, and never covers the jump row", async () => {
+  const panel = await makePanel({});
+  panel._settingsGroups = () => [{ id: "home", icon: "", label: "Home", sections: () => [] }];
+  panel._configDirty = true;
+  const html = panel._settings();
+  const note = /<div class="[^"]*sticky-save-warning[^"]*">[\s\S]*?<\/div>/.exec(html)?.[0] || "";
+  assert(/<button class="primary[^"]*" data-action="save"/.test(note), "the Save in the heading scrolls away while the note stays");
+  const pinned = html.slice(html.indexOf('<div class="settings-pinned">'), html.indexOf("settings-group"));
+  assert(pinned.includes("sticky-save-warning") && pinned.includes("settings-jump"), "two bars that pin on their own lie over each other");
+  panel._configDirty = false;
+  assert(!panel._settings().includes("sticky-save-warning"), "nothing to save, nothing to say");
 });
 
 test("the page adds only the room its container has not kept", async () => {

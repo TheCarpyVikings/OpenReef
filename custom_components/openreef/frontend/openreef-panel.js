@@ -33107,10 +33107,15 @@ const rigSteps = [
             ${this._saveControls()}
           </div>
         </div>
-        ${this._configDirty ? `<div class="notice warning-notice sticky-save-warning"><strong>Unsaved changes.</strong> Save before applying modes or leaving Settings.</div>` : ""}
-        <nav class="settings-jump" aria-label="Jump to a settings group">
-          ${groups.map((g) => `<button class="secondary compact-button" data-action="settings-jump" data-id="or-group-${g.id}">${g.icon} ${this._escape(g.label)}</button>`).join("")}
-        </nav>
+        <div class="settings-pinned">
+          ${this._configDirty ? `<div class="notice warning-notice sticky-save-warning">
+            <span><strong>Unsaved changes.</strong> Save before applying modes or leaving Settings.</span>
+            <button class="primary compact-button" data-action="save" ${this._busy ? "disabled" : ""}>${this._busy ? "Saving…" : "Save changes"}</button>
+          </div>` : ""}
+          <nav class="settings-jump" aria-label="Jump to a settings group">
+            ${groups.map((g) => `<button class="secondary compact-button" data-action="settings-jump" data-id="or-group-${g.id}">${g.icon} ${this._escape(g.label)}</button>`).join("")}
+          </nav>
+        </div>
         ${groups.map((g) => `
         <div class="settings-group" id="or-group-${g.id}">
           <h3 class="settings-group-head"><span>${g.icon}</span> ${this._escape(g.label)}</h3>
@@ -38102,8 +38107,13 @@ ${parts.buttons}
         .cooling-cell.thin { color: #facc15; font-weight: 600; }
         .cooling-cell.weak { color: #fb923c; font-weight: 600; }
         .cooling-cell.dead, .cooling-cell.reversed { color: #f87171; font-weight: 600; }
-        .settings-jump { display: flex; flex-wrap: wrap; gap: 6px; position: sticky; top: var(--or-safe-top); z-index: 2; padding: 8px 0; background: var(--openreef-bg, #0a1420); }
-        .settings-group { display: grid; gap: 12px; scroll-margin-top: 56px; }
+        /* The unsaved note and the jump row pin as one, so neither lies over the other. */
+        .settings-pinned { position: sticky; top: var(--or-safe-top); z-index: 3; }
+        .settings-jump { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 0; background: var(--openreef-bg, #0a1420); }
+        .settings-group { display: grid; gap: 12px; }
+        .settings-group, .settings-section, [id^="or-dose-ch-"] { scroll-margin-top: calc(56px + var(--or-safe-top)); }
+        .settings-pinned:has(.sticky-save-warning) ~ .settings-group,
+        .settings-pinned:has(.sticky-save-warning) ~ .settings-group :is(.settings-section, [id^="or-dose-ch-"]) { scroll-margin-top: calc(112px + var(--or-safe-top)); }
         .settings-group-head { margin: 14px 0 0; font-size: 13px; letter-spacing: .08em; text-transform: uppercase; color: #8da2ba; display: flex; align-items: center; gap: 8px; }
         .settings-group-head span { font-size: 15px; }
         .how-it-works { display: grid; gap: 8px; justify-items: start; }
@@ -38451,7 +38461,13 @@ ${parts.buttons}
         .log-controls { flex-wrap: wrap; }
         .settings-toolbar, .settings-save { display: flex; gap: 10px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
         .settings-save { position: sticky; top: calc(10px + var(--or-safe-top)); z-index: 2; }
-        .sticky-save-warning, .maint-notice { position: sticky; top: calc(10px + var(--or-safe-top)); z-index: 3; box-shadow: 0 10px 30px rgba(0,0,0,.28); }
+        .maint-notice { position: sticky; top: calc(10px + var(--or-safe-top)); z-index: 3; }
+        .sticky-save-warning, .maint-notice { box-shadow: 0 10px 30px rgba(0,0,0,.28); }
+        .notice.sticky-save-warning { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 0; }
+        .sticky-save-warning .compact-button { flex: none; }
+        /* Two bars cannot hold the same place: while the pinned Save is
+           showing, the maintenance note with its Undo scrolls with the page. */
+        .page:has(.notice.dirty-bar) .maint-notice { position: static; }
         .save-state { border: 1px solid #166534; border-radius: 999px; padding: 7px 11px; color: #bbf7d0; background: #0b2b24; font-size: 12px; font-weight: 800; }
         .save-state.dirty { border-color: #a16207; color: #fde68a; background: #2f2614; }
         .settings-section { display: grid; gap: 14px; position: relative; overflow: hidden; }
@@ -39622,7 +39638,14 @@ ${parts.buttons}
             -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
           }
           .tabs::-webkit-scrollbar { display: none; }
+          /* The rail is pinned and 58px tall, so a bar that pins stops under
+             it, not behind it, and a jump lands below them both. */
           .maint-notice { top: calc(70px + var(--or-safe-top)); }
+          .notice.dirty-bar, .settings-pinned { top: calc(58px + var(--or-safe-top)); }
+          .settings-save { top: calc(68px + var(--or-safe-top)); }
+          .settings-group, .settings-section, [id^="or-dose-ch-"] { scroll-margin-top: calc(114px + var(--or-safe-top)); }
+          .settings-pinned:has(.sticky-save-warning) ~ .settings-group,
+          .settings-pinned:has(.sticky-save-warning) ~ .settings-group :is(.settings-section, [id^="or-dose-ch-"]) { scroll-margin-top: calc(170px + var(--or-safe-top)); }
           .subnav { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin: 0 calc(-1 * var(--or-page-pad, 12px)) 12px; padding: 0 var(--or-page-pad, 12px); }
           .subnav::-webkit-scrollbar { display: none; }
           .subnav button { flex: 0 0 auto; white-space: nowrap; }
@@ -39762,24 +39785,19 @@ ${parts.buttons}
           /* An iPhone zooms into any box whose words are under 16px, and
              stays zoomed. */
           input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]), select, textarea { font-size: 16px !important; }
-          /* The nav rail is pinned on a phone, so a bar that pins has to stop
-             under it, not behind it. */
-          .notice.dirty-bar { top: calc(58px + var(--or-safe-top)); }
-          .settings-save, .sticky-save-warning { top: calc(68px + var(--or-safe-top)); }
-          /* The jump row scrolls with the page: pinned under the rail it
-             took a quarter of a phone and covered the group it jumped to. */
-          .settings-jump { position: static; }
+          /* A phone pins the unsaved note alone. The jump row scrolls with
+             the page: pinned under the rail it took a quarter of a phone and
+             covered the group it jumped to. */
+          .settings-pinned { display: contents; }
+          .sticky-save-warning { position: sticky; top: calc(68px + var(--or-safe-top)); z-index: 3; }
           /* A jump or a "Settings" button lands its section under the strip
              and the rail, not behind them; lower still while the unsaved
              note is pinned there. */
           .settings-group, .settings-section, [id^="or-dose-ch-"] { scroll-margin-top: calc(66px + var(--or-safe-top)); }
-          .sticky-save-warning ~ .settings-group, .sticky-save-warning ~ .settings-group .settings-section,
-          .sticky-save-warning ~ .settings-group [id^="or-dose-ch-"] { scroll-margin-top: calc(150px + var(--or-safe-top)); }
-          /* Two bars cannot hold the same place: while the pinned Save is
-             showing, the maintenance note with its Undo scrolls with the page. */
-          .page:has(.notice.dirty-bar) .maint-notice { position: static; }
+          .settings-pinned:has(.sticky-save-warning) ~ .settings-group,
+          .settings-pinned:has(.sticky-save-warning) ~ .settings-group :is(.settings-section, [id^="or-dose-ch-"]) { scroll-margin-top: calc(150px + var(--or-safe-top)); }
           /* The pinned Save is a save: 44px. */
-          .notice.dirty-bar .compact-button { min-height: 44px; }
+          .notice.dirty-bar .compact-button, .sticky-save-warning .compact-button { min-height: 44px; }
           /* A count in a heading row keeps its one line; the words beside it wrap. */
           .section-head > .pill, summary > .pill { flex: none; }
           /* The head grows with a long tank name or an alert, so on a phone
