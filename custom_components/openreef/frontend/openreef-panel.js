@@ -39970,6 +39970,10 @@ ${parts.buttons}
           /* Centred while it fits; a wall taller than the screen starts at its
              top, or what is above it could never be scrolled to. */
           .pulse-wall { align-content: safe center; }
+          /* A tick beside its words, not a box the height of a line to write in. */
+          .feed-overview-editor .check-row input { flex: none; width: 20px; min-height: 20px; }
+          .log-controls { margin-bottom: 10px; }
+          .section-head + .log-controls { margin-top: 12px; }
           /* A camera picture leaves room for the buttons under it. */
           .cam-dialog:not(.cam-dialog-fullscreen) .cam-stage { max-height: max(200px, calc(min(900px, 92vh) - 285px)); grid-template-rows: minmax(0, 1fr); }
         }
