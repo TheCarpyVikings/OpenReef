@@ -136,6 +136,8 @@ export const SURFACES = [
     open: async (t) => { await t.tab("controls"); await t.state(`p._config.mode = { ...(p._config.mode || {}), active: "feed", startedAt: new Date(Date.now() - 120000).toISOString(), endsAt: new Date(Date.now() + 480000).toISOString() }; p._error = "Leak sensor is wet: return pump held off."`); } },
   { id: "page:mission+leak", from: "any page, while a leak holds things off (the card under the header)", layer: "page",
     open: async (t) => { await t.tab("mission"); await leak(t); } },
+  { id: "present:datawall+leak", from: "Present, while a leak holds things off", layer: "pulse", settle: 700,
+    open: async (t) => { await leak(t); await t.eval(`p._pulseDeviceFace = "datawall"`); await t.act("open-pulse"); } },
   { id: "page:settings+leak-try", from: "Settings › When there's a leak › Try it", layer: "page", shootEnd: true,
     open: async (t) => {
       await leak(t, false);
