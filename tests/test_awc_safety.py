@@ -3305,6 +3305,60 @@ def test_a_late_timer_that_waits_behind_a_leak_stop_stays_off():
         install_scheduler(integration)
 
 
+# --- a restart in the middle of a change, with the leak sensor wet ---------------
+
+def _restarted_mid_change(leak, sim=False, interlock=True):
+    """A change was running when Home Assistant stopped. It is starting again."""
+    entry = _leak_entry(skimmer={}, interlock=interlock)
+    hass = _leak_hass(entry)
+    assert _start(hass, entry, 2.0)[0]
+    if sim:
+        _awc(entry)["simulation"]["enabled"] = True
+    hass = _leak_hass(entry)
+    hass.states.set("binary_sensor.leak", leak)
+    run(integration._async_awc_resume_on_startup(hass, entry, integration._config_from_entry(entry)))
+    assert _state(entry)["status"] == "fault"
+    return entry, hass
+
+
+def test_a_restart_over_a_wet_floor_stops_the_return_pump_as_a_leak_does():
+    entry, hass = _restarted_mid_change("on")
+    assert _rp(hass) == "off" and _sk(hass) == "off"
+    assert _state(entry)["leakStop"] is True
+    assert "leak sensor is wet" in _state(entry)["fault"]
+    assert "interrupted by restart" in _state(entry)["fault"]
+
+
+def test_a_restart_over_a_dry_floor_leaves_the_return_pump_running():
+    for leak, sim in (("off", False), ("on", True)):
+        entry, hass = _restarted_mid_change(leak, sim)
+        assert _rp(hass) == "on" and _sk(hass) == "on"
+        assert not _state(entry).get("leakStop")
+
+
+def test_a_restart_waits_for_a_leak_sensor_that_has_not_answered_yet():
+    for first, rp in (("on", "off"), ("off", "on")):
+        fired = []
+        real = integration.async_track_state_change_event
+        integration.async_track_state_change_event = (
+            lambda hass, entities, action: fired.append((list(entities), action)) or (lambda: fired.clear()))
+        try:
+            entry, hass = _restarted_mid_change("unavailable")
+            assert _rp(hass) == "on", "a sensor that says nothing is not a leak"
+            (entities, action), = fired
+            assert entities == ["binary_sensor.leak"]
+            hass.states.set("binary_sensor.leak", "unknown")
+            run(action(None))
+            assert _rp(hass) == "on" and fired, "still nothing to go by"
+            hass.states.set("binary_sensor.leak", first)
+            run(action(None))
+            assert _rp(hass) == rp
+            assert bool(_state(entry).get("leakStop")) is (first == "on")
+            assert not fired, "one answer is enough"
+        finally:
+            integration.async_track_state_change_event = real
+
+
 # --- tiny standalone runner --------------------------------------------------
 
 def _main() -> int:

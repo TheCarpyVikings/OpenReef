@@ -377,6 +377,7 @@ AWC_STATE_LOCK = "awc_state_lock"
 # demo mode's virtual pump states) — mirrors DOSING_RUNTIME; resetting on restart
 # just means at most one re-notify / a fresh sim sandbox.
 AWC_RUNTIME = "awc_runtime"
+AWC_LEAK_UNREAD_UNSUB = "awc_leak_unread_unsub"  # a leak sensor silent at a restart
 AWC_CALRUN_UNSUB = "awc_calrun_unsub"  # timed calibration-run stop timer
 NPS_DRAIN_UNSUB = "nps_drain_unsub"    # feed-exchange matched-drain stop timer
 # Mixing station: serialises batch-state transitions the same way AWC_STATE_LOCK
@@ -8408,6 +8409,7 @@ async def _async_schedule_max_off_timers(
 _AWC_RUNNING_STATES = ("draining", "filling", "exchanging")
 _AWC_ON_STATES = {"on", "true", "1", "detected", "wet", "open", "problem"}
 _AWC_SAFE_METHOD = "batch_sequential"
+AWC_RESTART_WET = ". The leak sensor is wet"
 # Reference firmware stops each brushed AWC output after 180 s. Keep ten
 # seconds for command/feedback latency; larger changes need smaller slots.
 _AWC_SAFE_RUN_SECONDS = 170.0
@@ -9663,6 +9665,18 @@ async def _async_awc_pause(
     await _async_save_config(hass, entry, config)
 
 
+async def _async_awc_leak_stop(hass: HomeAssistant, config: dict[str, Any], context: Any) -> str:
+    """A leak stops the return pump, and the skimmers that stop with it. Returns what
+    to add to the fault if the pump did not confirm. Caller holds the lock and saves."""
+    _awc_cfg(config)["state"]["leakStop"] = True
+    confirmed = await _async_awc_kill_equipment_profile(hass, config, "return_pump", context)
+    try:
+        await _async_auto_off_skimmers_for_return_pump(hass, config, context)
+    except Exception:  # noqa: BLE001 - the leak stop must still be latched and saved
+        _LOGGER.exception("Could not stop the skimmer after a leak")
+    return "" if confirmed else ", but the return pump did not confirm it is off: switch it off at its plug"
+
+
 async def _async_awc_abort(
     hass: HomeAssistant, entry: OpenReefConfigEntry, config: dict[str, Any],
     reason: str, latch: bool, master_kill: bool, context: Any,
@@ -9671,13 +9685,7 @@ async def _async_awc_abort(
         latch = True
         reason += "; pump stop could not be confirmed — disconnect pump power and inspect water levels"
     if master_kill and not _awc_sim_enabled(config):
-        _awc_cfg(config)["state"]["leakStop"] = True
-        if not await _async_awc_kill_equipment_profile(hass, config, "return_pump", context):
-            reason += ", but the return pump did not confirm it is off: switch it off at its plug"
-        try:
-            await _async_auto_off_skimmers_for_return_pump(hass, config, context)
-        except Exception:  # noqa: BLE001 - the leak stop must still be latched and saved
-            _LOGGER.exception("Could not stop the skimmer after a leak")
+        reason += await _async_awc_leak_stop(hass, config, context)
     if latch and _awc_cfg(config).get("ato", {}).get("suspendDuringChange", True):
         # A latched hazard must leave the ATO physically OFF. Normal changes killed
         # it at start; a micro-change deliberately skipped that — but a fault is not
@@ -11257,6 +11265,45 @@ async def _async_awc_latch_leak(hass: HomeAssistant, entry: OpenReefConfigEntry)
     return _awc_cfg(_config_from_entry(entry)).get("state", {}).get("status") == "fault"
 
 
+def _clear_awc_leak_unread(hass: HomeAssistant) -> None:
+    unsub = hass.data.setdefault(DOMAIN, {}).pop(AWC_LEAK_UNREAD_UNSUB, None)
+    if unsub is not None:
+        unsub()
+
+
+def _awc_ask_leak_sensor_later(
+    hass: HomeAssistant, entry: OpenReefConfigEntry, leak_entity: str,
+) -> None:
+    """A change was cut off by a restart, and its leak sensor has not answered yet.
+    Sensors are often slower to start than OpenReef: act on its first answer."""
+    _clear_awc_leak_unread(hass)
+    faulted = _awc_cfg(_config_from_entry(entry)).get("state", {}).get("faultSince")
+
+    async def _answered(_event: Any) -> None:
+        if _awc_binary_unknown(hass, leak_entity):
+            return
+        _clear_awc_leak_unread(hass)
+        if not _awc_binary_on(hass, leak_entity):
+            return
+        async with _awc_lock(hass):
+            latest = _config_from_entry(entry)
+            state = _awc_cfg(latest).get("state", {})
+            if (
+                state.get("status") != "fault" or state.get("faultSince") != faulted
+                or state.get("leakStop") or _awc_sim_enabled(latest)
+            ):
+                return
+            added = AWC_RESTART_WET + await _async_awc_leak_stop(hass, latest, None)
+            state["fault"] += added
+            _append_activity(latest, f"Water change FAULT: {state['fault']}", "warning")
+            await _async_awc_notify(
+                hass, latest, "pausedFault", "openreef_awc_fault", "Water change fault", state["fault"])
+            await _async_save_config(hass, entry, latest)
+
+    hass.data.setdefault(DOMAIN, {})[AWC_LEAK_UNREAD_UNSUB] = async_track_state_change_event(
+        hass, [leak_entity], _answered)
+
+
 async def _async_awc_resume_on_startup(
     hass: HomeAssistant, entry: OpenReefConfigEntry, config: dict[str, Any],
 ) -> None:
@@ -11279,11 +11326,16 @@ async def _async_awc_resume_on_startup(
             state["legStartedAt"] = ""
             state["legEndsAt"] = ""
             state["endsAt"] = {}
+            leak_entity = (_awc_cfg(latest).get("safety") or {}).get("leakEntity")
+            wet = not _awc_sim_enabled(latest) and _awc_binary_on(hass, leak_entity)
             await _async_awc_abort(
                 hass, entry, latest,
                 "Water change interrupted by restart — actual water movement is unknown; "
-                "check and correct tank, source and waste levels before clearing this fault",
-                True, False, None)
+                "check and correct tank, source and waste levels before clearing this fault"
+                + (AWC_RESTART_WET if wet else ""),
+                True, wet, None)
+            if not _awc_sim_enabled(latest) and _awc_binary_unknown(hass, leak_entity):
+                _awc_ask_leak_sensor_later(hass, entry, leak_entity)
     elif status == "paused":
         await _async_awc_try_resume(hass, entry, None)
 
@@ -31552,6 +31604,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: OpenReefConfigEntry) ->
     _awc_restore = _store.pop(AWC_ATO_RESTORE_UNSUB, None)
     if _awc_restore is not None:
         _awc_restore()
+    _clear_awc_leak_unread(hass)
     # Cancel a pending calibration-run stop timer; the persisted calRunRole stamp
     # lets the next setup stop the pump (reload path).
     _awc_calrun = _store.pop(AWC_CALRUN_UNSUB, None)
