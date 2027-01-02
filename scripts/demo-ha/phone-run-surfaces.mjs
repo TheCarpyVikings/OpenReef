@@ -110,8 +110,8 @@ const leak = async (t, holding = true) => {
     a.rows = [...eq.map(([id, e], i) => ({ id, label: e.label, entityId: e.switch_entity_id, kind: e.type, would: ["switch_off", "switch_off", "already_off", "unavailable"][i % 4] })),
       { id: "old_pump", label: "Old return pump", entityId: "", kind: "", would: "gone" }];
     a.hold = ${holding} ? { since: ${at(-95)}, wet: [{ id: "water", label: "Water change leak sensor", entityId: "binary_sensor.leak", at: ${at(-95)} }],
-      items: eq.map(([id, e], i) => ({ id, label: e.label, entityId: e.switch_entity_id, wasOn: true, offAt: ${at(-95)}, byHand: false, comesBack: i % 2 ? "at its next schedule window" : "" })),
-      mixing: true, dosing: true, dosingRunning: [], waterChange: true, cannotClear: "Water change leak sensor is not answering, so OpenReef can't tell whether it is dry. If it is broken, take it off in Settings first." } : null`,
+      items: eq.map(([id, e], i) => ({ id, label: e.label, entityId: e.switch_entity_id, wasOn: true, offAt: ${at(-95)}, byHand: false, comesBack: i % 2 ? "at its next schedule window" : "", yours: i % 2 === 0 })),
+      mixing: true, dosing: true, dosingRunning: [], resumes: ["Dosing follows its own schedule again."], waterChange: true, cannotClear: "Water change leak sensor is not answering, so OpenReef can't tell whether it is dry. If it is broken, take it off in Settings first." } : null`,
     "p._loadLeak()");
 };
 const feedbackView = (view) => ({

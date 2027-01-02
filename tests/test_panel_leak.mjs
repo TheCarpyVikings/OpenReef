@@ -104,14 +104,17 @@ test("it says what comes back by itself, what is the owner's, and why it can't b
   const panel = await tank({ hold: HOLD });
   panel._leakFor = panel._config;
   panel._leak = { hold: { ...HOLD, cannotClear: "Water change leak sensor still reads wet.", items: [
-    { ...HOLD.items["switch.return"], entityId: "switch.return", comesBack: "" },
-    { ...HOLD.items["switch.heat"], entityId: "switch.heat", comesBack: "when Feed mode ends" },
-  ] } };
+    { ...HOLD.items["switch.return"], entityId: "switch.return", comesBack: "", yours: true },
+    { id: "mixing:rodiBooster", label: "RODI booster", entityId: "switch.ato", wasOn: true, offAt: SINCE, byHand: false, comesBack: "", yours: false },
+    { ...HOLD.items["switch.heat"], entityId: "switch.heat", comesBack: "when Feed mode ends", yours: false },
+  ], mixing: true, resumes: ["Dosing follows its own schedule again."] } };
   const html = panel._leakCard();
   const words = text(html);
   assert(words.includes("Clearing switches nothing on."), words);
   assert(words.includes("Heater comes back on when Feed mode ends."), words);
   assert(words.includes("For you to switch on: Return pump."), words);
+  assert(words.includes("Dosing follows its own schedule again."), words);
+  assert(words.includes("Still on: RODI booster.") && !words.includes("Stopped: mixing"), words);
   assert(words.includes("You can't clear it yet. Water change leak sensor still reads wet."), words);
   assert(/data-action="leak-clear" disabled/.test(html), html);
   panel._leak.hold.cannotClear = "";

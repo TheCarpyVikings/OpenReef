@@ -55,8 +55,9 @@ switches it back on. No water change starts, and no mix or dose either if you
 ticked those.
 
 You can still switch something on by hand. OpenReef notes it and leaves it on, until
-a second leak. It can't tell you from an automation of your own in Home Assistant, so
-an automation that switches a plug on counts as you.
+a second leak or a restart while a sensor is wet. It can't tell you from an automation of your own in Home Assistant, so
+an automation that switches a plug on counts as you. It switches the plug off again
+for the first 10 seconds, and then leaves it.
 
 **Clear the leak** is on the card. It waits until the sensors are dry. Clearing
 switches nothing on. The card says what comes back by itself and when, and what is
@@ -73,7 +74,8 @@ left for you. If the leak also stopped a water change, this clears that fault to
 | A sensor is unavailable or unknown | Doesn't count it as a leak, and says it can't be relied on |
 | The sensor that was wet stops answering | Keeps the leak, and can't clear it until the sensor answers or you take it off |
 | A plug isn't answering | Keeps trying, and tells you to check it |
-| A plug comes back on by itself after a power cut | Switches it off again |
+| A plug drops out and comes back switched on | Switches it off again. If Home Assistant never saw it drop out, it counts as switched on by hand |
+| You tick the return pump, and your skimmer is set to stop with it | The skimmer goes off too |
 
 ## What it can't do
 

@@ -37003,9 +37003,11 @@ const rigSteps = [
       [wet.filter((row) => ["silent", "unclear"].includes(row.reading)), "Not answering"],
     ].filter(([rows]) => rows.length);
     const running = hold.dosingRunning || [];
-    const also = [hold.mixing ? "mixing" : "", hold.dosing && !running.length ? "dosing" : "", hold.waterChange ? "water changes" : ""].filter(Boolean);
+    const mixerOn = hold.items.some((item) => String(item.id).startsWith("mixing:") && item.state !== "off");
+    const also = [hold.mixing && !mixerOn ? "mixing" : "", hold.dosing && !running.length ? "dosing" : "", hold.waterChange ? "water changes" : ""].filter(Boolean);
     const back = hold.items.filter((item) => item.comesBack && item.state !== "on");
-    const yours = held.filter((item) => item.state !== "on" && item.wasOn && !item.comesBack);
+    const yours = held.filter((item) => item.yours && item.state !== "on");
+    const resumes = hold.resumes || [];
     const line = (strong, text) => `<li><strong>${strong}</strong> ${text}</li>`;
     return `
       <section class="notice danger-notice leak-card">
@@ -37020,9 +37022,10 @@ const rigSteps = [
           ${also.length ? line("Stopped:", `${esc(this._leakNames(also))}.`) : ""}
           ${byHand.length ? line("On by hand:", `${names(byHand)}. OpenReef leaves ${byHand.length === 1 ? "it" : "them"} on.`) : ""}
         </ul>
-        ${back.length || yours.length ? `<p>Clearing switches nothing on.</p>
+        ${back.length || yours.length || resumes.length ? `<p>Clearing switches nothing on.</p>
         <ul>
           ${back.map((item) => line(esc(item.label), `comes back on ${esc(item.comesBack)}.`)).join("")}
+          ${resumes.map((words) => `<li>${esc(words)}</li>`).join("")}
           ${yours.length ? line("For you to switch on:", `${names(yours)}.`) : ""}
         </ul>` : ""}
         ${this._leakError ? `<p class="error-text">${esc(this._leakError)}</p>` : ""}
