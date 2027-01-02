@@ -839,6 +839,8 @@ def start_guard_reasons(
                                "without a flood failsafe in Settings → Water Change → Safety"})
     if _live(live, "leak"):
         out.append({"code": "leak", "severity": "fault", "message": "Leak detected"})
+    if live.get("leakHold"):
+        out.append({"code": "leak_hold", "severity": "block", "message": live["leakHold"]})
     if _live(live, "highLevel"):
         out.append({"code": "high_level", "severity": "fault",
                     "message": "Display high-level cutoff is active"})

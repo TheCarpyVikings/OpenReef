@@ -353,6 +353,8 @@ EQUIPMENT_HELD_RETRY_SECONDS = 60         # a late switch-on the ATO or leak rul
 # Said by the backend and matched by the panel, so change both together.
 LEAK_HOLD_RETURN_PUMP = "Return pump held after a leak, until you clear the water change fault"
 LEAK_HOLD_SKIMMER = "Skimmer held after a leak, while the return pump is off"
+LEAK_HOLD_CHOSEN = "Held off after a leak, until you clear it"
+LEAK_HOLD_WET = "Held off: a leak sensor is wet"
 
 # Automatic Water Change (AWC). Volume-primary (calibrated pump-math) with physical
 # float/cutoff sensors as arbiters. Two pumps (drain + fill), premixed saltwater
@@ -1408,6 +1410,15 @@ DEFAULT_CORE_CONFIG = {
         "skimmerAutoOffWhenReturnPumpOff": False,
         "atoReturnPumpWarning": True,
         "atoBlockWhenReturnPumpOff": False,
+    },
+    # When there's a leak (leak_response.py). Off, with nothing ticked, until an owner says so.
+    "leakResponse": {
+        "enabled": False,
+        "waitSeconds": 10,
+        "equipment": {},
+        "stopMixing": False,
+        "stopDosing": False,
+        "hold": None,
     },
     "activity": [],
     "modes": [],
