@@ -202,6 +202,7 @@ class OpenReefPanel extends HTMLElement {
 
   set hass(hass) {
     this._hass = hass;
+    this._showMenuButton();
     this._subscribeConfigEvents();
     if (this._config) this._recordLiveReadings();
     if (this._config) {
@@ -226,6 +227,29 @@ class OpenReefPanel extends HTMLElement {
 
     this._renderLoading();
     this._loadConfig();
+  }
+
+  // Home Assistant says whether its side menu has folded away.
+  set narrow(narrow) {
+    this._narrow = Boolean(narrow);
+    this._showMenuButton();
+  }
+
+  // Home Assistant shows no menu on a narrow screen, or when it is set to
+  // hidden, and a page is expected to offer a button for it. The same rule as
+  // Home Assistant's own button. It is drawn on every page and shown by an
+  // attribute on the panel, so that a change needs no redraw.
+  _showMenuButton() {
+    const hass = this._hass;
+    const wanted = Boolean(hass) && (this._narrow || hass.dockedSidebar === "always_hidden")
+      && !hass.kioskMode && hass.auth?.external?.config?.hasSidebar !== true;
+    this.toggleAttribute?.("data-ha-menu", wanted);
+  }
+
+  _menuButton() {
+    return `<button class="ha-menu" data-action="ha-menu" aria-label="Home Assistant menu" title="Home Assistant menu">
+            <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path fill="currentColor" d="M3 6h18v2H3zM3 11h18v2H3zM3 16h18v2H3z"/></svg>
+          </button>`;
   }
 
   _isEditingFormControl() {
@@ -1296,6 +1320,10 @@ class OpenReefPanel extends HTMLElement {
           ? "hatchery" : "";
       }
 
+      if (action === "ha-menu") {
+        this.dispatchEvent(new CustomEvent("hass-toggle-menu", { bubbles: true, composed: true, detail: {} }));
+        return;
+      }
       if (action === "tab") {
         this._stopCameraWebRTC();
         this._stopTimelapse();
@@ -8507,7 +8535,7 @@ class OpenReefPanel extends HTMLElement {
   _renderLoading() {
     this._lastRenderedSetupOpen = false;
     this._lastRenderedSetupStep = null;
-    this.shadowRoot.innerHTML = `${this._styles()}<main class="page"><div class="center-card"><div class="spinner"></div><p>Loading OpenReef...</p></div></main>`;
+    this.shadowRoot.innerHTML = `${this._styles()}<main class="page">${this._menuButton()}<div class="center-card"><div class="spinner"></div><p>Loading OpenReef...</p></div></main>`;
   }
 
   // The open dialog's scroll position, keyed on which dialog it is. A full
@@ -8648,7 +8676,9 @@ class OpenReefPanel extends HTMLElement {
     const active = rail && rail.querySelector("button.active");
     // Nothing to do on the desktop grid, where there is no overflow to scroll.
     if (!active || rail.scrollWidth <= rail.clientWidth + 1) return;
-    rail.scrollLeft = Math.max(0, active.offsetLeft - (rail.clientWidth - active.offsetWidth) / 2);
+    // The middle of what the pinned menu button leaves of the rail.
+    const pinned = rail.querySelector(".ha-menu")?.offsetWidth || 0;
+    rail.scrollLeft = Math.max(0, active.offsetLeft - pinned - (rail.clientWidth - pinned - active.offsetWidth) / 2);
   }
 
   // BETA-FEEDBACK: whole method is beta scaffolding — delete it, the two calls
@@ -9257,7 +9287,7 @@ class OpenReefPanel extends HTMLElement {
   // about a value, only to package candidate rows and render what comes back.
 
   _icpCtrl() {
-    return "padding:6px 8px;border-radius:8px;border:1px solid #334155;background:#0b1724;color:#f8fafc;color-scheme:dark;";
+    return "padding:6px 8px;border-radius:8px;border:1px solid #334155;background:#0b1724;color:#f8fafc;";
   }
   _icpField() {
     return "display:flex;flex-direction:column;gap:4px;font-size:0.85rem;";
@@ -18349,6 +18379,7 @@ const rigSteps = [
     const activeGroup = this._navGroupFor(this._activeTab).id;
     return `
       <nav class="tabs">
+        ${this._menuButton()}
         ${this._navGroups().map((group) => `
           <button class="${activeGroup === group.id ? "active" : ""}" data-action="tab"
             data-id="${group.id === "home" ? "mission" : group.id}" aria-label="${group.label}">
@@ -30782,7 +30813,7 @@ const rigSteps = [
             <button class="secondary compact-button" ${disabled} data-action="heater-reset" data-response="settings_changed" data-id="${e(id)}">Thermostat / probe changed</button>
             ${item.issue ? `<button class="secondary compact-button" ${disabled} data-action="heater-respond" data-response="acknowledge" data-id="${e(id)}">Nothing changed — keep monitoring</button>` : ""}
           </div></details>
-          ${reset ? `<div class="notice"><p>${reset.action === "replaced" ? "Start learning the replacement heater? Heating patterns will be relearned; identified cooling patterns remain." : "Start a new temperature-response reference for the changed settings? Identified power patterns remain."} The previous reference is retained.</p><div class="button-row"><button ${disabled} data-action="heater-reset-confirm">Start new learning period</button><button class="secondary" data-action="heater-reset-cancel">Cancel</button></div></div>` : ""}
+          ${reset ? `<div class="notice"><p>${reset.action === "replaced" ? "Start learning the replacement heater? Heating patterns will be relearned; identified cooling patterns remain." : "Start a new temperature-response reference for the changed settings? Identified power patterns remain."} The previous reference is retained.</p><div class="button-row"><button class="primary" ${disabled} data-action="heater-reset-confirm">Start new learning period</button><button class="secondary" data-action="heater-reset-cancel">Cancel</button></div></div>` : ""}
         </article>`;
       }).join("")}</div>`;
   }
@@ -33107,10 +33138,15 @@ const rigSteps = [
             ${this._saveControls()}
           </div>
         </div>
-        ${this._configDirty ? `<div class="notice warning-notice sticky-save-warning"><strong>Unsaved changes.</strong> Save before applying modes or leaving Settings.</div>` : ""}
-        <nav class="settings-jump" aria-label="Jump to a settings group">
-          ${groups.map((g) => `<button class="secondary compact-button" data-action="settings-jump" data-id="or-group-${g.id}">${g.icon} ${this._escape(g.label)}</button>`).join("")}
-        </nav>
+        <div class="settings-pinned">
+          ${this._configDirty ? `<div class="notice warning-notice sticky-save-warning">
+            <span><strong>Unsaved changes.</strong> Save before applying modes or leaving Settings.</span>
+            <button class="primary compact-button" data-action="save" ${this._busy ? "disabled" : ""}>${this._busy ? "Saving…" : "Save changes"}</button>
+          </div>` : ""}
+          <nav class="settings-jump" aria-label="Jump to a settings group">
+            ${groups.map((g) => `<button class="secondary compact-button" data-action="settings-jump" data-id="or-group-${g.id}">${g.icon} ${this._escape(g.label)}</button>`).join("")}
+          </nav>
+        </div>
         ${groups.map((g) => `
         <div class="settings-group" id="or-group-${g.id}">
           <h3 class="settings-group-head"><span>${g.icon}</span> ${this._escape(g.label)}</h3>
@@ -37807,6 +37843,13 @@ ${parts.buttons}
     return `
       <style>
         :host {
+          /* OpenReef is dark whatever Home Assistant is set to. This tells the
+             browser, for what it draws itself: lists, ticks, the calendar and
+             arrows in a box, scroll bars. The two colours are Home Assistant's
+             own in dark mode; its light ones are too dark to read here. */
+          color-scheme: dark;
+          --secondary-text-color: #9b9b9b;
+          --divider-color: rgba(225, 225, 225, .12);
           /* Plug and sensor names can be one long word; anywhere on the page they wrap before they spill. */
           overflow-wrap: break-word;
           --openreef-accent: ${accent};
@@ -37954,6 +37997,10 @@ ${parts.buttons}
         .button-row.end { justify-content: flex-end; }
         .tabs { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; margin-bottom: 10px; }
         .tab-icon { opacity: 0.85; margin-right: 2px; }
+        .ha-menu { display: none; }
+        :host([data-ha-menu]) .ha-menu { display: grid; place-items: center; flex: 0 0 48px; width: 48px; height: 44px; padding: 0; border: 0; border-radius: 8px; color: #dcecff; background: transparent; }
+        :host([data-ha-menu]) .tabs { display: flex; }
+        :host([data-ha-menu]) .tabs button:not(.ha-menu) { flex: 1 1 120px; }
         /* The Helm's second deck: siblings of the current page, one tap away. */
         .subnav { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin: 0 0 14px; }
         .subnav button { border: 1px solid rgba(255,255,255,0.14); border-radius: 999px; background: transparent; color: #9fb3c0; padding: 5px 13px; font-size: 12.5px; min-height: 28px; }
@@ -38102,8 +38149,13 @@ ${parts.buttons}
         .cooling-cell.thin { color: #facc15; font-weight: 600; }
         .cooling-cell.weak { color: #fb923c; font-weight: 600; }
         .cooling-cell.dead, .cooling-cell.reversed { color: #f87171; font-weight: 600; }
-        .settings-jump { display: flex; flex-wrap: wrap; gap: 6px; position: sticky; top: var(--or-safe-top); z-index: 2; padding: 8px 0; background: var(--openreef-bg, #0a1420); }
-        .settings-group { display: grid; gap: 12px; scroll-margin-top: 56px; }
+        /* The unsaved note and the jump row pin as one, so neither lies over the other. */
+        .settings-pinned { position: sticky; top: var(--or-safe-top); z-index: 3; }
+        .settings-jump { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 0; background: var(--openreef-bg, #0a1420); }
+        .settings-group { display: grid; gap: 12px; }
+        .settings-group, .settings-section, [id^="or-dose-ch-"] { scroll-margin-top: calc(56px + var(--or-safe-top)); }
+        .settings-pinned:has(.sticky-save-warning) ~ .settings-group,
+        .settings-pinned:has(.sticky-save-warning) ~ .settings-group :is(.settings-section, [id^="or-dose-ch-"]) { scroll-margin-top: calc(128px + var(--or-safe-top)); }
         .settings-group-head { margin: 14px 0 0; font-size: 13px; letter-spacing: .08em; text-transform: uppercase; color: #8da2ba; display: flex; align-items: center; gap: 8px; }
         .settings-group-head span { font-size: 15px; }
         .how-it-works { display: grid; gap: 8px; justify-items: start; }
@@ -38418,9 +38470,9 @@ ${parts.buttons}
         .mode-mini-row.missing { border-color: #a16207; }
         .mode-mini-row span { color: #67e8f9; font-weight: 800; text-transform: uppercase; }
         .mode-mini-row small { color: #8da2ba; }
-        /* Two side by side, where each has the 490px its timer row needs: with Home Assistant's
-           menu open a tablet has not, and the second one ran off the card. */
-        .grid.mode-editors { grid-template-columns: repeat(auto-fit, minmax(min(100%, max(490px, 50% - 8px)), 1fr)); }
+        /* Two side by side where each has 400px. A name row or a timer row that
+           has not the room for both its parts puts one under the other. */
+        .grid.mode-editors { grid-template-columns: repeat(auto-fit, minmax(min(100%, max(400px, 50% - 8px)), 1fr)); }
         .mode-name-grid { display: grid; grid-template-columns: minmax(160px, .35fr) minmax(240px, 1fr); gap: 12px; }
         .mode-timer-card { display: grid; grid-template-columns: minmax(160px, .45fr) minmax(260px, 1fr); gap: 12px; align-items: stretch; border: 1px solid #24364a; border-radius: 8px; padding: 12px; background: rgba(11, 23, 36, .72); }
         .mode-equip-row { display: grid; gap: 8px; border-top: 1px solid #1b2a3c; padding-top: 8px; }
@@ -38440,6 +38492,8 @@ ${parts.buttons}
         .activity-list { display: grid; gap: 8px; }
         .activity-item { display: grid; grid-template-columns: minmax(130px, .22fr) 1fr; gap: 12px; align-items: center; border-top: 1px solid #223447; padding: 10px 0; }
         .activity-item:first-child { border-top: 0; }
+        .activity-item.warning { padding: 10px 12px; }
+        .setting-card[style*="border-left"] { padding: 4px 0 4px 12px; }
         .activity-item span { color: #8da2ba; font-size: 12px; font-weight: 800; }
         .activity-item strong { color: #dcecff; overflow-wrap: anywhere; }
         .activity-item.control strong { color: #bbf7d0; }
@@ -38451,7 +38505,13 @@ ${parts.buttons}
         .log-controls { flex-wrap: wrap; }
         .settings-toolbar, .settings-save { display: flex; gap: 10px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
         .settings-save { position: sticky; top: calc(10px + var(--or-safe-top)); z-index: 2; }
-        .sticky-save-warning, .maint-notice { position: sticky; top: calc(10px + var(--or-safe-top)); z-index: 3; box-shadow: 0 10px 30px rgba(0,0,0,.28); }
+        .maint-notice { position: sticky; top: calc(10px + var(--or-safe-top)); z-index: 3; }
+        .sticky-save-warning, .maint-notice { box-shadow: 0 10px 30px rgba(0,0,0,.28); }
+        .notice.sticky-save-warning { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 0; }
+        .sticky-save-warning .compact-button { flex: none; }
+        /* Two bars cannot hold the same place: while the pinned Save is
+           showing, the maintenance note with its Undo scrolls with the page. */
+        .page:has(.notice.dirty-bar) .maint-notice { position: static; }
         .save-state { border: 1px solid #166534; border-radius: 999px; padding: 7px 11px; color: #bbf7d0; background: #0b2b24; font-size: 12px; font-weight: 800; }
         .save-state.dirty { border-color: #a16207; color: #fde68a; background: #2f2614; }
         .settings-section { display: grid; gap: 14px; position: relative; overflow: hidden; }
@@ -38735,6 +38795,7 @@ ${parts.buttons}
         .trend-hint { position: absolute; top: 14px; right: 14px; border: 1px solid #294055; border-radius: 999px; padding: 4px 9px; color: #a7f3d0; background: #0b2b24; font-size: 12px; font-weight: 800; }
         .energy-total-card { align-content: start; grid-template-columns: minmax(0, 1fr); }
         .energy-total-card > small { overflow-wrap: anywhere; }
+        .energy-total-card.live-stat .stat-foot small { white-space: normal; overflow-wrap: anywhere; }
         .device-energy-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
         /* A plug's own name can be one long word with nowhere to break. */
         .card-head > div:first-child { min-width: 0; overflow-wrap: anywhere; }
@@ -39622,7 +39683,20 @@ ${parts.buttons}
             -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
           }
           .tabs::-webkit-scrollbar { display: none; }
+          /* Home Assistant's menu keeps its corner while the chips slide
+             under it. 44px to press, and no taller than the rail was. */
+          :host([data-ha-menu]) .tabs { scroll-padding-left: 48px; }
+          :host([data-ha-menu]) .tabs button:not(.ha-menu) { flex: 0 0 auto; }
+          :host([data-ha-menu]) .tabs .ha-menu { position: sticky; left: calc(-1 * var(--or-page-pad, 12px)); z-index: 1; align-self: stretch; height: auto; min-height: 44px; margin: -2px 0 -2px calc(-1 * var(--or-page-pad, 12px)); border-radius: 0; background: #07111a; box-shadow: 6px 0 6px #07111a; scroll-snap-align: none; }
+          /* The rail is pinned and about 60px tall, so a bar that pins stops under
+             it, not behind it, and a jump lands below them both. */
           .maint-notice { top: calc(70px + var(--or-safe-top)); }
+          .notice.dirty-bar { top: calc(58px + var(--or-safe-top)); }
+          .settings-pinned { top: calc(62px + var(--or-safe-top)); }
+          .settings-save { top: calc(68px + var(--or-safe-top)); }
+          .settings-group, .settings-section, [id^="or-dose-ch-"] { scroll-margin-top: calc(114px + var(--or-safe-top)); }
+          .settings-pinned:has(.sticky-save-warning) ~ .settings-group,
+          .settings-pinned:has(.sticky-save-warning) ~ .settings-group :is(.settings-section, [id^="or-dose-ch-"]) { scroll-margin-top: calc(190px + var(--or-safe-top)); }
           .subnav { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin: 0 calc(-1 * var(--or-page-pad, 12px)) 12px; padding: 0 var(--or-page-pad, 12px); }
           .subnav::-webkit-scrollbar { display: none; }
           .subnav button { flex: 0 0 auto; white-space: nowrap; }
@@ -39713,7 +39787,7 @@ ${parts.buttons}
         /* --- Coral Spawning: the sky hero + card language ---------------- */
         .spawn-stack label > span { color: #a7b7ca; font-size: 13px; font-weight: 700; display: grid; gap: 2px; }
         .spawn-stack label > span small { color: #8da2ba; font-weight: 500; }
-        .spawn-stack input, .spawn-stack select { border: 1px solid #2b4056; border-radius: 8px; background: #0b1724; color: #f8fafc; padding: 10px 12px; min-height: 42px; width: 100%; min-width: 0; color-scheme: dark; }
+        .spawn-stack input, .spawn-stack select { border: 1px solid #2b4056; border-radius: 8px; background: #0b1724; color: #f8fafc; padding: 10px 12px; min-height: 42px; width: 100%; min-width: 0; }
         .spawn-stack .hint, .spawn-stack small { color: #9fb3c8; }
         .spawn-stack .section-head h2 { margin: 0; }
         .spawn-hero { padding: 0; overflow: hidden; border-color: var(--openreef-accent-border); background: linear-gradient(180deg, var(--openreef-accent-soft), rgba(11, 23, 36, .92)); box-shadow: inset 4px 0 0 var(--openreef-accent); }
@@ -39727,6 +39801,31 @@ ${parts.buttons}
         .spawn-master { border-color: var(--openreef-accent-border); background: var(--openreef-accent-soft); }
         .spawn-channel-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 9px 12px; border: 1px solid #24364a; border-radius: 8px; background: #101d2c; }
         .spawn-channel-row strong { color: #e5edf5; }
+        /* --- Windows and full-screen layers, on every screen ------------- */
+        /* The heading beside a window's cross stops short of it. */
+        .close + .section-head, .close + div:not([class]) { padding-right: 40px; }
+        /* A finger or a wheel on a full-screen layer moves that layer, never
+           the page behind it. */
+        .modal, .pulse-root, .pulse-focus, .panel.diagram-stage.is-full { touch-action: none; overscroll-behavior: contain; }
+        .pulse-wall, .pulse-focus-card, .pulse-root.pulse-merged .pulse-diagram-zone { overscroll-behavior: contain; }
+        /* Nothing floats over a window's buttons: the feedback button waits
+           underneath until the window closes. */
+        .modal { z-index: 910; }
+        /* Rows keep their own height. Sharing out the window's made giant
+           buttons of a short one, and in a full one laid the camera picture
+           over the buttons below it and squeezed a wide table to nothing. The
+           column may shrink, so one wide row cannot push the window sideways. */
+        .wizard { align-content: start; grid-auto-rows: max-content; grid-template-columns: minmax(0, 1fr); }
+        /* One scrolling area in a window, not a list that scrolls inside it. */
+        .report-events { max-height: none; overflow: visible; }
+        /* The last row of a page scrolls clear of the floating feedback button. */
+        .page { padding-bottom: calc(var(--or-page-pad) + var(--or-gap-bottom) + 64px); }
+        /* The head grows with a long tank name or an alert, so the data wall
+           follows it in a column; at a fixed distance it slid over the mode
+           chip. */
+        .pulse-root:has(> .pulse-wall) { display: flex; flex-direction: column; }
+        .pulse-root:has(> .pulse-wall) > .pulse-head, .pulse-root:has(> .pulse-wall) > .pulse-foot { position: relative; flex: none; }
+        .pulse-root:has(> .pulse-wall) > .pulse-wall { position: relative; inset: auto; flex: 1 1 0; min-height: 0; margin: 10px 30px 0; }
         /* --- Phones, upright or sideways -------------------------------- *
          * Last in the sheet so that it outranks every rule above it. The
          * second leg is a phone on its side: too wide for the phone tiers,
@@ -39740,53 +39839,25 @@ ${parts.buttons}
           /* The Present cross rests faint for a wall screen; on a phone it is
              the only way out and has to be seen. */
           .pulse-close { opacity: .85; }
-          /* The heading beside a window's cross stops short of it. */
-          .close + .section-head, .close + div:not([class]) { padding-right: 40px; }
           /* An iPhone zooms into any box whose words are under 16px, and
              stays zoomed. */
           input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]), select, textarea { font-size: 16px !important; }
-          /* A finger dragged on a full-screen layer moves that layer, never
-             the page behind it. */
-          .modal, .pulse-root, .pulse-focus, .panel.diagram-stage.is-full { touch-action: none; overscroll-behavior: contain; }
-          .pulse-wall, .pulse-focus-card, .pulse-root.pulse-merged .pulse-diagram-zone { overscroll-behavior: contain; }
-          /* A window fills a phone, so nothing floats over its buttons: the
-             round feedback button waits underneath until the window closes. */
-          .modal { z-index: 910; }
-          /* A window as tall as the phone stretched its rows to fill it,
-             which made giant buttons of short windows, and squeezed any row
-             that scrolls sideways (a wide table) to no height at all. The
-             column may shrink, so one wide row cannot push the window sideways. */
-          .wizard { align-content: start; grid-auto-rows: max-content; grid-template-columns: minmax(0, 1fr); }
-          /* The nav rail is pinned on a phone, so a bar that pins has to stop
-             under it, not behind it. */
-          .notice.dirty-bar { top: calc(58px + var(--or-safe-top)); }
-          .settings-save, .sticky-save-warning { top: calc(68px + var(--or-safe-top)); }
-          /* The jump row scrolls with the page: pinned under the rail it
-             took a quarter of a phone and covered the group it jumped to. */
-          .settings-jump { position: static; }
+          /* A phone pins the unsaved note alone. The jump row scrolls with
+             the page: pinned under the rail it took a quarter of a phone and
+             covered the group it jumped to. */
+          .settings-pinned { display: contents; }
+          .sticky-save-warning { position: sticky; top: calc(68px + var(--or-safe-top)); z-index: 3; }
           /* A jump or a "Settings" button lands its section under the strip
              and the rail, not behind them; lower still while the unsaved
              note is pinned there. */
           .settings-group, .settings-section, [id^="or-dose-ch-"] { scroll-margin-top: calc(66px + var(--or-safe-top)); }
-          .sticky-save-warning ~ .settings-group, .sticky-save-warning ~ .settings-group .settings-section,
-          .sticky-save-warning ~ .settings-group [id^="or-dose-ch-"] { scroll-margin-top: calc(150px + var(--or-safe-top)); }
-          /* Two bars cannot hold the same place: while the pinned Save is
-             showing, the maintenance note with its Undo scrolls with the page. */
-          .page:has(.notice.dirty-bar) .maint-notice { position: static; }
+          .settings-pinned:has(.sticky-save-warning) ~ .settings-group,
+          .settings-pinned:has(.sticky-save-warning) ~ .settings-group :is(.settings-section, [id^="or-dose-ch-"]) { scroll-margin-top: calc(150px + var(--or-safe-top)); }
           /* The pinned Save is a save: 44px. */
-          .notice.dirty-bar .compact-button { min-height: 44px; }
-          /* One scrolling area in a window, not a list that scrolls inside it. */
-          .report-events { max-height: none; overflow: visible; }
+          .notice.dirty-bar .compact-button, .sticky-save-warning .compact-button { min-height: 44px; }
           /* A count in a heading row keeps its one line; the words beside it wrap. */
           .section-head > .pill, summary > .pill { flex: none; }
-          /* The last row of a page scrolls clear of the floating feedback button. */
-          .page { padding-bottom: calc(var(--or-page-pad) + var(--or-gap-bottom) + 64px); }
-          /* The head grows with a long tank name or an alert, so on a phone
-             the data wall follows it in a column; it used to start at a fixed
-             distance and slide over the mode chip. */
-          .pulse-root:has(> .pulse-wall) { display: flex; flex-direction: column; }
-          .pulse-root:has(> .pulse-wall) > .pulse-head, .pulse-root:has(> .pulse-wall) > .pulse-foot { position: relative; flex: none; }
-          .pulse-root:has(> .pulse-wall) > .pulse-wall { position: relative; inset: auto; flex: 1 1 0; min-height: 0; margin: 10px 14px 0; }
+          .pulse-root:has(> .pulse-wall) > .pulse-wall { margin: 10px 14px 0; }
           /* A card's heading stops short of its 44px cross. */
           .pulse-focus-head { padding-right: 52px; }
         }
@@ -39833,17 +39904,20 @@ ${parts.buttons}
           .pulse-tile-head { flex-wrap: wrap; gap: 6px 8px; }
           .pulse-tile-head .pill { white-space: nowrap; }
         }
-        @media (max-aspect-ratio: 1/1) and (max-width: 700px) {
-          /* Command Centre on a phone: the same column as the data wall, so
-             the tiles start under the head and stop above the foot, however
-             tall either is. They used to start at a fixed 178px. */
+        @media (max-aspect-ratio: 1/1) {
+          /* Command Centre on an upright screen: the same column as the data
+             wall, so the tiles start under the head and stop above the foot,
+             however tall either is. They used to start at a fixed distance. */
           .pulse-root.pulse-merged { display: flex; flex-direction: column; }
           /* order also decides what is drawn first, so the head is lifted
              back over the backdrop it now precedes. Its least height keeps
              the tiles below the cross, Share and Arrange, as 178px did. */
           .pulse-root.pulse-merged > .pulse-head { position: relative; flex: none; order: -1; z-index: 1; min-height: 168px; }
           .pulse-root.pulse-merged > .pulse-foot { position: relative; flex: none; }
-          .pulse-root.pulse-merged > .pulse-diagram-zone { position: relative; inset: auto; flex: 1 1 0; min-height: 0; margin: 10px 14px 0; }
+          .pulse-root.pulse-merged > .pulse-diagram-zone { position: relative; inset: auto; flex: 1 1 0; min-height: 0; margin: 10px 22px 0; }
+        }
+        @media (max-aspect-ratio: 1/1) and (max-width: 700px) {
+          .pulse-root.pulse-merged > .pulse-diagram-zone { margin: 10px 14px 0; }
         }
         @media (min-width: 701px) and (max-width: 1000px) and (max-height: 450px) and (pointer: coarse) {
           /* A phone on its side is as wide as a small computer, so the
@@ -39861,6 +39935,58 @@ ${parts.buttons}
              the top so that all of it can be scrolled to, and stops short of
              the cross, Share and Arrange. */
           .pulse-root:has(> .pulse-wall) > .pulse-wall { align-content: start; margin: 10px 76px 0; }
+        }
+        /* --- Tablets and computers --------------------------------------- *
+         * Everything the phone block above does not match, so that nothing
+         * here can change a phone.
+         * ---------------------------------------------------------------- */
+        @media (min-width: 1001px), (min-width: 701px) and (min-height: 451px), (min-width: 701px) and (pointer: fine) {
+          .mode-editors > .mapping-section { margin-top: 0; }
+          .mode-editors .mode-name-grid, .mode-editors .mode-timer-card { display: flex; flex-wrap: wrap; }
+          .mode-editors :is(.mode-name-grid, .mode-timer-card) > * { flex: 1 1 260px; min-width: 0; }
+          .mode-editors :is(.mode-name-grid, .mode-timer-card) > :first-child { flex: .45 1 160px; }
+          /* A heading and its buttons stay side by side. The 900px tier puts
+             them in a stretched column, which a phone undoes for itself, and
+             on a tablet made a bar of every pill and every small button. */
+          .topbar, .mode-confirm-row, .mode-strip { flex-direction: row; align-items: center; }
+          .section-head, .card-head, .settings-section-head, .health-insight-head, .health-insight-row { flex-direction: row; align-items: flex-start; }
+          /* The words take what the buttons leave, and not the other way
+             round: a button broke over two lines beside half a line of nothing. */
+          .section-head > div:first-child:not(:last-child) { flex: 1 1 240px; }
+          .section-head > :is(button, .pill, .actions, .button-row, .settings-toolbar) { flex: 0 1 auto; }
+          .section-head > :is(button, .pill) { flex-shrink: 0; white-space: nowrap; }
+          .section-head:has(> .quick-add) { flex-wrap: wrap; }
+          /* A button or a pill in a column is as wide as its words. */
+          :is(.page, .modal) :is(button, label).secondary:not(.feed-overview-portion), :is(.page, .modal) :is(.primary, .danger-text, .pill) { justify-self: start; }
+          /* Long enough to read, short enough to find the next line. */
+          :is(.page, .modal) :is(p, small, li) { max-width: 100ch; text-wrap: pretty; }
+          .notice { padding-right: max(14px, calc(100% - 100ch)); text-wrap: pretty; }
+          .notice:has(button) { padding-right: 14px; }
+          .page input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), .page select { max-width: 640px; }
+          /* A very wide monitor: the page keeps a 1920 one's width, in the middle. */
+          .page { padding-left: max(calc(var(--or-page-pad) + var(--or-gap-left)), calc((100% - 1820px) / 2)); padding-right: max(calc(var(--or-page-pad) + var(--or-gap-right)), calc((100% - 1820px) / 2)); }
+          .panel.diagram-stage:not(.is-full) { width: min(100%, calc(74vh * 1.6)); margin-inline: auto; }
+          .cam-dialog-fullscreen { max-width: none; }
+          /* Centred while it fits; a wall taller than the screen starts at its
+             top, or what is above it could never be scrolled to. */
+          .pulse-wall { align-content: safe center; }
+          /* A tick beside its words, not a box the height of a line to write in. */
+          .feed-overview-editor .check-row input { flex: none; width: 20px; min-height: 20px; }
+          .log-controls { margin-bottom: 10px; }
+          .section-head + .log-controls { margin-top: 12px; }
+          /* A camera picture is whole inside its frame, and leaves room for the
+             buttons under it. */
+          .cam-stage { grid-template-rows: minmax(0, 1fr); }
+          .cam-dialog:not(.cam-dialog-fullscreen) .cam-stage { max-height: max(200px, calc(min(900px, 92vh) - 285px)); }
+        }
+        /* A tablet is pressed with a finger too. What closes, saves or switches
+           is 44px, as on a phone; the small buttons get a phone's 36px. */
+        @media (pointer: coarse) and (min-width: 1001px), (pointer: coarse) and (min-width: 701px) and (min-height: 451px) {
+          .close, .pulse-close, .pulse-focus-close { width: 44px; height: 44px; }
+          button.primary, button.secondary, button.danger-text { min-height: 44px; }
+          .subnav button, .compact-button, button.secondary:is(.compact-button, .inline-btn) { min-height: 36px; }
+          button.compact-button:is(.primary, .danger-text, .live-mark-save, [data-action="live-mark-cancel"], [data-action="set-mode"], [data-action="mixing-stir-now"], [data-action="cooling-dehum"], [data-action="cooling-vent"], [data-action="cultures-rodi-draw"], [data-action="cultures-index-close"], [data-action="take-back-completion"], [data-action="maintenance-notice-dismiss"], [data-action="feeding-overview-cancel"], [data-action="exit-camera-fullscreen"]) { min-height: 44px; }
+          [data-action="heater-reset-confirm"] { min-height: 44px; }
         }
       </style>
     `;
