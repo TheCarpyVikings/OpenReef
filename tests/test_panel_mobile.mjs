@@ -321,6 +321,29 @@ test("a long entity id stays inside the energy total card", async () => {
     "the cost-source line must wrap an id that has no spaces");
 });
 
+test("the energy total card shows the whole of a sensor's name", async () => {
+  // Every other reading's foot is one line with "…". That rule comes later in the sheet, so this one names both classes to win.
+  const foot = baseRule(await sheet(), ".energy-total-card.live-stat .stat-foot small");
+  assert(/white-space:\s*normal/.test(foot || "") && /overflow-wrap:\s*anywhere/.test(foot), "the name ends in … where it could wrap");
+});
+
+test("words keep off the coloured line beside them", async () => {
+  const css = bare(await sheet());
+  const card = baseRule(css, '.setting-card[style*="border-left"]');
+  assert(card && Number(/padding:\s*\d+px \d+\w* \d+px (\d+)px/.exec(card)?.[1]) >= 8, "the water-change status words touch the line");
+  // .warning is also the yellow button's class, which draws a box round the alert-history row.
+  const row = baseRule(css, ".activity-item.warning");
+  assert(row && Number(/padding:\s*\d+px (\d+)px/.exec(row)?.[1]) >= 8, "the words of a warning row touch its box");
+});
+
+test("every button that confirms has a style of its own", async () => {
+  const { readFileSync } = await import("node:fs");
+  const source = readFileSync(new URL("../custom_components/openreef/frontend/openreef-panel.js", import.meta.url), "utf8");
+  const confirms = [...source.matchAll(/<button\b[^>]*data-action="[\w-]*confirm[\w-]*"[^>]*>/g)].map((m) => m[0]);
+  assert(confirms.length >= 3, "the confirm buttons were not found");
+  for (const button of confirms) assert(/class="[^"]+"/.test(button), `${button.slice(0, 90)} is the browser's own grey button`);
+});
+
 // --- the strips: clock, home bar, cutout ----------------------------------
 //
 // The second phone pass. On an iPhone 15 Pro Max the clock strip is 59px and

@@ -30813,7 +30813,7 @@ const rigSteps = [
             <button class="secondary compact-button" ${disabled} data-action="heater-reset" data-response="settings_changed" data-id="${e(id)}">Thermostat / probe changed</button>
             ${item.issue ? `<button class="secondary compact-button" ${disabled} data-action="heater-respond" data-response="acknowledge" data-id="${e(id)}">Nothing changed — keep monitoring</button>` : ""}
           </div></details>
-          ${reset ? `<div class="notice"><p>${reset.action === "replaced" ? "Start learning the replacement heater? Heating patterns will be relearned; identified cooling patterns remain." : "Start a new temperature-response reference for the changed settings? Identified power patterns remain."} The previous reference is retained.</p><div class="button-row"><button ${disabled} data-action="heater-reset-confirm">Start new learning period</button><button class="secondary" data-action="heater-reset-cancel">Cancel</button></div></div>` : ""}
+          ${reset ? `<div class="notice"><p>${reset.action === "replaced" ? "Start learning the replacement heater? Heating patterns will be relearned; identified cooling patterns remain." : "Start a new temperature-response reference for the changed settings? Identified power patterns remain."} The previous reference is retained.</p><div class="button-row"><button class="primary" ${disabled} data-action="heater-reset-confirm">Start new learning period</button><button class="secondary" data-action="heater-reset-cancel">Cancel</button></div></div>` : ""}
         </article>`;
       }).join("")}</div>`;
   }
@@ -38492,6 +38492,8 @@ ${parts.buttons}
         .activity-list { display: grid; gap: 8px; }
         .activity-item { display: grid; grid-template-columns: minmax(130px, .22fr) 1fr; gap: 12px; align-items: center; border-top: 1px solid #223447; padding: 10px 0; }
         .activity-item:first-child { border-top: 0; }
+        .activity-item.warning { padding: 10px 12px; }
+        .setting-card[style*="border-left"] { padding: 4px 0 4px 12px; }
         .activity-item span { color: #8da2ba; font-size: 12px; font-weight: 800; }
         .activity-item strong { color: #dcecff; overflow-wrap: anywhere; }
         .activity-item.control strong { color: #bbf7d0; }
@@ -38793,6 +38795,7 @@ ${parts.buttons}
         .trend-hint { position: absolute; top: 14px; right: 14px; border: 1px solid #294055; border-radius: 999px; padding: 4px 9px; color: #a7f3d0; background: #0b2b24; font-size: 12px; font-weight: 800; }
         .energy-total-card { align-content: start; grid-template-columns: minmax(0, 1fr); }
         .energy-total-card > small { overflow-wrap: anywhere; }
+        .energy-total-card.live-stat .stat-foot small { white-space: normal; overflow-wrap: anywhere; }
         .device-energy-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
         /* A plug's own name can be one long word with nowhere to break. */
         .card-head > div:first-child { min-width: 0; overflow-wrap: anywhere; }
