@@ -719,4 +719,14 @@ test("a switch that is on keeps its knob off its word", async () => {
   assert(!/(?:control|arm)-switch\.on (?:span|strong)[^{]*\{[^}]*translate/.test(css), "a set distance puts the knob on the word");
 });
 
+test("a tablet keeps a heading and its buttons side by side", async () => {
+  // The tier for 900px and under stacks them in a stretched column: every pill became a bar.
+  const css = await sheet();
+  const tablet = stretches(css).filter((b) => !b.query || b.query === NOT_A_PHONE || Number(/^\(max-width: (\d+)px\)$/.exec(b.query)?.[1]) >= 800).flatMap((b) => rules(b.body));
+  for (const selector of [".topbar", ".section-head", ".card-head", ".settings-section-head"]) {
+    const last = tablet.filter((r) => r.selectors.includes(selector) && /flex-direction:/.test(r.body)).at(-1);
+    assert(/flex-direction:\s*row/.test(last?.body || ""), `${selector} stacks at 800px`);
+  }
+});
+
 await runTests();

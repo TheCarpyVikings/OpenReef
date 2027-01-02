@@ -39945,6 +39945,19 @@ ${parts.buttons}
           .mode-editors .mode-name-grid, .mode-editors .mode-timer-card { display: flex; flex-wrap: wrap; }
           .mode-editors :is(.mode-name-grid, .mode-timer-card) > * { flex: 1 1 260px; min-width: 0; }
           .mode-editors :is(.mode-name-grid, .mode-timer-card) > :first-child { flex: .45 1 160px; }
+          /* A heading and its buttons stay side by side. The 900px tier puts
+             them in a stretched column, which a phone undoes for itself, and
+             on a tablet made a bar of every pill and every small button. */
+          .topbar, .mode-confirm-row, .mode-strip { flex-direction: row; align-items: center; }
+          .section-head, .card-head, .settings-section-head, .health-insight-head, .health-insight-row { flex-direction: row; align-items: flex-start; }
+          /* The words take what the buttons leave, and not the other way
+             round: a button broke over two lines beside half a line of nothing. */
+          .section-head > div:first-child:not(:last-child) { flex: 1 1 240px; }
+          .section-head > :is(button, .pill, .actions, .button-row, .settings-toolbar) { flex: 0 1 auto; }
+          .section-head > :is(button, .pill) { flex-shrink: 0; white-space: nowrap; }
+          .section-head:has(> .quick-add) { flex-wrap: wrap; }
+          /* A button or a pill in a column is as wide as its words. */
+          :is(.page, .modal) :is(button, label).secondary:not(.feed-overview-portion), :is(.page, .modal) :is(.primary, .danger-text, .pill) { justify-self: start; }
           /* Centred while it fits; a wall taller than the screen starts at its
              top, or what is above it could never be scrolled to. */
           .pulse-wall { align-content: safe center; }
