@@ -79,15 +79,25 @@ scripts/demo-ha/down.sh                    # remove containers, network, volume 
 ### Phone run-through
 `scripts/demo-ha/phone-run` opens every page, Settings section, window and Present face on eight
 phones in the demo and measures each one. It prints what is hidden under the phone's strips, cut
-off, too small to press or stuck, and exits with an error if anything is. Run it before a release
-that changes the panel's layout.
+off, too small to press or stuck, and exits with an error if anything is. `--screen` does the same
+on everything bigger than a phone. Run both before a release that changes the panel's layout.
 ```bash
 scripts/demo-ha/up.sh
 scripts/demo-ha/phone-run                                 # the eight phones
 scripts/demo-ha/phone-run --phone iphone-15-pro-max       # one phone; --list names them all
 scripts/demo-ha/phone-run --page present --shots /tmp/p   # one page, with pictures
 scripts/demo-ha/phone-run --phone all                     # also sideways, Safari, keyboard up, larger text
+
+# tablets, laptops, monitors and a half-width window, with Home Assistant's menu open and closed
+scripts/demo-ha/phone-run --screen all --jobs 3           # --list names them
+scripts/demo-ha/phone-run --screen ipad-mini,laptop-1280-menu --mode dark
+scripts/demo-ha/phone-run --screen desktop-2560 --page page:energy --shots /tmp/p --whole
 ```
+- `--screen` looks for what it looks for on a phone, and for what only a wide screen does: lines too
+  long to read and one short thing stretched across the page. Finger sizes count on the touch
+  screens only. `--mode` is what Home Assistant and the computer are set to, light unless you say
+  so. `--whole` takes pictures of a page from top to bottom. Look at them: a script misses what
+  only looks bad.
 - It gives the panel a made-up tank and answers the panel's requests in the browser. It refuses
   any address but the demo's.
 - The made-up tank has long names on purpose: a smart plug's own name can be one word of 50

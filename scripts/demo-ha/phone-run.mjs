@@ -1,16 +1,24 @@
 #!/usr/bin/env node
 // The phone run-through: open everything an owner can open in OpenReef, on a set of phones, and
-// measure what is hidden, cut off, overlapping, too small to press, stuck or zooming.
+// measure what is hidden, cut off, overlapping, too small to press, stuck or zooming. The same
+// run does tablets, laptops, monitors and a half-width window with --screen.
 //
 //   scripts/demo-ha/phone-run                      every phone, every page and window
 //   scripts/demo-ha/phone-run --phone iphone-15-pro-max --page present
-//   scripts/demo-ha/phone-run --list               the phones and the list of what gets opened
+//   scripts/demo-ha/phone-run --screen all --jobs 3    every tablet, laptop, monitor and window
+//   scripts/demo-ha/phone-run --list               the phones, the screens and what gets opened
 //
 // Options:
 //   --phone ID[,ID]    only these phones (see --list). "all" adds the sideways, Safari, keyboard-up,
 //                      larger-text and unpadded-container runs.
+//   --screen ID[,ID]   these bigger screens in place of the phones ("all" for every one). A screen
+//                      wide enough for Home Assistant to keep its menu on show is there twice:
+//                      laptop-1280 has that menu as its strip of icons, laptop-1280-menu has it open
+//                      and laptop-1280-menu-hidden has it set to hidden.
+//   --mode light|dark  what Home Assistant and the computer are set to (default light)
 //   --page TEXT[,TEXT] only what is opened whose id contains TEXT
 //   --shots DIR        save a picture of each, with the phone's strips drawn over it
+//   --whole            with --shots, picture the whole length of a page and not its first screen
 //   --out FILE         write every finding as JSON
 //   --panel-from REV   serve the panel as it was at a git revision (for before and after)
 //   --short-names      keep the recorded tank's short names. Without it every plug and sensor has
@@ -36,7 +44,7 @@ const REPO = path.resolve(HERE, "../..");
 // Playwright is not a dependency of this repo. It comes from the proof skill that AGENTS.md
 // already uses for screenshots, or from PLAYWRIGHT_FROM (a folder with node_modules/playwright).
 const playwrightHome = process.env.PLAYWRIGHT_FROM || path.join(os.homedir(), ".claude/skills/proof");
-const { chromium, webkit } = createRequire(path.join(playwrightHome, "/"))("playwright");
+const { chromium, webkit, firefox } = createRequire(path.join(playwrightHome, "/"))("playwright");
 
 const IOS_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Home Assistant/2026.12.1 (io.robbie.HomeAssistant; build:2026.1300; iOS 18.5.0)";
 const SAFARI_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1";
@@ -79,6 +87,33 @@ export const PHONES = [
   { id: "iphone-15-pro-max-large-text", name: "iPhone 15 Pro Max, text 20% larger", engine: "webkit", w: 430, h: 932, dpr: 3, ua: IOS_UA, extra: true,
     strips: { top: 59, bottom: 34 }, cutout: island(11), textScale: 1.2 },
 ];
+
+// Everything that is not a phone. Home Assistant keeps its menu on show above 870px: 56px of icons,
+// or 256px when it is open. Those widths come off OpenReef's own, so each such screen is run both
+// ways. One is also run with the menu set to hidden, where OpenReef draws a button for it. iPad strips: useyourloaf.com "iPad Screen Sizes". A tablet on a wall runs a browser that
+// fills the screen, with no strips.
+const IPAD_UA = IOS_UA.replace("iPhone; CPU iPhone OS", "iPad; CPU OS");
+const MENU_ON_SHOW = 870;
+const IPAD = { engine: "webkit", dpr: 2, ua: IPAD_UA, touch: true, strips: { top: 24, bottom: 20 } };
+const WALL = { engine: "chromium", dpr: 1, touch: true, strips: {} };
+const MOUSE = { engine: "chromium", dpr: 1, strips: {} };
+export const SCREENS = [
+  { ...IPAD, id: "ipad-mini", name: "iPad mini", w: 744, h: 1133 },
+  { ...IPAD, id: "ipad-mini-sideways", name: "iPad mini, sideways", w: 1133, h: 744 },
+  { ...IPAD, id: "ipad-pro-12", name: "iPad Pro 12.9 inch", w: 1024, h: 1366 },
+  { ...IPAD, id: "ipad-pro-12-sideways", name: "iPad Pro 12.9 inch, sideways", w: 1366, h: 1024 },
+  { ...WALL, id: "wall-tablet", name: "Wall tablet", w: 1280, h: 800 },
+  { ...WALL, id: "wall-tablet-upright", name: "Wall tablet, upright", w: 800, h: 1280 },
+  { ...MOUSE, id: "laptop-1280", name: "Small laptop 1280x720", w: 1280, h: 720 },
+  { ...MOUSE, id: "laptop-1366", name: "Small laptop 1366x768", w: 1366, h: 768 },
+  { ...MOUSE, id: "desktop-1920", name: "Desktop 1920x1080", w: 1920, h: 1080 },
+  { ...MOUSE, id: "desktop-2560", name: "Desktop 2560x1440", w: 2560, h: 1440 },
+  { ...MOUSE, id: "half-window", name: "Half-width window", engine: "firefox", w: 960, h: 1080 },
+].flatMap((s) => [
+  { ...s, screen: true },
+  ...(s.w > MENU_ON_SHOW ? [{ ...s, screen: true, menu: "docked", id: `${s.id}-menu`, name: `${s.name}, Home Assistant's menu open` }] : []),
+  ...(s.id === "laptop-1280" ? [{ ...s, screen: true, menu: "always_hidden", id: `${s.id}-menu-hidden`, name: `${s.name}, Home Assistant's menu set to hidden` }] : []),
+]);
 const DESKTOPS = [
   { id: "desktop-1280", name: "Computer 1280x800", engine: "chromium", w: 1280, h: 800, dpr: 1, desktop: true, strips: {} },
   { id: "desktop-1920", name: "Computer 1920x1080", engine: "chromium", w: 1920, h: 1080, dpr: 1, desktop: true, strips: {} },
@@ -86,12 +121,15 @@ const DESKTOPS = [
 ];
 
 // ---- arguments ---------------------------------------------------------------------------------
-const args = { phone: null, page: null, shots: null, out: null, panelFrom: null, desktop: false, jobs: 2, list: false, shortNames: false, keyboard: true };
+const args = { phone: null, screen: null, mode: "light", whole: false, page: null, shots: null, out: null, panelFrom: null, desktop: false, jobs: 2, list: false, shortNames: false, keyboard: true };
 const argv = process.argv.slice(2);
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
   const value = () => { if (i + 1 >= argv.length) die(`${a} needs a value`); return argv[++i]; };
   if (a === "--phone") args.phone = value().split(",");
+  else if (a === "--screen") args.screen = value().split(",");
+  else if (a === "--mode") { args.mode = value(); if (!/^(light|dark)$/.test(args.mode)) die("--mode is light or dark"); }
+  else if (a === "--whole") args.whole = true;
   else if (a === "--page") args.page = value().split(",");
   else if (a === "--shots") args.shots = path.resolve(value());
   else if (a === "--out") args.out = path.resolve(value());
@@ -116,10 +154,18 @@ if (args.phone && !args.phone.includes("all")) {
   phones = phones.filter((p) => args.phone.includes(p.id));
   if (!phones.length) die(`no such phone: ${args.phone.join(", ")} (see --list)`);
 }
+if (args.screen) {
+  const unknown = args.screen.filter((id) => id !== "all" && !SCREENS.some((s) => s.id === id));
+  if (unknown.length) die(`no such screen: ${unknown.join(", ")} (see --list)`);
+  const screens = args.screen.includes("all") ? SCREENS : SCREENS.filter((s) => args.screen.includes(s.id));
+  phones = args.phone ? [...phones, ...screens] : screens;
+}
 
 if (args.list) {
   console.log("Phones:");
   for (const p of PHONES) console.log(`  ${p.id.padEnd(30)} ${p.name}, ${p.w}x${p.h}, strips ${JSON.stringify(p.strips)}`);
+  console.log("\nScreens (--screen):");
+  for (const p of SCREENS) console.log(`  ${p.id.padEnd(30)} ${p.name}, ${p.w}x${p.h}, ${p.engine}, ${p.touch ? "touch" : "mouse"}`);
   console.log(`\nWhat is opened (${SURFACES.length}), and where an owner opens it from:`);
   for (const s of SURFACES) console.log(`  ${s.id.padEnd(34)} ${s.from}`);
   process.exit(0);
@@ -130,16 +176,16 @@ if (!surfaces.length) die(`nothing to open matches ${args.page}`);
 // ---- the demo, and nothing else ----------------------------------------------------------------
 const { base, port, clientId } = demoBase();
 const tokens = await login();
-const storageState = {
+const storageState = (phone) => ({
   cookies: [],
   origins: [{ origin: base, localStorage: [
     { name: "hassTokens", value: JSON.stringify({ access_token: tokens.access_token, token_type: tokens.token_type,
       expires_in: tokens.expires_in, refresh_token: tokens.refresh_token, clientId, hassUrl: base,
       expires: Date.now() + tokens.expires_in * 1000 }) },
     { name: "selectedLanguage", value: JSON.stringify("en") },
-    { name: "dockedSidebar", value: JSON.stringify("auto") },
+    { name: "dockedSidebar", value: JSON.stringify(phone.menu || "auto") },
   ] }],
-};
+});
 const recorded = madeUp(JSON.parse(fs.readFileSync(path.join(REPO, "site/public/demo/fixtures.json"), "utf8")));
 const fixtures = args.shortNames ? recorded : longNames(recorded);
 const pageScript = fs.readFileSync(path.join(HERE, "phone-run-page.js"), "utf8");
@@ -154,15 +200,17 @@ if (args.panelFrom) {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function openPhone(phone) {
-  const engine = phone.engine === "webkit" ? webkit : chromium;
-  const browser = await engine.launch();
+  const engine = { webkit, chromium, firefox }[phone.engine];
+  // A computer has scroll bars, which the test browser otherwise leaves out.
+  const browser = await engine.launch(phone.engine === "chromium" && phone.screen && !phone.touch ? { ignoreDefaultArgs: ["--hide-scrollbars"] } : {});
   const context = await browser.newContext({
     viewport: { width: phone.w, height: phone.h },
     deviceScaleFactor: phone.dpr,
-    isMobile: !phone.desktop,
-    hasTouch: !phone.desktop || Boolean(phone.touch),
+    ...(phone.engine === "firefox" ? {} : { isMobile: phone.screen ? Boolean(phone.touch) : !phone.desktop }),
+    hasTouch: phone.screen ? Boolean(phone.touch) : !phone.desktop || Boolean(phone.touch),
     userAgent: phone.ua,
-    storageState,
+    storageState: storageState(phone),
+    colorScheme: args.mode,
     reducedMotion: "reduce",
     serviceWorkers: "block",
   });
@@ -184,7 +232,7 @@ async function openPhone(phone) {
   const problems = [];
   page.on("pageerror", (err) => problems.push(String(err?.message || err?.stack || JSON.stringify(err) || err).slice(0, 200)));
   // Only Chromium can be handed a real finger, through its debugging protocol.
-  const finger = phone.engine === "chromium" && !phone.desktop ? await context.newCDPSession(page) : null;
+  const finger = phone.engine === "chromium" && !phone.desktop && (!phone.screen || phone.touch) ? await context.newCDPSession(page) : null;
   return { browser, context, page, problems, finger };
 }
 
@@ -288,9 +336,12 @@ async function dragMovesPageBehind(page, finger, phone) {
   return moved;
 }
 
-async function shoot(page, phone, file) {
-  await page.evaluate((cutout) => window.__orRun.drawStrips(cutout), phone.cutout || "");
-  await page.screenshot({ path: file, animations: "disabled", caret: "hide" });
+async function shoot(page, phone, file, whole = false) {
+  // A picture of a whole page is the page alone: the strips belong to the first screen of it.
+  if (!whole) await page.evaluate((cutout) => window.__orRun.drawStrips(cutout), phone.cutout || "");
+  // No browser here draws a picture taller than 32767 dots; a page that long is shown from its top.
+  const fits = whole && await page.evaluate((dpr) => document.scrollingElement.scrollHeight * dpr < 32000, phone.dpr);
+  await page.screenshot({ path: file, animations: "disabled", caret: "hide", fullPage: fits });
   await page.evaluate(() => window.__orRun.clearStrips());
 }
 
@@ -316,11 +367,12 @@ async function runPhone(phone) {
         // The test browsers have no text-size setting, so grow every piece of text by hand.
         if (phone.textScale) await page.evaluate((scale) => window.__orRun.growText(scale), phone.textScale);
         if (!phone.desktop) {
-          let res = await page.evaluate(() => window.__orRun.audit());
+          const how = { screen: Boolean(phone.screen), touch: !phone.screen || Boolean(phone.touch) };
+          let res = await page.evaluate((opts) => window.__orRun.audit(opts), how);
           // A card that is still fading in has nothing to press yet, and on a busy computer that takes a while.
           for (let wait = 0; wait < 6 && res.layer !== "page" && !res.closers.length; wait++) {
             await sleep(700);
-            res = await page.evaluate(() => window.__orRun.audit());
+            res = await page.evaluate((opts) => window.__orRun.audit(opts), how);
           }
           entry.layer = res.layer; entry.closers = res.closers; entry.findings = res.findings;
           if (s.layer && res.layer !== s.layer) {
@@ -336,8 +388,9 @@ async function runPhone(phone) {
           fs.mkdirSync(dir, { recursive: true });
           const name = s.id.replace(/[^a-z0-9]+/gi, "-");
           await page.evaluate(() => window.__orRun.scrollTo(0));
-          await shoot(page, phone, path.join(dir, `${name}.png`));
-          if (s.shootEnd) {
+          const whole = args.whole && s.layer === "page";
+          await shoot(page, phone, path.join(dir, `${name}.png`), whole);
+          if (s.shootEnd && !whole) {
             await page.evaluate(() => window.__orRun.scrollTo(1));
             await shoot(page, phone, path.join(dir, `${name}--end.png`));
           }
@@ -348,11 +401,22 @@ async function runPhone(phone) {
       results.push(entry);
     }
     void made;
+    // Press the button for Home Assistant's menu, as an owner would, and see the menu open.
+    if (!phone.desktop && surfaces.some((s) => s.layer === "page") && await page.evaluate(() => window.__orRun.menuHidden())) {
+      const entry = { surface: "(Home Assistant's menu)", findings: [] };
+      await reset(page);
+      await page.evaluate(() => window.__orRun.press("[data-action='ha-menu']"));
+      const opened = await page.waitForFunction(() => window.__orRun.menuOpen(), null, { timeout: 4000 }).then(() => true, () => false);
+      if (!opened) entry.findings.push({ check: "wayout", level: "error", what: "pressing it does not open Home Assistant's menu", el: "" });
+      else if (args.shots) { await sleep(400); await shoot(page, phone, path.join(args.shots, phone.id, "home-assistant-menu.png")); }
+      results.push(entry);
+    }
     // The way out is the same answer on every page: say it once.
     const wayout = results.filter((r) => r.findings.some((f) => f.check === "wayout"));
     if (wayout.length) {
+      const said = wayout.flatMap((r) => r.findings.filter((f) => f.check === "wayout"));
       for (const r of wayout) r.findings = r.findings.filter((f) => f.check !== "wayout");
-      results.push({ surface: `${wayout.length} of ${results.filter((r) => r.layer === "page").length} pages`, findings: [{ check: "wayout", level: "error", what: "no button on the page opens Home Assistant's own menu", el: "" }] });
+      results.push({ surface: `${wayout.length} of ${results.filter((r) => r.layer === "page").length} pages`, findings: said.filter((f, i) => said.findIndex((g) => g.what === f.what) === i) });
     }
   } finally {
     await browser.close();
@@ -404,11 +468,11 @@ if (!args.desktop) {
     if (!part.length) continue;
     console.log(`\n${level === "error" ? "WRONG" : level === "note" ? "Worth a look (does not fail the run)" : "Known and accepted"} (${part.length})`);
     for (const g of part) {
-      const who = g.phones.length === done.length ? "every phone" : g.phones.join(", ");
+      const who = g.phones.length === done.length ? (args.screen ? "every one" : "every phone") : g.phones.join(", ");
       console.log(`  [${g.check}] ${g.surface}: ${g.el ? g.el + " — " : ""}${g.what}${g.extra ? ` (${g.extra})` : ""}${g.why ? `  — accepted: ${g.why}` : ""}\n      on ${who}`);
     }
   }
-  console.log(`\n${done.length} phone(s), ${surfaces.length} opened on each: ${errors} wrong, ${notes} worth a look.`);
+  console.log(`\n${done.length} ${args.screen ? "screen" : "phone"}(s), ${surfaces.length} opened on each: ${errors} wrong, ${notes} worth a look.`);
   for (const d of done) if (d.problems.length) console.log(`  page errors on ${d.phone.id}: ${[...new Set(d.problems)].slice(0, 3).join(" | ")}`);
 }
 process.exit(errors ? 1 : 0);

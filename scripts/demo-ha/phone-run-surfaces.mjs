@@ -242,10 +242,7 @@ export const SURFACES = [
 
 // Findings that are known and accepted, each with its reason. Keep this short: a rule here is
 // something the run-through will stop telling you about.
-export const ALLOWED = [
-  { check: "wayout", why: "OpenReef draws no button for Home Assistant's own menu. Adding one is a new control, "
-    + "which the layout pass that wrote this run-through was not free to do. Take this line out when the button exists." },
-];
+export const ALLOWED = [];
 
 /**
  * Data the recorded tank does not have, made up here: two cameras, a clip, a feed session and

@@ -110,6 +110,58 @@ test("a missing tab strip never throws", async () => {
   panel._keepActiveTabInView();  // no active chip yet
 });
 
+// --- Home Assistant's own menu --------------------------------------------
+
+test("a button opens Home Assistant's menu, only when Home Assistant shows none", async () => {
+  const panel = await makePanel({});
+  let there = null;
+  panel.toggleAttribute = (name, on) => { assertEqual(name, "data-ha-menu", "the attribute the sheet reads"); there = on; };
+  const shown = (narrow, hass) => { panel._hass = { dockedSidebar: "auto", ...hass }; panel.narrow = narrow; return there; };
+  assertEqual(shown(true, {}), true, "on a phone Home Assistant hides its menu, and this is the way to it");
+  assertEqual(shown(false, {}), false, "its menu is on show as a strip of icons");
+  assertEqual(shown(false, { dockedSidebar: "docked" }), false, "its menu is on show");
+  assertEqual(shown(false, { dockedSidebar: "always_hidden" }), true, "a computer whose owner has hidden the menu");
+  assertEqual(shown(true, { kioskMode: true }), false, "a kiosk has no menu to open");
+  assertEqual(shown(true, { auth: { external: { config: { hasSidebar: true } } } }), false, "the app around it has a menu of its own");
+  // A change of Home Assistant's own setting arrives with hass, not with narrow.
+  panel._narrow = false; panel._config = null;
+  panel._subscribeConfigEvents = panel._renderLoading = panel._loadConfig = () => {};
+  panel.hass = { dockedSidebar: "always_hidden" };
+  assertEqual(there, true, "the menu was hidden while OpenReef was open");
+});
+
+test("the menu button is on every page, asks Home Assistant to open its menu, and keeps its corner", async () => {
+  const panel = await makePanel({});
+  assert(/<nav class="tabs">\s*<button class="ha-menu" data-action="ha-menu" aria-label=/.test(panel._tabs()), "it comes first in the row of page buttons, which every page has");
+  const root = { innerHTML: "", addEventListener(type, fn) { if (type === "click") this.click = fn; } };
+  panel.shadowRoot = root;
+  panel._renderLoading();
+  assert(root.innerHTML.includes('data-action="ha-menu"'), "a page that is stuck loading needs the way out most");
+  const sent = [];
+  panel._eventsAttached = false;
+  panel.addEventListener = () => {};
+  panel.dispatchEvent = (event) => sent.push(event);
+  panel._attachEvents();
+  const button = { dataset: { action: "ha-menu" }, closest: () => button, matches: () => false };
+  await root.click({ target: button, preventDefault() {}, stopPropagation() {} });
+  assertEqual(sent.length, 1, "one press, one event");
+  assertEqual(sent[0].type, "hass-toggle-menu", "what Home Assistant listens for, 2026.2 to 2026.12");
+  assert(sent[0].bubbles && sent[0].composed, "it has to leave the panel's shadow root to be heard");
+
+  const css = bare(await sheet());
+  assert(/display:\s*none/.test(baseRule(css, ".ha-menu") || ""), "hidden unless it is wanted");
+  const box = baseRule(css, ":host([data-ha-menu]) .ha-menu");
+  assert(px(box, "width") >= 44 && px(box, "height") >= 44, "a finger needs 44px");
+  const rail = lastPhoneRule(css, ":host([data-ha-menu]) .tabs .ha-menu", "position");
+  assert(/position:\s*sticky;\s*left:/.test(rail?.body || ""), "the page buttons slide sideways on a phone, and it must not go with them");
+  // Centred in what the pinned button leaves: 900 - 48 - (400 - 48 - 100) / 2
+  const strip = { scrollWidth: 1500, clientWidth: 400, scrollLeft: 0,
+    querySelector: (sel) => (sel === ".ha-menu" ? { offsetWidth: 48 } : { offsetLeft: 900, offsetWidth: 100 }) };
+  panel.shadowRoot = { querySelector: () => strip };
+  panel._keepActiveTabInView();
+  assertEqual(strip.scrollLeft, 726, "the active page button must not sit under the menu button");
+});
+
 // --- settings sections -----------------------------------------------------
 
 function withViewport(matches, fn) {
@@ -269,6 +321,29 @@ test("a long entity id stays inside the energy total card", async () => {
     "the cost-source line must wrap an id that has no spaces");
 });
 
+test("the energy total card shows the whole of a sensor's name", async () => {
+  // Every other reading's foot is one line with "…". That rule comes later in the sheet, so this one names both classes to win.
+  const foot = baseRule(await sheet(), ".energy-total-card.live-stat .stat-foot small");
+  assert(/white-space:\s*normal/.test(foot || "") && /overflow-wrap:\s*anywhere/.test(foot), "the name ends in … where it could wrap");
+});
+
+test("words keep off the coloured line beside them", async () => {
+  const css = bare(await sheet());
+  const card = baseRule(css, '.setting-card[style*="border-left"]');
+  assert(card && Number(/padding:\s*\d+px \d+\w* \d+px (\d+)px/.exec(card)?.[1]) >= 8, "the water-change status words touch the line");
+  // .warning is also the yellow button's class, which draws a box round the alert-history row.
+  const row = baseRule(css, ".activity-item.warning");
+  assert(row && Number(/padding:\s*\d+px (\d+)px/.exec(row)?.[1]) >= 8, "the words of a warning row touch its box");
+});
+
+test("every button that confirms has a style of its own", async () => {
+  const { readFileSync } = await import("node:fs");
+  const source = readFileSync(new URL("../custom_components/openreef/frontend/openreef-panel.js", import.meta.url), "utf8");
+  const confirms = [...source.matchAll(/<button\b[^>]*data-action="[\w-]*confirm[\w-]*"[^>]*>/g)].map((m) => m[0]);
+  assert(confirms.length >= 3, "the confirm buttons were not found");
+  for (const button of confirms) assert(/class="[^"]+"/.test(button), `${button.slice(0, 90)} is the browser's own grey button`);
+});
+
 // --- the strips: clock, home bar, cutout ----------------------------------
 //
 // The second phone pass. On an iPhone 15 Pro Max the clock strip is 59px and
@@ -292,8 +367,26 @@ function rules(css) {
   return out;
 }
 const rulesFor = (css, selector) => rules(css).filter((r) => r.selectors.includes(selector));
-/** Rules inside the phone tiers only, in sheet order. */
-const phoneRules = (css) => tiersUpTo(bare(css), 700).flatMap((b) => rules(b.body).map((r) => ({ ...r, query: b.query })));
+/** The sheet in order, as stretches outside any @media (query "") and the blocks between them. */
+function stretches(css) {
+  const out = [];
+  let rest = bare(css);
+  for (const block of mediaBlocks(rest)) {
+    const at = rest.indexOf(`@media ${block.query}`);
+    out.push({ query: "", body: rest.slice(0, at) }, block);
+    rest = rest.slice(rest.indexOf(block.body, at) + block.body.length + 1);
+  }
+  return [...out, { query: "", body: rest }];
+}
+/** Every rule an upright phone reads, in sheet order: those for every screen, the tablet tiers and the phone's own. */
+const phoneRules = (css) => stretches(css).filter((b) => !b.query || /^\(max-width: \d+px\)$/.test(b.query) || tiersUpTo(`@media ${b.query} {${b.body}}`, 700).length)
+  .flatMap((b) => rules(b.body).map((r) => ({ ...r, query: b.query })));
+/** Every rule a tablet or a computer reads, whatever its width: those for every screen, and the block at the end. */
+const NOT_A_PHONE = "(min-width: 1001px), (min-width: 701px) and (min-height: 451px), (min-width: 701px) and (pointer: fine)";
+const bigRules = (css) => stretches(css).filter((b) => !b.query || b.query === NOT_A_PHONE)
+  .flatMap((b) => rules(b.body).map((r) => ({ ...r, query: b.query })));
+const lastBigRule = (css, selector, property) => bigRules(css)
+  .filter((r) => r.selectors.includes(selector) && new RegExp(`(?<![-\\w])${property}:`).test(r.body)).pop();
 const lastPhoneRule = (css, selector, property) => phoneRules(css)
   .filter((r) => r.selectors.includes(selector) && new RegExp(`(?<![-\\w])${property}:`).test(r.body)).pop();
 const px = (body, property) => {
@@ -362,7 +455,8 @@ test("every full-screen layer and window leaves room for the strips", async () =
 
 test("a pinned bar stops under the clock strip, in every tier", async () => {
   const css = await sheet();
-  const bars = [".notice.dirty-bar", ".settings-jump", ".settings-save", ".sticky-save-warning", ".maint-notice", ".tabs"];
+  const bars = [".notice.dirty-bar", ".settings-pinned", ".settings-save", ".sticky-save-warning", ".maint-notice", ".tabs",
+    ":host([data-ha-menu]) .tabs .ha-menu"]; // held at the left of the page buttons, which pin themselves
   const sticky = [...new Set(rules(css).filter((r) => /position:\s*sticky/.test(r.body)).flatMap((r) => r.selectors))].sort();
   assertEqual(sticky.join(" "), [...bars].sort().join(" "), "a new pinned bar: add it here and give its top the strip");
   for (const rule of rules(css)) {
@@ -376,11 +470,40 @@ test("a pinned bar stops under the clock strip, in every tier", async () => {
     assert(top && Number(top[1]) >= 58, `${bar} pins behind the nav rail on a phone`);
   }
   // The jump row does not pin on a phone, and what it jumps to lands below the strip and the rail.
-  assert(/position:\s*static/.test(lastPhoneRule(css, ".settings-jump", "position")?.body || ""), "the Settings jump row must scroll with the page on a phone");
+  assert(/display:\s*contents/.test(lastPhoneRule(css, ".settings-pinned", "display")?.body || ""), "the Settings jump row must scroll with the page on a phone");
   for (const target of [".settings-group", ".settings-section"]) {
     const margin = /scroll-margin-top:\s*calc\((\d+)px \+ var\(--or-safe-top\)\)/.exec(lastPhoneRule(css, target, "scroll-margin-top")?.body || "");
     assert(margin && Number(margin[1]) >= 58, `${target} is scrolled to behind the strip and the rail on a phone`);
   }
+});
+
+test("up to 1024px a bar that pins stops under the row of page buttons, not behind it", async () => {
+  // On a tablet the jump row, the unsaved bar and the maintenance note all pinned at the top edge,
+  // where the page buttons are pinned already and lie over them.
+  const rail = tiersUpTo(bare(await sheet()), 1024).filter((b) => b.query === "(max-width: 1024px)").flatMap((b) => rules(b.body));
+  const pad = /padding:\s*(\d+)px [^;]*?(\d+)px;/.exec(rail.find((r) => r.selectors.includes(".tabs") && /position:\s*sticky/.test(r.body)).body);
+  const tall = Number(pad[1]) + px(rail.find((r) => r.selectors.includes(".tabs button")).body, "min-height") + Number(pad[2]);
+  for (const bar of [".notice.dirty-bar", ".settings-pinned", ".settings-save", ".maint-notice"]) {
+    const top = /(?<![-\w])top:\s*calc\((\d+)px \+ var\(--or-safe-top\)\)/.exec(rail.filter((r) => r.selectors.includes(bar)).pop()?.body || "");
+    assert(top && Number(top[1]) >= tall, `${bar} pins at ${top?.[1]}px on a tablet, behind page buttons ${tall}px tall`);
+  }
+  for (const target of [".settings-group", ".settings-section"]) {
+    const margin = /scroll-margin-top:\s*calc\((\d+)px/.exec(rail.find((r) => r.selectors.includes(target))?.body || "");
+    assert(margin && Number(margin[1]) >= tall + 44, `${target} is scrolled to behind the page buttons and the jump row`);
+  }
+});
+
+test("the note that says there are changes carries the Save, and never covers the jump row", async () => {
+  const panel = await makePanel({});
+  panel._settingsGroups = () => [{ id: "home", icon: "", label: "Home", sections: () => [] }];
+  panel._configDirty = true;
+  const html = panel._settings();
+  const note = /<div class="[^"]*sticky-save-warning[^"]*">[\s\S]*?<\/div>/.exec(html)?.[0] || "";
+  assert(/<button class="primary[^"]*" data-action="save"/.test(note), "the Save in the heading scrolls away while the note stays");
+  const pinned = html.slice(html.indexOf('<div class="settings-pinned">'), html.indexOf("settings-group"));
+  assert(pinned.includes("sticky-save-warning") && pinned.includes("settings-jump"), "two bars that pin on their own lie over each other");
+  panel._configDirty = false;
+  assert(!panel._settings().includes("sticky-save-warning"), "nothing to save, nothing to say");
 });
 
 test("the page adds only the room its container has not kept", async () => {
@@ -434,6 +557,24 @@ test("the page adds only the room its container has not kept", async () => {
   } finally { globalThis.ResizeObserver = realObserver; }
 });
 
+// --- light mode -----------------------------------------------------------
+
+test("the browser is told once that OpenReef is dark", async () => {
+  // With Home Assistant in light mode, Chrome drew a date box's calendar dark on dark and a number
+  // box's arrows white. The feedback window is inside the panel and inherits this.
+  const panel = await makePanel({});
+  const css = bare(panel._styles());
+  assert(/(?<![-\w])color-scheme:\s*dark/.test(baseRule(css, ":host") || ""), "the lists, ticks and scroll bars follow Home Assistant's light mode");
+  const { readFileSync } = await import("node:fs");
+  const source = readFileSync(new URL("../custom_components/openreef/frontend/openreef-panel.js", import.meta.url), "utf8");
+  assertEqual(source.match(/color-scheme:\s*\w+/g).length, 1, "said once, for everything");
+  // Home Assistant's colours for words and lines turn dark in light mode.
+  const host = baseRule(css, ":host");
+  for (const name of new Set([...source.matchAll(/var\((--(?:secondary-text|divider|primary-text|card-background)-color)/g)].map((m) => m[1]))) {
+    assert(host.includes(`${name}:`), `${name} is Home Assistant's, and dark on dark in light mode`);
+  }
+});
+
 // --- fingers and the keyboard ---------------------------------------------
 
 test("close buttons are 44px on a phone, and the Present cross can be seen", async () => {
@@ -454,7 +595,8 @@ test("close buttons are 44px on a phone, and the Present cross can be seen", asy
   assert(tops[1] - tops[0] >= 50 && tops[2] - tops[1] >= 50, "Share and Arrange must stay clear of the 44px cross above them");
   assert(px(rulesFor(css, ".diag-full-close")[0].body, "width") >= 44, "the full-screen diagram's cross is 44px everywhere");
   const beta = await betaSheet();
-  const icon = rulesFor(beta, ".orb-icon");
+  const icon = rules(mediaBlocks(bare(beta)).filter((b) => b.query.startsWith("(max-width: 700px)")).map((b) => b.body).join("")).filter((r) => r.selectors.includes(".orb-icon"));
+  icon.unshift(rulesFor(beta, ".orb-icon")[0]);
   assert(icon.length === 2 && px(icon[1].body, "width") >= 44 && px(icon[1].body, "height") >= 44,
     "the feedback window's cross must be 44px in a phone rule that comes after the base rule, or the base rule wins");
 });
@@ -474,42 +616,58 @@ test("no box is under 16px on a phone, so an iPhone does not zoom into it", asyn
   assert(box.length === 2 && px(box[1].body, "font-size") >= 16, "the feedback window's boxes must be 16px on a phone");
 });
 
-test("a window's rows keep their own height on a phone", async () => {
-  // The window is a grid as tall as the phone. Stretched rows made giant
-  // buttons, and a row that scrolls sideways (a wide table) shrank to nothing.
-  const rule = lastPhoneRule(await sheet(), ".wizard", "align-content");
-  assert(rule && /align-content:\s*start/.test(rule.body), "rows must not stretch to fill a phone-tall window");
-  assert(/grid-auto-rows:\s*max-content/.test(rule.body), "a scrolling row must keep its content's height");
+test("a window's rows keep their own height, on a phone and on a laptop", async () => {
+  // Stretched rows made giant buttons on a phone, and a row that scrolls sideways (a wide table)
+  // shrank to nothing. In a window 660px tall on a laptop the camera picture lay over its buttons.
+  const css = await sheet();
+  for (const last of [lastPhoneRule, lastBigRule]) {
+    const rule = last(css, ".wizard", "align-content");
+    assert(rule && /align-content:\s*start/.test(rule.body), "rows must not stretch to fill a tall window");
+    assert(/grid-auto-rows:\s*max-content/.test(rule.body), "a row must keep its content's height");
+  }
+  assert(/max-height:/.test(lastBigRule(css, ".cam-dialog:not(.cam-dialog-fullscreen) .cam-stage", "max-height")?.body || ""),
+    "a camera picture as tall as the window leaves its buttons below the fold");
+  assert(/grid-template-rows:\s*minmax\(0, 1fr\)/.test(lastBigRule(css, ".cam-stage", "grid-template-rows")?.body || ""),
+    "a camera picture taller than its frame, full screen or not, loses its bottom edge");
 });
 
 test("a finger drag stays on the layer it starts on, and a window is above the feedback button", async () => {
   const css = await sheet();
   const layers = [".modal", ".pulse-root", ".pulse-focus", ".panel.diagram-stage.is-full"];
   for (const layer of layers) {
-    const rule = lastPhoneRule(css, layer, "touch-action");
-    assert(rule && /touch-action:\s*none/.test(rule.body) && /overscroll-behavior:\s*contain/.test(rule.body),
-      `a drag on ${layer} scrolls the page behind it on a phone`);
+    for (const last of [lastPhoneRule, lastBigRule]) {
+      const rule = last(css, layer, "touch-action");
+      assert(rule && /touch-action:\s*none/.test(rule.body) && /overscroll-behavior:\s*contain/.test(rule.body),
+        `a drag on ${layer} scrolls the page behind it`);
+    }
   }
   const beta = await betaSheet();
   const scrim = rulesFor(beta, ".orb-scrim").pop().body;
   assert(/touch-action:\s*none/.test(scrim) && /overscroll-behavior:\s*contain/.test(scrim), "a drag on the feedback window scrolls the page behind it");
   // The round feedback button floats over every page; a window fills a phone and must cover it.
   const fab = Number(/z-index:\s*(\d+)/.exec(rulesFor(beta, ".orb-fab")[0].body)[1]);
-  const modal = Number(/z-index:\s*(\d+)/.exec(lastPhoneRule(css, ".modal", "z-index")?.body || "")?.[1]);
-  assert(modal > fab, `a phone window (z-index ${modal}) must be above the feedback button (${fab}), which otherwise covers its buttons`);
+  const [phoneModal, modal] = [lastPhoneRule, lastBigRule].map((last) => Number(/z-index:\s*(\d+)/.exec(last(css, ".modal", "z-index")?.body || "")?.[1]));
+  assertEqual(phoneModal, modal, "a window sits at one height on every screen");
+  assert(modal > fab, `a window (z-index ${modal}) must be above the feedback button (${fab}), which otherwise covers its buttons`);
   const scrimZ = Number(/z-index:\s*(\d+)/.exec(rulesFor(beta, ".orb-scrim")[0].body)[1]);
   assert(scrimZ > modal, "the feedback window itself must still open above a window");
 });
 
-test("Present's data wall follows its head on a phone", async () => {
+test("Present's data wall follows its head on every screen", async () => {
   // The head grows with a long tank name or an alert; at a fixed distance the wall slid over it.
-  const phone = phoneRules(await sheet());
-  const column = phone.find((r) => r.selectors.includes(".pulse-root:has(> .pulse-wall)") && /flex-direction:\s*column/.test(r.body));
-  assert(column, "no phone rule lays Present out as a column when it has a data wall");
-  const wall = phone.find((r) => r.selectors.includes(".pulse-root:has(> .pulse-wall) > .pulse-wall") && /position:\s*relative/.test(r.body));
-  assert(wall && /inset:\s*auto/.test(wall.body) && /min-height:\s*0/.test(wall.body), "the wall must take the room under the head and scroll inside it");
-  const head = phone.find((r) => r.selectors.includes(".pulse-root:has(> .pulse-wall) > .pulse-head") && /position:\s*relative/.test(r.body));
-  assert(head, "the head must be in the column, so the wall starts under it");
+  const css = await sheet();
+  for (const read of [phoneRules(css), bigRules(css)]) {
+    const column = read.find((r) => r.selectors.includes(".pulse-root:has(> .pulse-wall)") && /flex-direction:\s*column/.test(r.body));
+    assert(column, "no rule lays Present out as a column when it has a data wall");
+    const wall = read.find((r) => r.selectors.includes(".pulse-root:has(> .pulse-wall) > .pulse-wall") && /position:\s*relative/.test(r.body));
+    assert(wall && /inset:\s*auto/.test(wall.body) && /min-height:\s*0/.test(wall.body), "the wall must take the room under the head and scroll inside it");
+    const head = read.find((r) => r.selectors.includes(".pulse-root:has(> .pulse-wall) > .pulse-head") && /position:\s*relative/.test(r.body));
+    assert(head, "the head must be in the column, so the wall starts under it");
+  }
+  assert(/align-content:\s*safe center/.test(lastBigRule(css, ".pulse-wall", "align-content")?.body || ""), "a wall taller than a laptop loses its top, and cannot be scrolled to it");
+  const upright = mediaBlocks(bare(css)).filter((b) => b.query === "(max-aspect-ratio: 1/1)").flatMap((b) => rules(b.body));
+  assert(upright.some((r) => r.selectors.includes(".pulse-root.pulse-merged > .pulse-diagram-zone") && /position:\s*relative/.test(r.body)),
+    "on an upright tablet the ring, Share and Arrange lie over Command Centre's tiles");
 });
 
 test("a long name on a Present tile is not broken inside a word", async () => {
@@ -533,7 +691,11 @@ test("two mode editors share a row only when both fit", async () => {
   // A tablet with Home Assistant's menu open is over 900px wide and has no room for two.
   const panel = await makePanel({});
   const rule = baseRule(panel._styles(), ".grid.mode-editors");
-  assert(/auto-fit, minmax\(min\(100%,/.test(rule || ""), "the mode editors run off their card when it is narrow");
+  const least = /auto-fit, minmax\(min\(100%, max\((\d+)px,/.exec(rule || "");
+  assert(least, "the mode editors run off their card when it is narrow");
+  // A 1280 laptop: less 256px of menu, a scroll bar, and the page's, the section's and its own edges.
+  assert(Number(least[1]) * 2 + 16 <= 1280 - 256 - 15 - 48 - 38, "with Home Assistant's menu open a small laptop stacks them, half the width empty");
+  assert(/flex-wrap:\s*wrap/.test(lastBigRule(panel._styles(), ".mode-editors .mode-timer-card", "flex-wrap")?.body || ""), "the timer row needs 440px side by side, and runs off an editor of 400");
   assert(panel._modePreviewSettings.toString().includes("grid mode-editors"), "the mode editors are not in that grid");
 });
 
@@ -558,6 +720,43 @@ test("a switch that is on keeps its knob off its word", async () => {
   const css = await sheet();
   assert(/\.control-switch\.on, \.arm-switch\.on \{[^}]*flex-direction:\s*row-reverse/.test(css), "the knob must go to the other end of the switch");
   assert(!/(?:control|arm)-switch\.on (?:span|strong)[^{]*\{[^}]*translate/.test(css), "a set distance puts the knob on the word");
+});
+
+test("a tablet keeps a heading and its buttons side by side", async () => {
+  // The tier for 900px and under stacks them in a stretched column: every pill became a bar.
+  const css = await sheet();
+  const tablet = stretches(css).filter((b) => !b.query || b.query === NOT_A_PHONE || Number(/^\(max-width: (\d+)px\)$/.exec(b.query)?.[1]) >= 800).flatMap((b) => rules(b.body));
+  for (const selector of [".topbar", ".section-head", ".card-head", ".settings-section-head"]) {
+    const last = tablet.filter((r) => r.selectors.includes(selector) && /flex-direction:/.test(r.body)).at(-1);
+    assert(/flex-direction:\s*row/.test(last?.body || ""), `${selector} stacks at 800px`);
+  }
+});
+
+test("a very wide monitor gets a page in the middle, and lines short enough to read", async () => {
+  const css = await sheet();
+  const page = lastBigRule(css, ".page", "padding-left")?.body || "";
+  for (const side of ["left", "right"]) {
+    assert(new RegExp(`padding-${side}:[^;]*\\(100% - 1820px\\) / 2`).test(page), `the page has no widest size on the ${side}`);
+    assert(new RegExp(`padding-${side}:[^;]*--or-gap-${side}`).test(page), `the page forgets the strip a screen keeps on its ${side}`);
+  }
+  assert(/:is\(\.page, \.modal\) :is\(p, small, li\) \{[^}]*max-width:\s*100ch/.test(css), "a sentence runs the whole width of the monitor");
+  assert(/max-width:\s*none/.test(lastBigRule(css, ".cam-dialog-fullscreen", "max-width")?.body || ""), "a full-screen camera is a column in the middle of a monitor");
+  assert(/width:\s*min\(100%, calc\(74vh \* 1\.6\)\)/.test(lastBigRule(css, ".panel.diagram-stage:not(.is-full)", "width")?.body || ""), "the diagram is no wider than its height allows, and sits against the left edge");
+});
+
+test("a tablet pressed with a finger gets a phone's sizes for what closes, saves and switches", async () => {
+  const css = await sheet();
+  const touch = stretches(css).filter((b) => /^\(pointer: coarse\) and \(min-width: 1001px\)/.test(b.query)).flatMap((b) => rules(b.body));
+  for (const selector of [".close", ".pulse-close", ".pulse-focus-close"]) {
+    const rule = touch.find((r) => r.selectors.includes(selector));
+    assert(rule && px(rule.body, "width") >= 44 && px(rule.body, "height") >= 44, `${selector} is under 44px on a touch tablet`);
+  }
+  for (const selector of ["button.primary", "button.secondary", "button.danger-text", '[data-action="heater-reset-confirm"]']) {
+    assert(touch.some((r) => r.selectors.includes(selector) && px(r.body, "min-height") >= 44), `${selector} is under 44px on a touch tablet`);
+  }
+  const finger = mediaBlocks(bare(await betaSheet())).filter((b) => b.query === "(pointer: coarse)").flatMap((b) => rules(b.body));
+  const cross = finger.find((r) => r.selectors.includes(".orb-icon"));
+  assert(cross && px(cross.body, "width") >= 44 && px(cross.body, "height") >= 44, "the feedback window's cross is under 44px on a touch tablet");
 });
 
 await runTests();
