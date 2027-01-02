@@ -595,7 +595,8 @@ test("close buttons are 44px on a phone, and the Present cross can be seen", asy
   assert(tops[1] - tops[0] >= 50 && tops[2] - tops[1] >= 50, "Share and Arrange must stay clear of the 44px cross above them");
   assert(px(rulesFor(css, ".diag-full-close")[0].body, "width") >= 44, "the full-screen diagram's cross is 44px everywhere");
   const beta = await betaSheet();
-  const icon = rulesFor(beta, ".orb-icon");
+  const icon = rules(mediaBlocks(bare(beta)).filter((b) => b.query.startsWith("(max-width: 700px)")).map((b) => b.body).join("")).filter((r) => r.selectors.includes(".orb-icon"));
+  icon.unshift(rulesFor(beta, ".orb-icon")[0]);
   assert(icon.length === 2 && px(icon[1].body, "width") >= 44 && px(icon[1].body, "height") >= 44,
     "the feedback window's cross must be 44px in a phone rule that comes after the base rule, or the base rule wins");
 });
@@ -739,6 +740,21 @@ test("a very wide monitor gets a page in the middle, and lines short enough to r
   assert(/:is\(\.page, \.modal\) :is\(p, small, li\) \{[^}]*max-width:\s*100ch/.test(css), "a sentence runs the whole width of the monitor");
   assert(/max-width:\s*none/.test(lastBigRule(css, ".cam-dialog-fullscreen", "max-width")?.body || ""), "a full-screen camera is a column in the middle of a monitor");
   assert(/width:\s*min\(100%, calc\(74vh \* 1\.6\)\)/.test(lastBigRule(css, ".panel.diagram-stage:not(.is-full)", "width")?.body || ""), "the diagram is no wider than its height allows, and sits against the left edge");
+});
+
+test("a tablet pressed with a finger gets a phone's sizes for what closes, saves and switches", async () => {
+  const css = await sheet();
+  const touch = stretches(css).filter((b) => /^\(pointer: coarse\) and \(min-width: 1001px\)/.test(b.query)).flatMap((b) => rules(b.body));
+  for (const selector of [".close", ".pulse-close", ".pulse-focus-close"]) {
+    const rule = touch.find((r) => r.selectors.includes(selector));
+    assert(rule && px(rule.body, "width") >= 44 && px(rule.body, "height") >= 44, `${selector} is under 44px on a touch tablet`);
+  }
+  for (const selector of ["button.primary", "button.secondary", "button.danger-text", '[data-action="heater-reset-confirm"]']) {
+    assert(touch.some((r) => r.selectors.includes(selector) && px(r.body, "min-height") >= 44), `${selector} is under 44px on a touch tablet`);
+  }
+  const finger = mediaBlocks(bare(await betaSheet())).filter((b) => b.query === "(pointer: coarse)").flatMap((b) => rules(b.body));
+  const cross = finger.find((r) => r.selectors.includes(".orb-icon"));
+  assert(cross && px(cross.body, "width") >= 44 && px(cross.body, "height") >= 44, "the feedback window's cross is under 44px on a touch tablet");
 });
 
 await runTests();

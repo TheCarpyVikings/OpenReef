@@ -1011,6 +1011,11 @@ class OpenReefBetaFab extends HTMLElement {
           .orb-actions .orb-primary, .orb-actions .orb-secondary:not(.small) { min-height: 44px; }
           .orb-input { font-size: 16px; }
         }
+        /* A tablet is pressed with a finger too. */
+        @media (pointer: coarse) {
+          .orb-icon { width: 44px; height: 44px; }
+          .orb-actions .orb-primary, .orb-actions .orb-secondary:not(.small) { min-height: 44px; }
+        }
       </style>
     `;
   }

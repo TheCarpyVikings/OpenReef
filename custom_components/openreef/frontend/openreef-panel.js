@@ -39977,6 +39977,15 @@ ${parts.buttons}
           /* A camera picture leaves room for the buttons under it. */
           .cam-dialog:not(.cam-dialog-fullscreen) .cam-stage { max-height: max(200px, calc(min(900px, 92vh) - 285px)); grid-template-rows: minmax(0, 1fr); }
         }
+        /* A tablet is pressed with a finger too. What closes, saves or switches
+           is 44px, as on a phone; the small buttons get a phone's 36px. */
+        @media (pointer: coarse) and (min-width: 1001px), (pointer: coarse) and (min-width: 701px) and (min-height: 451px) {
+          .close, .pulse-close, .pulse-focus-close { width: 44px; height: 44px; }
+          button.primary, button.secondary, button.danger-text { min-height: 44px; }
+          .subnav button, .compact-button, button.secondary:is(.compact-button, .inline-btn) { min-height: 36px; }
+          .compact-button:is(.primary, .danger-text, .live-mark-save, [data-action="live-mark-cancel"], [data-action="set-mode"], [data-action="mixing-stir-now"], [data-action="cooling-dehum"], [data-action="cooling-vent"], [data-action="cultures-rodi-draw"], [data-action="cultures-index-close"], [data-action="take-back-completion"], [data-action="maintenance-notice-dismiss"], [data-action="feeding-overview-cancel"], [data-action="exit-camera-fullscreen"]) { min-height: 44px; }
+          [data-action="heater-reset-confirm"] { min-height: 44px; }
+        }
       </style>
     `;
   }
