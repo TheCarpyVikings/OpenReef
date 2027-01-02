@@ -55,9 +55,9 @@ switches it back on. No water change starts, and no mix or dose either if you
 ticked those.
 
 You can still switch something on by hand. OpenReef notes it and leaves it on, until
-a second leak or a restart while a sensor is wet. It can't tell you from an automation of your own in Home Assistant, so
-an automation that switches a plug on counts as you. It switches the plug off again
-for the first 10 seconds, and then leaves it.
+a sensor gets wet again. It can't tell you from an automation of your own in Home
+Assistant, so an automation that switches a plug on counts as you. It switches the
+plug off again for the first 10 seconds, and then leaves it.
 
 **Clear the leak** is on the card. It waits until the sensors are dry. Clearing
 switches nothing on. The card says what comes back by itself and when, and what is

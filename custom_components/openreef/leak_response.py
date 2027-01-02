@@ -58,7 +58,8 @@ def _normalise_hold(raw: Any) -> dict[str, Any] | None:
     wet = raw.get("wet") if isinstance(raw.get("wet"), list) else []
     return {
         "since": str(raw["since"])[:40],
-        "wet": [{key: str(row.get(key) or "")[:255] for key in ("id", "label", "entityId", "at")}
+        "wet": [{**{key: str(row.get(key) or "")[:255] for key in ("id", "label", "entityId", "at")},
+                 "dried": row.get("dried") is True}
                 for row in wet[:10] if isinstance(row, Mapping)],
         "items": {str(entity)[:255]: {
             "id": str(item.get("id") or "")[:120],
@@ -144,12 +145,33 @@ def take(config: Mapping[str, Any], wet: Iterable[Mapping[str, str]], rows: Iter
     hold = deepcopy(response["hold"]) or {
         "since": now.isoformat(), "wet": [], "items": {}, "mixing": False, "dosing": False,
         "waterChange": False}
-    known = {row["entityId"] for row in hold["wet"]}
-    hold["wet"] += [{**sensor, "at": now.isoformat()} for sensor in wet if sensor["entityId"] not in known]
+    known = {row["entityId"]: row for row in hold["wet"]}
+    for sensor in wet:
+        if row := known.get(sensor["entityId"]):
+            row["dried"] = False
+        else:
+            hold["wet"].append({**sensor, "at": now.isoformat(), "dried": False})
     for item in hold["items"].values():
         if item["byHand"]:
             item.update(byHand=False, offAt="", firstOffAt="", wasOn=True)
     return _with(hold, response, rows, now)
+
+
+def dried(hold: Mapping[str, Any] | None, entity: str) -> bool:
+    """Note on the hold that this sensor has read dry since. True if that is news. Without
+    it a restart could not tell a floor that is still wet from one that is wet again."""
+    news = False
+    for row in (hold or {}).get("wet", ()):
+        if row["entityId"] == entity and not row["dried"]:
+            row["dried"] = news = True
+    return news
+
+
+def same_leak(hold: Mapping[str, Any], had: Mapping[str, Any] | None) -> bool:
+    """Nothing to do or to say: the same sensors, and nothing has come on since."""
+    def plain(value: Mapping[str, Any]) -> dict[str, Any]:
+        return {**value, "wet": [{**row, "dried": False} for row in value["wet"]]}
+    return had is not None and plain(hold) == plain(had)
 
 
 def join(config: Mapping[str, Any], rows: Iterable[Mapping[str, Any]], now: datetime) -> dict[str, Any] | None:
@@ -210,10 +232,11 @@ class Watch:
                  act: Callable[[list[dict[str, str]]], Awaitable[None]],
                  settings_changed: Callable[[], Awaitable[None]],
                  plug_changed: Callable[[str, Any, Any], Awaitable[bool]],
-                 check: Callable[[], Awaitable[bool]]) -> None:
+                 check: Callable[[], Awaitable[bool]],
+                 dry: Callable[[str], None]) -> None:
         self.hass, self.entry, self._normalise = hass, entry, config
         self._act, self._joined = act, settings_changed
-        self._plug_changed, self._check = plug_changed, check
+        self._plug_changed, self._check, self._dry = plug_changed, check, dry
         self._cached: tuple[Any, dict[str, Any]] | None = None
         self._watched: tuple[frozenset[str], Callable[[], None] | None] = (frozenset(), None)
         self._waits: dict[str, Callable[[], None]] = {}
@@ -233,6 +256,8 @@ class Watch:
         self._unsub = self.entry.add_update_listener(self._options_changed)
         hold = self._config()["leakResponse"]["hold"]
         if hold:
+            # Wet all along: that is the leak on record, not another one.
+            self._acted = {row["entityId"] for row in hold["wet"] if not row["dried"]}
             self.check_soon(0)
         await self.refresh()
 
@@ -291,6 +316,7 @@ class Watch:
         self._last[entity] = now
         if now != "wet":
             self._acted.discard(entity)
+            self._dry(entity)
         elif entity not in self._acted and entity not in self._waits:
             self._waits[entity] = async_call_later(
                 self.hass, self._config()["leakResponse"]["waitSeconds"], self._wait_over(entity))

@@ -660,7 +660,25 @@ def test_a_plug_switched_on_by_hand_is_left_on_over_a_restart():
     tank.set(HEAT, "on", user="owner")
     tank.restart()
     tank.later(0)
-    assert tank.states(RP, HEAT) == ["off", "on"]
+    tank.later(10)
+    assert tank.states(RP, HEAT) == ["off", "on"], "the floor was wet all along: no second leak"
+    assert not tank.told()
+    tank.set(OWN, "off")
+    tank.wet()
+    assert tank.states(RP, HEAT) == ["off", "off"], "and this is one"
+
+
+def test_a_mode_pressed_before_a_slow_plug_is_off_does_not_switch_it_on():
+    tank = Tank(ticked=("rp",)).start()
+    tank.settings["modePreviews"]["maintenance"] = {"rp": "on", "light": "on"}
+    tank.wet()
+    tank._put(RP, FakeState("on"))  # its order is on the way, and it still reads on
+    tank.mode("maintenance")
+    assert not tank.orders("turn_on", RP) and tank.orders("turn_on", LIGHT)
+    assert tank.settings["mode"]["returnPlan"]["rp"] == "on", "on is how the owner runs it"
+    tank.set(RP, "off")
+    tank.mode("running")
+    assert tank.state(RP) == "off"
 
 
 def test_equipment_renamed_unticked_or_removed_while_held_stays_off():

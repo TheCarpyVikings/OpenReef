@@ -7012,9 +7012,10 @@ def _leak_hold_reason(
     max-off limit or a restart delay switched the return pump on over a wet floor."""
     entity = _normalise_entity_id(mapped.get("switch_entity_id"))
     switch = hass.states.get(entity)
-    if switch is not None and switch.state == "on":
+    chosen = _leak_keeps_off(hass, entity)
+    if switch is not None and switch.state == "on" and chosen != LEAK_HOLD_CHOSEN:
         return ""  # somebody switched it on by hand since: that is theirs to do
-    if chosen := _leak_keeps_off(hass, entity):
+    if chosen:  # held, and on: its order to go off has not landed yet
         return chosen
     if profile not in {"return_pump", "skimmer"} or not _leak_stop_holds(hass, config):
         return ""
@@ -11801,8 +11802,8 @@ async def _async_apply_mode(
             and state.state in {"on", "off"}
             # Off because of a leak is not how the owner runs it: the end of this mode
             # must not switch it off again after they switched it back on.
-            and not _leak_hold_reason(
-                hass, config, _equipment_profile_for_config(equipment_key, mapped), mapped)
+            and (state.state == "on" or not _leak_hold_reason(
+                hass, config, _equipment_profile_for_config(equipment_key, mapped), mapped))
         ):
             return_plan[equipment_key] = state.state
 
@@ -29828,8 +29829,9 @@ async def _async_leak_act(
     hold = leak_response.take(config, wet, _leak_rows(hass, config), datetime.now(timezone.utc))
     hold["waterChange"] = hold["waterChange"] or _leak_finds_water_moving(config)
     store = hass.data.setdefault(DOMAIN, {})
-    if hold == had and not store.get(LEAK_UNFINISHED):
-        return  # the same sensor, wet again, and nothing has come on since
+    if leak_response.same_leak(hold, had) and not store.get(LEAK_UNFINISHED):
+        _save_leak_hold(hass, entry, hold)  # the same sensor, wet again
+        return
     store[LEAK_UNFINISHED] = True
     if _leak_stop_holds(hass, config):
         # The water change did not wait: this same leak has stopped these already.
@@ -29962,6 +29964,12 @@ async def _async_leak_plug_changed(
         return True
     _leak_let_go(hass, entry, entity)
     return False
+
+
+def _leak_sensor_dry(hass: HomeAssistant, entry: OpenReefConfigEntry, entity: str) -> None:
+    hold = _leak_hold_now(entry)
+    if leak_response.dried(hold, entity):
+        _save_leak_hold(hass, entry, hold)
 
 
 def _leak_let_go(hass: HomeAssistant, entry: OpenReefConfigEntry, entity: str) -> None:
@@ -30239,7 +30247,8 @@ async def _async_start_leak_watch(hass: HomeAssistant, entry: OpenReefConfigEntr
         functools.partial(_async_leak_act, hass, entry),
         functools.partial(_async_leak_settings_changed, hass, entry),
         functools.partial(_async_leak_plug_changed, hass, entry),
-        functools.partial(_async_leak_check, hass, entry))
+        functools.partial(_async_leak_check, hass, entry),
+        functools.partial(_leak_sensor_dry, hass, entry))
     hass.data.setdefault(DOMAIN, {})[LEAK_WATCH] = watch
     if _leak_hold_now(entry) is not None:
         try:
