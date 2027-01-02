@@ -34,6 +34,7 @@ input_boolean:
   demo_wavemaker:    {name: Demo wavemaker backing, initial: true}
   demo_ato:          {name: Demo ATO backing, initial: false}
   demo_light:        {name: Demo light backing, initial: true}
+  demo_leak:         {name: Demo leak sensor backing, initial: false}
 
 input_number:
   demo_temp:        {name: Demo temp, min: 0, max: 40, step: 0.1, initial: 25.8, unit_of_measurement: "°C"}
@@ -63,6 +64,8 @@ template:
       - {name: Demo heater power, unique_id: demo_heater_power, state: "{{ 150 if is_state('input_boolean.demo_heater','on') else 0 }}", unit_of_measurement: W, device_class: power, state_class: measurement}
       - {name: Demo skimmer power, unique_id: demo_skimmer_power, state: "{{ 22 if is_state('input_boolean.demo_skimmer','on') else 0 }}", unit_of_measurement: W, device_class: power, state_class: measurement}
       - {name: Demo wavemaker power, unique_id: demo_wavemaker_power, state: "{{ 18 if is_state('input_boolean.demo_wavemaker','on') else 0 }}", unit_of_measurement: W, device_class: power, state_class: measurement}
+  - binary_sensor:
+      - {name: Demo leak sensor, unique_id: demo_leak_sensor, device_class: moisture, state: "{{ is_state('input_boolean.demo_leak','on') }}"}
   # Fake switches. Turning one on or off only flips its input_boolean; nothing leaves this container.
   - switch:
       - name: Demo return pump
